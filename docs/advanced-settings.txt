@@ -1,0 +1,160 @@
+AetherSDR - Advanced Settings Implementation List
+=================================================
+These are settings that are not currently exposed in the build. Each line lists the setting,
+what it would do, and a rough implementation effort (Easy / Medium / Advanced).
+
+1. RECEIVER AND RF FRONT END
+----------------------------
+- Direct sampling mode (off / I / Q / auto) - enables HF reception below the tuner range on
+  RTL-SDR dongles that support direct sampling. Easy (librtlsdr direct-sampling call).
+- Offset tuning - shifts the LO away from the tuned frequency to avoid the DC spike. Easy.
+- Tuner gain distribution - per-stage gain controls for R820T/R828D tuners. Medium.
+- Manual gain table editor - lets the user define custom gain steps. Medium.
+- PPM calibration wizard - measures error against a known carrier and writes the correction. Medium.
+- Per-band frequency calibration - separate PPM offsets for HF, VHF, and UHF. Medium.
+- Per-profile Bias-T - remembers Bias-T state per band or receiver profile. Easy.
+- RTL AGC tuning - threshold, attack, and decay controls for the RTL2832U AGC. Medium.
+- Custom sample rate - allows rates beyond the preset list with automatic fallback. Easy.
+- Device open retry/timeout - configurable retry count and timeout when a dongle is busy. Easy.
+- SoapySDR device arguments - pass driver-specific device arguments. Medium.
+- SoapySDR stream arguments - pass stream arguments such as buffer length or transfer hints. Medium.
+- SoapySDR module search path - extra folders to search for SoapySDR modules. Easy.
+- Antenna port selection - choose among antenna ports exposed by SoapySDR hardware. Medium.
+- Clock source selection - internal/external reference clock selection. Medium.
+- Time source selection - PPS/time source selection where supported. Medium.
+- Frontend gain stage selection - choose LNA/mixer/baseband gain stages on supported radios. Medium.
+- Sensor readouts - temperature, RSSI, lock status, and other SoapySDR sensors. Medium.
+- GPIO and band switching - drive external band filters or relays through supported GPIO. Advanced.
+- Device profiles - save and recall receiver, gain, sample rate, and audio settings. Medium.
+- Device serial pinning - bind a profile to a specific dongle serial number. Easy.
+- USB transfer buffer count/size - tune librtlsdr transfer buffers for high sample rates. Medium.
+- DC offset correction - automatic or manual I/Q DC removal. Medium.
+- I/Q imbalance correction - amplitude/phase correction for image rejection. Advanced.
+- Per-profile I/Q swap - remembers swap I/Q per receiver profile. Easy.
+- Tuner filter bandwidth selection - choose wide/narrow IF filter where hardware supports it. Medium.
+
+2. DSP AND DEMODULATION
+----------------------
+- FFT size selector - 1024, 2048, 4096, 8192, or 16384 points. Medium.
+- FFT window selector - Hann, Blackman-Harris, flat-top, Hamming, rectangular. Medium.
+- FFT averaging and overlap - control spectrum smoothing and update overlap. Medium.
+- Automatic noise-floor estimation - tracks the noise floor and adjusts display reference. Medium.
+- Spectral noise reduction - frequency-domain noise reduction (Wiener or spectral subtraction). Advanced.
+- Adaptive noise filter - LMS/RLS adaptive filter for persistent interference. Advanced.
+- AGC settings - target level, attack, release, and decay controls. Medium.
+- Audio compressor/limiter - adjustable threshold, ratio, attack, and release. Easy.
+- De-emphasis selector - 50 us / 75 us / off for FM. Easy.
+- Audio high-cut and low-cut filters - adjustable audio passband edges. Easy.
+- Audio equalizer - multi-band graphic EQ. Medium.
+- Stereo pilot threshold - adjust pilot lock threshold and stereo blend. Medium.
+- RDS/RBDS decoding - station name, radiotext, PTY, and clock. Advanced.
+- CW mode - CW demodulation with adjustable pitch and bandwidth. Medium.
+- SSB passband tuning - independent low/high cut instead of a single bandwidth. Medium.
+- AM synchronous detection - synchronous AM detector with sideband selection. Advanced.
+- FM IF bandwidth - selectable IF bandwidth and FM noise reduction. Medium.
+- Squelch modes - level, noise, CTCSS, and DCS squelch. Medium/Advanced.
+- CTCSS/DCS decoder - decode sub-audible tones and digital codes. Advanced.
+- DTMF decoder - decode DTMF digits from audio. Medium.
+- Signal history logging - log signal strength over time to CSV. Easy.
+- Audio sample rate selector - 44.1, 48, or 96 kHz output where supported. Medium.
+- Audio buffer/latency - configure WASAPI buffer and jitter buffer sizes. Easy.
+- WASAPI exclusive mode - lower-latency exclusive output. Medium.
+- Channel mapping/mono mix - choose left/right/mono and output channel mapping. Easy.
+- Recording format - WAV, FLAC, or OGG. Medium.
+- IQ recording and playback - record and replay raw I/Q files. Advanced.
+- Scheduled recording - start/stop recording at set times. Medium.
+- Recording split - split files by size or duration. Easy.
+- Recording metadata - write frequency/mode/time sidecar files. Easy.
+
+3. SPECTRUM AND WATERFALL
+-------------------------
+- Waterfall speed/history depth - rows per second and history length. Easy.
+- Waterfall palette presets - built-in color maps beyond the hue/contrast/brightness sliders. Easy.
+- Waterfall gamma - nonlinear color mapping. Easy.
+- Peak-hold decay - adjust peak trace decay rate. Easy.
+- Max-hold and average traces - additional trace modes. Medium.
+- Spectrum smoothing - adjustable smoothing/averaging. Easy.
+- Grid style and labels - grid density, label format, and axis units. Easy.
+- Markers and delta markers - place markers and read frequency/level differences. Medium.
+- Bandwidth markers - show occupied bandwidth between markers. Medium.
+- Noise-floor line - draw an estimated noise floor line. Easy.
+- RBW display - show resolution bandwidth. Easy.
+- Panadapter zoom presets - saved zoom levels and center/span presets. Easy.
+- Frequency offset marker - show LO/center offset. Easy.
+- Waterfall time axis - show elapsed time along the waterfall. Medium.
+- Screenshot/export - save spectrum/waterfall images. Easy.
+- Color map editor - edit palette stops. Medium.
+- Trace thickness - adjust spectrum trace line width. Easy.
+- Persistence/afterglow - phosphor-style persistence. Medium.
+- Min/max hold - show minimum and maximum traces. Easy.
+
+4. SCANNING AND MEMORY
+----------------------
+- Scan dwell time - how long to pause on each channel. Easy.
+- Resume delay - delay before resuming scan after a signal drops. Easy.
+- Scan skip list - frequencies or ranges to skip. Easy.
+- Priority channel - periodically check a priority frequency. Medium.
+- Memory channels and banks - save named channels in banks. Medium.
+- Scan ranges - user-defined start/end/step ranges. Medium.
+- CTCSS/DCS scan - scan for sub-audible tones. Advanced.
+- Automatic threshold - estimate scan threshold from noise floor. Medium.
+- Scan mode - stop, pause, or loop. Easy.
+- Scan history/log - log hits with time and signal level. Easy.
+- Band plan editor - edit band names, ranges, modes, and steps. Medium.
+- Frequency database import - import CSV channel lists. Medium.
+- Repeater shift/offset - store and apply repeater offsets. Medium.
+- Tone squelch - encode/decode CTCSS tones. Medium.
+- Scan audio mute - mute audio while scanning and unmute on stop. Easy.
+
+5. UI AND WORKFLOW
+------------------
+- Themes - dark, light, and high-contrast themes. Medium.
+- Accent color - change the UI accent color. Easy.
+- Font size/scale - scale UI text independently of DPI. Easy.
+- Panel layout presets - save and restore panel sizes/visibility. Medium.
+- Hide/show panels - toggle individual cards. Easy.
+- Startup profile - choose the profile loaded at startup. Easy.
+- Keyboard shortcut editor - remap shortcuts. Medium.
+- Mouse wheel step config - choose wheel step behavior. Easy.
+- Confirmation dialogs - confirm stop, record overwrite, and exit. Easy.
+- High-DPI scaling - per-monitor DPI options. Easy.
+- Accessibility labels - screen-reader names and descriptions. Easy.
+- Status bar customization - choose which status items are shown. Easy.
+- Toast duration - configure notification timeout. Easy.
+- Window position/size memory - restore last window geometry. Easy.
+- Multi-monitor layout - remember layout per monitor. Medium.
+- Detachable panels - move spectrum/waterfall/controls into separate windows. Advanced.
+- Full-screen mode - hide chrome for a full-screen display. Easy.
+- Always-on-top - keep the receiver above other windows. Easy.
+- Mini mode - compact tuning/status view. Medium.
+- Tray icon - minimize to system tray. Medium.
+
+6. CALIBRATION, AUTOMATION, AND INTEGRATION
+-------------------------------------------
+- S-meter calibration per band/receiver - separate S9 reference offsets. Medium.
+- dBm conversion offset - convert dBFS to dBm using a user offset. Easy.
+- Antenna/cable loss offset - add feedline/antenna gain or loss. Easy.
+- Frequency calibration table - per-band frequency correction table. Medium.
+- Gain calibration table - per-band gain correction table. Medium.
+- CAT/rig control - Hamlib/rigctld-compatible control. Advanced.
+- TCI protocol - TCI control and audio streaming. Advanced.
+- TCP/WebSocket control API - remote tuning and status API. Advanced.
+- Command-line options - start frequency, mode, profile, and headless options. Easy.
+- Config file - INI/JSON settings file. Medium.
+- Profile import/export - share receiver and display profiles. Medium.
+- Scheduled actions - timed tuning, recording, or scan actions. Medium.
+- Logging levels and rotation - debug/info/warning logs with rotation. Easy.
+- Diagnostics bundle - collect logs, versions, and device info. Easy.
+- Crash recovery - restore state after an unexpected exit. Medium.
+- Thread priority/CPU affinity - tune DSP thread priority and core affinity. Medium.
+- GPU rendering option - optional GPU-accelerated spectrum/waterfall. Advanced.
+- Watchdog/auto-restart - restart the receiver if the stream stalls. Medium.
+- Update check - check for a newer release. Medium.
+
+NOTES
+-----
+- "Easy" means mostly UI plus a small configuration/DSP change.
+- "Medium" means new DSP state, persistence, or hardware-specific handling.
+- "Advanced" means protocol work, larger DSP blocks, or hardware-specific features.
+- Some settings depend on the selected receiver and its SoapySDR module; unsupported controls
+  should be disabled with a clear tooltip rather than failing silently.

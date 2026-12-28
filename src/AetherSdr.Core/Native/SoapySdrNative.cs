@@ -1,0 +1,342 @@
+using System.Runtime.InteropServices;
+using AetherSdr.Core.Receivers;
+
+namespace AetherSdr.Core.Native;
+
+/// <summary>
+/// P/Invoke import file for the SoapySDR C API. Place SoapySDR.dll and the vendor
+/// modules for the selected receiver next to AetherSDR.exe to enable these backends.
+/// </summary>
+public static class SoapySdrNative
+{
+    private const string Dll = "SoapySDR.dll";
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct SoapySDRKwargs
+    {
+        public nuint size;
+        public IntPtr keys;
+        public IntPtr vals;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct SoapySDRRange
+    {
+        public double minimum;
+        public double maximum;
+        public double step;
+    }
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr SoapySDRDevice_enumerate(IntPtr args, out nuint length);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern void SoapySDRDevice_freeList(IntPtr list, nuint length);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr SoapySDRDevice_make(ref SoapySDRKwargs args);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void SoapySDRDevice_unmake(IntPtr device);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int SoapySDRDevice_setSampleRate(IntPtr device, int direction, double rate);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern double SoapySDRDevice_getSampleRate(IntPtr device, int direction);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int SoapySDRDevice_setFrequency(IntPtr device, int direction, nuint channel, double frequency, IntPtr args);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern double SoapySDRDevice_getFrequency(IntPtr device, int direction, nuint channel);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int SoapySDRDevice_setGainMode(IntPtr device, int direction, nuint channel, byte automatic);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int SoapySDRDevice_setGain(IntPtr device, int direction, nuint channel, double gain);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern double SoapySDRDevice_getGain(IntPtr device, int direction, nuint channel);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern SoapySDRRange SoapySDRDevice_getGainRange(IntPtr device, int direction, nuint channel);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int SoapySDRDevice_setFrequencyCorrection(IntPtr device, int direction, nuint channel, double ppm);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+    public static extern int SoapySDRDevice_writeSetting(IntPtr device, string key, string value);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+    public static extern IntPtr SoapySDRDevice_setupStream(
+        IntPtr device,
+        int direction,
+        string format,
+        IntPtr channels,
+        nuint numChannels,
+        IntPtr args);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int SoapySDRDevice_activateStream(IntPtr device, IntPtr stream, int flags, nuint numElems, long timeNs);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int SoapySDRDevice_deactivateStream(IntPtr device, IntPtr stream, int flags, long timeNs);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int SoapySDRDevice_closeStream(IntPtr device, IntPtr stream);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int SoapySDRDevice_readStream(
+        IntPtr device,
+        IntPtr stream,
+        IntPtr buffs,
+        nuint numElems,
+        out int flags,
+        out long timeNs,
+        long timeoutUs);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern void SoapySDR_free(IntPtr ptr);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr SoapySDRDevice_listClockSources(IntPtr device, out nuint length);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+    private static extern int SoapySDRDevice_setClockSource(IntPtr device, string source);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr SoapySDRDevice_getClockSource(IntPtr device);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern void SoapySDRStrings_clear(ref IntPtr elems, nuint length);
+
+    public static IReadOnlyList<SdrDeviceInfo> GetDevices(string driverKey)
+    {
+        var entries = EnumerateRaw();
+        var result = new List<SdrDeviceInfo>();
+        for (var i = 0; i < entries.Count; i++)
+        {
+            var entry = entries[i];
+            var driver = GetValue(entry, "driver");
+            if (!string.IsNullOrWhiteSpace(driverKey) &&
+                !driver.Equals(driverKey, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var label = GetValue(entry, "label");
+            var manufacturer = GetValue(entry, "manufacturer");
+            var product = GetValue(entry, "product");
+            var serial = GetValue(entry, "serial");
+            var hardware = GetValue(entry, "hardware");
+            var name = !string.IsNullOrWhiteSpace(label)
+                ? label
+                : !string.IsNullOrWhiteSpace(product)
+                    ? product
+                    : !string.IsNullOrWhiteSpace(hardware)
+                        ? hardware
+                        : !string.IsNullOrWhiteSpace(driver)
+                            ? driver
+                            : $"SoapySDR device {i}";
+
+            result.Add(new SdrDeviceInfo(i, name, manufacturer, product, serial, driver));
+        }
+
+        return result;
+    }
+
+    public static IntPtr OpenDevice(int index)
+    {
+        var entries = EnumerateRaw();
+        if (index < 0 || index >= entries.Count)
+        {
+            throw new InvalidOperationException($"SoapySDR device {index} was not found.");
+        }
+
+        var entry = entries[index];
+        var keys = entry.Keys.ToArray();
+        var values = entry.Values.ToArray();
+        var count = keys.Length;
+        var keyPtrs = new IntPtr[count];
+        var valuePtrs = new IntPtr[count];
+        var keysArray = Marshal.AllocHGlobal(IntPtr.Size * count);
+        var valuesArray = Marshal.AllocHGlobal(IntPtr.Size * count);
+        try
+        {
+            for (var i = 0; i < count; i++)
+            {
+                keyPtrs[i] = Marshal.StringToHGlobalAnsi(keys[i]);
+                valuePtrs[i] = Marshal.StringToHGlobalAnsi(values[i]);
+                Marshal.WriteIntPtr(keysArray, i * IntPtr.Size, keyPtrs[i]);
+                Marshal.WriteIntPtr(valuesArray, i * IntPtr.Size, valuePtrs[i]);
+            }
+
+            var kwargs = new SoapySDRKwargs
+            {
+                size = (nuint)count,
+                keys = keysArray,
+                vals = valuesArray,
+            };
+            var device = SoapySDRDevice_make(ref kwargs);
+            if (device == IntPtr.Zero)
+            {
+                throw new InvalidOperationException(
+                    $"SoapySDR could not open device {index}. Check that the vendor module is installed and the device is not in use.");
+            }
+
+            return device;
+        }
+        finally
+        {
+            for (var i = 0; i < count; i++)
+            {
+                if (keyPtrs[i] != IntPtr.Zero) Marshal.FreeHGlobal(keyPtrs[i]);
+                if (valuePtrs[i] != IntPtr.Zero) Marshal.FreeHGlobal(valuePtrs[i]);
+            }
+
+            Marshal.FreeHGlobal(keysArray);
+            Marshal.FreeHGlobal(valuesArray);
+        }
+    }
+
+    public static void FreeString(IntPtr ptr)
+    {
+        if (ptr == IntPtr.Zero) return;
+        try
+        {
+            SoapySDR_free(ptr);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            // Older SoapySDR builds may not export SoapySDR_free.
+        }
+    }
+
+    public static IReadOnlyList<string> GetClockSources(IntPtr device)
+    {
+        if (device == IntPtr.Zero) return Array.Empty<string>();
+        try
+        {
+            var list = SoapySDRDevice_listClockSources(device, out var length);
+            if (list == IntPtr.Zero || length == 0) return Array.Empty<string>();
+            var result = new List<string>((int)length);
+            try
+            {
+                for (nuint i = 0; i < length; i++)
+                {
+                    var ptr = Marshal.ReadIntPtr(list, (int)i * IntPtr.Size);
+                    var source = Marshal.PtrToStringAnsi(ptr);
+                    if (!string.IsNullOrWhiteSpace(source))
+                    {
+                        result.Add(source);
+                    }
+                }
+            }
+            finally
+            {
+                try
+                {
+                    SoapySDRStrings_clear(ref list, length);
+                }
+                catch (EntryPointNotFoundException)
+                {
+                    // Older SoapySDR builds may not export SoapySDRStrings_clear.
+                }
+            }
+
+            return result;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return Array.Empty<string>();
+        }
+    }
+
+    public static string GetClockSource(IntPtr device)
+    {
+        if (device == IntPtr.Zero) return string.Empty;
+        try
+        {
+            var ptr = SoapySDRDevice_getClockSource(device);
+            if (ptr == IntPtr.Zero) return string.Empty;
+            var source = Marshal.PtrToStringAnsi(ptr) ?? string.Empty;
+            FreeString(ptr);
+            return source;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return string.Empty;
+        }
+    }
+
+    public static int SetClockSource(IntPtr device, string source)
+    {
+        if (device == IntPtr.Zero) return -1;
+        try
+        {
+            return SoapySDRDevice_setClockSource(device, source);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return -1;
+        }
+    }
+
+    private static List<Dictionary<string, string>> EnumerateRaw()
+    {
+        var result = new List<Dictionary<string, string>>();
+        IntPtr list;
+        nuint length;
+        try
+        {
+            list = SoapySDRDevice_enumerate(IntPtr.Zero, out length);
+        }
+        catch (DllNotFoundException)
+        {
+            throw new InvalidOperationException(
+                "SoapySDR.dll was not found next to AetherSDR.exe. Install SoapySDR and the vendor module for the selected receiver to use this model.");
+        }
+        catch (BadImageFormatException)
+        {
+            throw new InvalidOperationException(
+                "SoapySDR.dll is not a 64-bit Windows library. Replace it with the x64 build.");
+        }
+
+        if (list == IntPtr.Zero || length == 0) return result;
+
+        try
+        {
+            var structSize = Marshal.SizeOf<SoapySDRKwargs>();
+            for (nuint i = 0; i < length; i++)
+            {
+                var kwargs = Marshal.PtrToStructure<SoapySDRKwargs>(IntPtr.Add(list, (int)i * structSize));
+                var entry = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                var count = (int)kwargs.size;
+                for (var j = 0; j < count; j++)
+                {
+                    var keyPtr = Marshal.ReadIntPtr(kwargs.keys, j * IntPtr.Size);
+                    var valuePtr = Marshal.ReadIntPtr(kwargs.vals, j * IntPtr.Size);
+                    var key = Marshal.PtrToStringAnsi(keyPtr);
+                    var value = Marshal.PtrToStringAnsi(valuePtr);
+                    if (!string.IsNullOrEmpty(key))
+                    {
+                        entry[key] = value ?? string.Empty;
+                    }
+                }
+
+                result.Add(entry);
+            }
+        }
+        finally
+        {
+            SoapySDRDevice_freeList(list, length);
+        }
+
+        return result;
+    }
+
+    private static string GetValue(Dictionary<string, string> entry, string key) =>
+        entry.TryGetValue(key, out var value) ? value : string.Empty;
+}

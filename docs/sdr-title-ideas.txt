@@ -1,0 +1,138 @@
+Alternate SDR Software Titles - Collision Check
+===============================================
+Research date: 2026-12-28
+Method: web search for the exact name plus "SDR" and "software"; this is not a legal,
+trademark, or domain clearance. Check USPTO/EUIPO, GitHub, and domain availability before release.
+
+IMPORTANT: "AetherSDR" is already used by an existing open-source FlexRadio client
+(aethersdr.com / github.com/aethersdr/AetherSDR). The current app name collides with it.
+
+ALREADY TAKEN OR TOO CLOSE - AVOID
+----------------------------------
+- AetherSDR - existing FlexRadio client (aethersdr.com, github.com/aethersdr/AetherSDR).
+- AetherWave - GitHub SDR project (vajra77/aetherwave) and AetherWave Studio.
+- AetherScope - GitHub HackRF web SDR (clorth0/aetherscope, kernelpanic0x11/aetherscope).
+- AetherRadio - GitHub brand/org (AetherRadio, X6100 projects).
+- AetherDSP - feature name inside AetherSDR.
+- AetherLab - AetherSDR documentation section.
+- AetherScan - GitHub Aetherscan and EAS AetherScan anti-drone system.
+- AetherNode - Devpost/GitHub AetherNode projects.
+- AetherDeck - GitHub AetherDeck projects.
+- AetherBench - GitHub/bench projects.
+- AetherWatch - Windows app "Aetherwatch" on Microsoft Store; smart pocket watch.
+- AetherHearth - itch.io game "aetherhearth"; AetherHeart company.
+- AetherField - aetherfield.net company.
+- AetherBeam - AetherBeam LED headlight product.
+- AetherSpectrum - Aether's Spectrum Inc. company.
+- AetherTuner - AetherTune PPA (similar name).
+- SpectraSDR - GitHub EvalAlan/SpectraSDR RTL-SDR receiver.
+- WaveSDR - macOS native RTL-SDR app (getoffmyhack/waveSDR).
+- SignalSDR - SignalSDR Pro hardware (Signalens).
+- RFScope - ESP32 P4 SDR project (jake-genoma/RFScope).
+- RFDeck - RFDeck RF calculator (rfdeck.com).
+- RFWave - rfwave.us and RFWave audio research.
+- TuneDeck - TuneDeck music app (tunedeck.co).
+- WaveDeck - WaveDeck IC-705 Wi-Fi app (phwl/wavedeck).
+- SDRBench - SDRBench project (sdrbench.github.io).
+- SDRWave - GitHub Nikims/SDRWave-js-SPGE.
+- SDRTuner - SDRTuner app listing on Soft112.
+- SDRDeck - sdrdeck.com.
+- SDRScan - SDR scanner projects (SDR_SCANNER, ScanEyes).
+- SDRProbe - ambiguous; avoid.
+- SDRScope - ambiguous; avoid.
+- SDRWatch - not fully checked; avoid.
+- SDRLab - not fully checked; avoid.
+
+CANDIDATES WITH NO EXISTING SDR SOFTWARE FOUND
+---------------------------------------------
+Top recommendations first. "No SDR software found" means the exact-name searches did not
+surface an existing SDR application; unrelated uses are noted.
+
+1. AetherWaterfall
+   Search: only an AetherSDR GitHub issue and unrelated game content. No SDR software found.
+   Notes: descriptive of the waterfall display; long but distinctive.
+
+2. AetherProbe
+   Search: no software product found; only unrelated archive text.
+   Notes: short, suggests probing/scanning; strong candidate.
+
+3. AetherBand
+   Search: no software product found; only a DDO item name.
+   Notes: short, radio-band oriented; strong candidate.
+
+4. AetherEar
+   Search: no software product found; only a LinkedIn profile and a Danish company
+   "AetherEar" (different spelling). Notes: company name exists; check trademark.
+
+5. WaterfallDeck
+   Search: no software product found; only an unrelated Facebook post.
+   Notes: descriptive and memorable; "Deck" suggests a control surface.
+
+6. SpectrumDeck
+   Search: no software product found; only card-deck/magic products.
+   Notes: descriptive; "Deck" suggests a control surface.
+
+7. RFHarbor
+   Search: no SDR software found; only an unrelated person and HydraSDR.
+   Notes: station/harbor metaphor; short and brandable.
+
+8. RFCompass
+   Search: no SDR software found; only an academic RFID paper.
+   Notes: tuning/navigation metaphor; short and brandable.
+
+9. RFAtlas
+   Search: no SDR software found; only academic papers.
+   Notes: band/map metaphor; short and brandable.
+
+10. RFPulse
+    Search: no SDR software found; only MRI/RF pulse papers.
+    Notes: signal/energy metaphor; short and brandable.
+
+11. RFSpark
+    Search: no SDR software found; only Rohde & Schwarz test articles.
+    Notes: signal/energy metaphor; short and brandable.
+
+12. RFGlide
+    Search: no SDR software found; only an unrelated Glide add-on.
+    Notes: smooth tuning metaphor; short and brandable.
+
+13. RFRidge
+    Search: no SDR software found; only an unrelated Facebook video.
+    Notes: landscape/spectrum metaphor; short and brandable.
+
+14. RFVista
+    Search: no SDR software found; only LinkedIn/SDR sales jobs.
+    Notes: view/spectrum metaphor; short and brandable.
+
+15. RFVoyager
+    Search: no SDR software found; only a sales SDR platform (OppVoyager).
+    Notes: exploration metaphor; check for sales-SDR confusion.
+
+16. RFHorizon
+    Search: no SDR software found; only a company and workshop name.
+    Notes: spectrum/horizon metaphor; check company name.
+
+17. RFPioneer
+    Search: no SDR software found; only an RFP AI tool.
+    Notes: exploration metaphor; check RFP-tool confusion.
+
+18. RFLighthouse
+    Search: no SDR software found; only unrelated travel/TikTok content.
+    Notes: beacon/guidance metaphor; longer name.
+
+19. RFBeacon
+    Search: no SDR software found; only beacon hardware articles.
+    Notes: beacon metaphor; short and brandable.
+
+SHORTLIST
+---------
+Best overall: AetherProbe, AetherBand, AetherWaterfall, SpectrumDeck, RFHarbor.
+Best short/brandable: AetherBand, RFCompass, RFAtlas, RFPulse, RFSpark.
+Most descriptive: AetherWaterfall, WaterfallDeck, SpectrumDeck.
+
+NEXT STEPS BEFORE RENAMING
+--------------------------
+1. Search USPTO/EUIPO and your local trademark office for the shortlisted names.
+2. Check domain availability (.com/.net/.io) and GitHub organization availability.
+3. Check the Microsoft Store, Google Play, and Apple App Store for exact-name apps.
+4. Pick one name and update the window title, executable name, icon, README, and release zip.

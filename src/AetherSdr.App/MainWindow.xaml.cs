@@ -1,0 +1,2220 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Threading;
+using AetherSdr.App.Controls;
+using AetherSdr.App.Interop;
+using AetherSdr.App.Models;
+using AetherSdr.Core.Dsp;
+using AetherSdr.Core.Engine;
+using AetherSdr.Core.Receivers;
+
+namespace AetherSdr.App;
+
+public partial class MainWindow : Window
+{
+    private const double TunerMinFrequency = 24_000_000;
+    private const double DirectSamplingMinFrequency = 500_000;
+    private const double MaxFrequency = 1_766_000_000;
+    private double MinFrequency => _directSamplingMode == DirectSamplingMode.Off ? TunerMinFrequency : DirectSamplingMinFrequency;
+    private const double DefaultFrequency = 99_500_000;
+
+    private readonly SdrEngine _engine = new();
+    private readonly DispatcherTimer _uiTimer;
+    private readonly DispatcherTimer _ppmTimer;
+    private readonly DispatcherTimer _toastTimer;
+    private readonly float[] _spectrumScratch = new float[SdrEngine.FftSize];
+    private readonly float[] _displaySpectrum = new float[SdrEngine.FftSize];
+    private readonly float[] _peakSpectrum = new float[SdrEngine.FftSize];
+
+    private bool _initializing = true;
+    private bool _updatingGainSlider;
+    private bool _updatingBandwidthSlider;
+    private bool _updatingSsbOffset;
+    private bool _updatingFmStereo;
+    private bool _updatingAutoMode;
+    private bool _running;
+    private bool _recording;
+    private bool _scanning;
+    private bool _audioErrorShown;
+    private long _lastSpectrumVersion = -1;
+    private double _lastCenterFrequency = -1;
+    private DateTime _scanDwellUntil;
+    private double _scanNextFrequency;
+    private DateTime _lastStatusUpdate = DateTime.MinValue;
+
+    private IReadOnlyList<SdrDeviceInfo> _devices = Array.Empty<SdrDeviceInfo>();
+    private IReadOnlyList<AudioOutputDevice> _audioDevices = Array.Empty<AudioOutputDevice>();
+    private int[] _tunerGains = Array.Empty<int>();
+    private BandPreset _currentBand = BandPresets.All[0];
+
+    private int _selectedDeviceIndex;
+    private string? _selectedAudioDeviceId;
+    private uint _selectedSampleRate = 2_048_000;
+    private uint _actualSampleRate = 2_048_000;
+    private uint _customSampleRateHz = 2_000_000;
+    private double _currentCenter = DefaultFrequency;
+    private double _currentVfo = DefaultFrequency;
+    private double _currentBandwidth = 200_000;
+    private DemodMode _currentMode = DemodMode.WFM;
+    private double _squelch = -100;
+    private double _volume = 0.7;
+    private bool _muted;
+    private int _ppm;
+    private bool _gainAuto = true;
+    private int _gainTenthDb = 300;
+    private bool _rtlAgc;
+    private bool _rtlAgcSupported = true;
+    private DirectSamplingMode _directSamplingMode = DirectSamplingMode.Off;
+    private int _deviceOpenRetries = DeviceOpenPolicy.DefaultRetries;
+    private int _deviceOpenTimeoutMs = DeviceOpenPolicy.DefaultTimeoutMs;
+    private bool _clockSourceSupported;
+    private string[] _clockSources = Array.Empty<string>();
+    private string _clockSource = "Internal";
+    private bool _offsetTuningEnabled;
+    private double _offsetTuningHz = 500_000.0;
+    private bool _biasTee;
+    private string _selectedManufacturer = SdrReceiverCatalog.Default.Manufacturer;
+    private string _selectedModelId = SdrReceiverCatalog.Default.Id;
+    private bool _swapIq;
+    private bool _fmStereoEnabled = true;
+    private FmDeEmphasisMode _fmDeEmphasis = FmDeEmphasisMode.Us50;
+    private double _ssbOffsetHz = 1500.0;
+    private bool _autoModeEnabled;
+    private AgcMode _agcMode = AgcMode.Medium;
+    private bool _compressorEnabled;
+    private double _compressorThresholdDb = -18.0;
+    private double _compressorRatio = 4.0;
+    private double _compressorAttackMs = 10.0;
+    private double _compressorReleaseMs = 150.0;
+    private bool _signalScaleSPoints;
+    private double _signalMeterOffsetDb;
+    private double _lastSignalDbfs = -120.0;
+    private bool _nbEnabled;
+    private double _nbLevel = 50.0;
+    private bool _anlEnabled;
+    private double _anlLevel = 50.0;
+    private bool _notchEnabled;
+    private double _notchFrequencyHz = 1000.0;
+    private bool _autoNotchEnabled;
+    private double _autoNotchLevel = 50.0;
+    private bool _stereoIndicatorVisible;
+    private DateTime _stereoLostSince = DateTime.MinValue;
+    private string? _lastRecordPath;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+
+        _uiTimer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(40) };
+        _uiTimer.Tick += UiTimer_Tick;
+        _ppmTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(180) };
+        _ppmTimer.Tick += PpmTimer_Tick;
+        _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3.2) };
+        _toastTimer.Tick += ToastTimer_Tick;
+
+        Display.TuneRequested += Display_TuneRequested;
+        Display.RecenterRequested += Display_RecenterRequested;
+        Display.StepRequested += Display_StepRequested;
+        Display.ZoomChanged += UpdateSpectrumInfo;
+
+        BuildBandButtons();
+        InitializeDefaults();
+
+        _uiTimer.Start();
+    }
+
+    private void InitializeDefaults()
+    {
+        _initializing = true;
+        Array.Fill(_displaySpectrum, -110f);
+        Array.Fill(_peakSpectrum, -110f);
+
+        _currentBand = BandPresets.All[0];
+        _currentMode = DemodMode.WFM;
+        _currentBandwidth = 200_000;
+        _currentCenter = DefaultFrequency;
+        _currentVfo = DefaultFrequency;
+        _actualSampleRate = _selectedSampleRate;
+        Display.SampleRate = _actualSampleRate;
+
+        SampleRateCombo.SelectedIndex = 2;
+        CustomSampleRatePanel.Visibility = Visibility.Collapsed;
+        CustomSampleRateBox.Text = "2.000";
+        BandwidthSlider.Minimum = 100;
+        BandwidthSlider.Maximum = 250;
+        BandwidthSlider.Value = 200;
+        SquelchSlider.Value = -100;
+        VolumeSlider.Value = 70;
+        PpmSlider.Value = 0;
+        AutoGainSwitch.IsChecked = true;
+        RtlAgcSwitch.IsChecked = false;
+        RtlAgcSwitch.IsEnabled = true;
+        _rtlAgcSupported = true;
+        _directSamplingMode = DirectSamplingMode.Off;
+        DirectSamplingCombo.SelectedIndex = 0;
+        DirectSamplingCombo.IsEnabled = true;
+        _deviceOpenRetries = DeviceOpenPolicy.DefaultRetries;
+        _deviceOpenTimeoutMs = DeviceOpenPolicy.DefaultTimeoutMs;
+        OpenRetriesSlider.Value = _deviceOpenRetries;
+        OpenTimeoutSlider.Value = _deviceOpenTimeoutMs / 1000.0;
+        UpdateDeviceOpenUi();
+        _clockSourceSupported = false;
+        _clockSources = Array.Empty<string>();
+        _clockSource = "Internal";
+        PopulateClockSourceCombo(_clockSources, _clockSource, _clockSourceSupported);
+        Display.MinFrequencyHz = MinFrequency;
+        _offsetTuningEnabled = false;
+        _offsetTuningHz = 500_000.0;
+        OffsetTuningSwitch.IsChecked = false;
+        OffsetTuningSlider.Value = 500;
+        BiasTeeSwitch.IsChecked = false;
+        BiasTeeSwitch.IsEnabled = false;
+        SwapIqSwitch.IsChecked = false;
+        _fmStereoEnabled = true;
+        _ssbOffsetHz = 1500.0;
+        SsbOffsetSlider.Minimum = 0.5;
+        SsbOffsetSlider.Maximum = 5.0;
+        SsbOffsetSlider.Value = 1.5;
+        FmStereoSwitch.IsChecked = true;
+        _fmDeEmphasis = FmDeEmphasisMode.Us50;
+        DeEmphasisCombo.SelectedIndex = 0;
+        _autoModeEnabled = false;
+        AutoModeSwitch.IsChecked = false;
+        _agcMode = AgcMode.Medium;
+        AgcCombo.SelectedIndex = 2;
+        _signalScaleSPoints = false;
+        _signalMeterOffsetDb = 0.0;
+        _lastSignalDbfs = -120.0;
+        SignalScaleCombo.SelectedIndex = 0;
+        SignalSensitivitySlider.Value = 0;
+        SpectrumHueSlider.Value = 188;
+        SpectrumContrastSlider.Value = 1;
+        SpectrumBrightnessSlider.Value = 0;
+        SpectrumSensitivitySlider.Value = -100;
+        WaterfallHueSlider.Value = 0;
+        WaterfallContrastSlider.Value = 1;
+        WaterfallBrightnessSlider.Value = 0;
+        WaterfallSensitivitySlider.Value = -100;
+        _nbEnabled = false;
+        _nbLevel = 50.0;
+        _anlEnabled = false;
+        _anlLevel = 50.0;
+        _notchEnabled = false;
+        _notchFrequencyHz = 1000.0;
+        _autoNotchEnabled = false;
+        _autoNotchLevel = 50.0;
+        NbSwitch.IsChecked = false;
+        NbSlider.Value = 50;
+        AnlSwitch.IsChecked = false;
+        AnlSlider.Value = 50;
+        NotchSwitch.IsChecked = false;
+        NotchSlider.Value = 1000;
+        AutoNotchSwitch.IsChecked = false;
+        AutoNotchSlider.Value = 50;
+        _compressorEnabled = false;
+        _compressorThresholdDb = -18.0;
+        _compressorRatio = 4.0;
+        _compressorAttackMs = 10.0;
+        _compressorReleaseMs = 150.0;
+        CompressorSwitch.IsChecked = false;
+        CompressorThresholdSlider.Value = -18;
+        CompressorRatioSlider.Value = 4;
+        CompressorAttackSlider.Value = 10;
+        CompressorReleaseSlider.Value = 150;
+        UpdateCompressorUi();
+        MuteToggle.IsChecked = false;
+        RecordToggle.IsChecked = false;
+        ScanToggle.IsChecked = false;
+        ModeWfm.IsChecked = true;
+        InitializeReceiverSelectors();
+
+        UpdateBandwidthLabel();
+        UpdateSsbOffsetUi();
+        UpdateFmStereoUi();
+        UpdateSquelchLabel();
+        UpdateVolumeLabel();
+        UpdatePpmLabel();
+        UpdateGainUi();
+        UpdateScanInfo();
+        UpdateFrequencyReadouts(_currentCenter, _currentVfo);
+        UpdateSpectrumInfo();
+        UpdateUiState();
+
+        _initializing = false;
+        ApplyDisplayAppearance();
+        UpdateSignalScaleUi();
+        UpdateSignalSensitivityLabel();
+        UpdateSignalDisplay(_lastSignalDbfs);
+        UpdateNoiseReductionLabels();
+        ApplyNoiseReduction();
+        UpdateOffsetTuningLabel();
+    }
+
+    private void InitializeReceiverSelectors()
+    {
+        _selectedManufacturer = SdrReceiverCatalog.Default.Manufacturer;
+        _selectedModelId = SdrReceiverCatalog.Default.Id;
+        ManufacturerCombo.ItemsSource = SdrReceiverCatalog.Manufacturers;
+        ManufacturerCombo.SelectedItem = _selectedManufacturer;
+        var models = SdrReceiverCatalog.ForManufacturer(_selectedManufacturer);
+        ModelCombo.ItemsSource = models;
+        ModelCombo.DisplayMemberPath = "Model";
+        ModelCombo.SelectedItem = models.First(model => model.Id == _selectedModelId);
+    }
+
+    private void BuildBandButtons()
+    {
+        BandsPanel.Children.Clear();
+        for (var i = 0; i < BandPresets.All.Count; i++)
+        {
+            var preset = BandPresets.All[i];
+            var button = new Button
+            {
+                Style = (Style)FindResource("BandButton"),
+                Tag = i,
+                Content = new StackPanel
+                {
+                    Children =
+                    {
+                        new TextBlock
+                        {
+                            Text = preset.Name,
+                            FontSize = 11.5,
+                            FontWeight = FontWeights.SemiBold,
+                            Foreground = (Brush)FindResource("TextBrush"),
+                        },
+                        new TextBlock
+                        {
+                            Text = preset.RangeLabel,
+                            FontSize = 9.5,
+                            Foreground = (Brush)FindResource("MutedBrush"),
+                            Margin = new Thickness(0, 1, 0, 0),
+                        },
+                    },
+                },
+            };
+            button.Click += BandButton_Click;
+            BandsPanel.Children.Add(button);
+        }
+    }
+
+    private void Window_Loaded(object sender, RoutedEventArgs e)
+    {
+        DwmInterop.ApplyDarkTitleBar(this);
+        RefreshAudioDevices();
+        RefreshDevices(showToast: true);
+        if (_devices.Count > 0)
+        {
+            StartReceiver();
+        }
+        else
+        {
+            UpdateUiState();
+        }
+    }
+
+    private void Window_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        _uiTimer.Stop();
+        _ppmTimer.Stop();
+        _toastTimer.Stop();
+        _engine.Dispose();
+    }
+
+    private void RefreshAudioDevices()
+    {
+        var previousId = _selectedAudioDeviceId;
+        _audioDevices = SdrEngine.GetAudioOutputDevices();
+        _initializing = true;
+        AudioDeviceCombo.DisplayMemberPath = "Name";
+        AudioDeviceCombo.ItemsSource = _audioDevices;
+        var selectedIndex = 0;
+        if (previousId != null)
+        {
+            for (var i = 0; i < _audioDevices.Count; i++)
+            {
+                if (_audioDevices[i].DeviceId == previousId)
+                {
+                    selectedIndex = i;
+                    break;
+                }
+            }
+        }
+
+        AudioDeviceCombo.SelectedIndex = selectedIndex;
+        _selectedAudioDeviceId = _audioDevices[selectedIndex].DeviceId;
+        _initializing = false;
+    }
+
+    private void RefreshDevices(bool showToast)
+    {
+        var model = SdrReceiverCatalog.Get(_selectedModelId);
+        try
+        {
+            _devices = SdrReceiverFactory.GetDevices(model);
+            _initializing = true;
+            DeviceCombo.DisplayMemberPath = "DisplayName";
+            DeviceCombo.ItemsSource = _devices;
+            if (_devices.Count > 0)
+            {
+                _selectedDeviceIndex = Math.Clamp(_selectedDeviceIndex, 0, _devices.Count - 1);
+                DeviceCombo.SelectedIndex = _selectedDeviceIndex;
+                DevicePillText.Text = _devices[_selectedDeviceIndex].DisplayName;
+            }
+            else
+            {
+                DeviceCombo.SelectedIndex = -1;
+                DevicePillText.Text = "No device detected";
+            }
+
+            _initializing = false;
+            if (showToast)
+            {
+                ShowToast(_devices.Count > 0
+                    ? $"Found {_devices.Count} {model.Model} device{(_devices.Count == 1 ? string.Empty : "s")}"
+                    : $"No {model.Model} device found", error: _devices.Count == 0);
+            }
+        }
+        catch (Exception ex)
+        {
+            _initializing = false;
+            _devices = Array.Empty<SdrDeviceInfo>();
+            DeviceCombo.ItemsSource = null;
+            DevicePillText.Text = $"{model.Model} unavailable";
+            ShowToast(ex.Message, error: true);
+        }
+    }
+
+    private void StartReceiver()
+    {
+        if (_devices.Count == 0)
+        {
+            RefreshDevices(showToast: true);
+            if (_devices.Count == 0)
+            {
+                UpdateUiState();
+                return;
+            }
+        }
+
+        StopScan(found: false);
+        var device = _devices.FirstOrDefault(d => d.Index == _selectedDeviceIndex) ?? _devices[0];
+        _selectedDeviceIndex = device.Index;
+
+        var options = new SdrStartOptions
+        {
+            DeviceIndex = device.Index,
+            DeviceName = device.DisplayName,
+            ReceiverModelId = _selectedModelId,
+            SampleRate = GetRequestedSampleRate(),
+            CenterFrequency = (uint)Math.Round(Math.Clamp(_currentVfo, MinFrequency, MaxFrequency)),
+            Ppm = _ppm,
+            GainAuto = _gainAuto,
+            GainTenthDb = _gainTenthDb,
+            RtlAgc = _rtlAgc,
+            BiasTee = _biasTee,
+            DirectSampling = _directSamplingMode,
+            DeviceOpenRetries = _deviceOpenRetries,
+            DeviceOpenTimeoutMs = _deviceOpenTimeoutMs,
+            ClockSource = _clockSource,
+            AgcMode = _agcMode,
+            CompressorEnabled = _compressorEnabled,
+            CompressorThresholdDb = _compressorThresholdDb,
+            CompressorRatio = _compressorRatio,
+            CompressorAttackMs = _compressorAttackMs,
+            CompressorReleaseMs = _compressorReleaseMs,
+            OffsetTuningEnabled = _offsetTuningEnabled,
+            OffsetTuningHz = _offsetTuningHz,
+            SwapIq = _swapIq,
+            FmStereoEnabled = _fmStereoEnabled,
+            FmDeEmphasis = _fmDeEmphasis,
+            SsbOffsetHz = _ssbOffsetHz,
+            AutoModeEnabled = _autoModeEnabled,
+            NbEnabled = _nbEnabled,
+            NbLevel = _nbLevel,
+            AnlEnabled = _anlEnabled,
+            AnlLevel = _anlLevel,
+            NotchEnabled = _notchEnabled,
+            NotchFrequencyHz = _notchFrequencyHz,
+            AutoNotchEnabled = _autoNotchEnabled,
+            AutoNotchLevel = _autoNotchLevel,
+            Mode = _currentMode,
+            BandwidthHz = _currentBandwidth,
+            SquelchDb = _squelch,
+            Volume = _volume,
+            Muted = _muted,
+            AudioDeviceId = _selectedAudioDeviceId,
+        };
+
+        try
+        {
+            _engine.Start(options);
+        }
+        catch (Exception ex)
+        {
+            _running = false;
+            UpdateUiState();
+            ShowToast(ex.Message, error: true);
+            return;
+        }
+
+        _running = true;
+        _audioErrorShown = false;
+        _lastSpectrumVersion = -1;
+        _lastCenterFrequency = -1;
+
+        var status = _engine.GetStatus();
+        _actualSampleRate = status.ActualSampleRate;
+        Display.SampleRate = _actualSampleRate;
+        _currentCenter = status.CenterFrequency;
+        _currentVfo = status.VfoFrequency;
+        _tunerGains = status.TunerGainsTenthDb;
+        _gainAuto = status.GainAuto;
+        _gainTenthDb = status.GainTenthDb;
+        _biasTee = status.BiasTeeOn;
+        _swapIq = status.SwapIq;
+        _fmStereoEnabled = status.FmStereoEnabled;
+        _fmDeEmphasis = status.FmDeEmphasis;
+        _ssbOffsetHz = status.SsbOffsetHz;
+        _autoModeEnabled = status.AutoModeEnabled;
+        _rtlAgcSupported = status.RtlAgcSupported;
+        _directSamplingMode = status.DirectSampling;
+        _clockSourceSupported = status.ClockSourceSupported;
+        _clockSources = status.ClockSources;
+        _clockSource = string.IsNullOrWhiteSpace(status.ClockSource) ? "Internal" : status.ClockSource;
+        _agcMode = status.AgcMode;
+        _compressorEnabled = status.CompressorEnabled;
+        _compressorThresholdDb = status.CompressorThresholdDb;
+        _compressorRatio = status.CompressorRatio;
+        _compressorAttackMs = status.CompressorAttackMs;
+        _compressorReleaseMs = status.CompressorReleaseMs;
+        _offsetTuningEnabled = status.OffsetTuningEnabled;
+        _offsetTuningHz = status.OffsetTuningHz;
+        Display.MinFrequencyHz = MinFrequency;
+
+        _initializing = true;
+        AutoGainSwitch.IsChecked = _gainAuto;
+        ConfigureGainSlider(_tunerGains, _gainTenthDb);
+        BiasTeeSwitch.IsEnabled = status.BiasTeeSupported;
+        BiasTeeSwitch.IsChecked = status.BiasTeeOn;
+        RtlAgcSwitch.IsEnabled = _rtlAgcSupported;
+        RtlAgcSwitch.IsChecked = _rtlAgc;
+        DirectSamplingCombo.IsEnabled = status.DirectSamplingSupported;
+        DirectSamplingCombo.SelectedIndex = _directSamplingMode switch
+        {
+            DirectSamplingMode.I => 1,
+            DirectSamplingMode.Q => 2,
+            DirectSamplingMode.Auto => 3,
+            _ => 0,
+        };
+        if (status.SampleRateFallback)
+        {
+            var fallbackPreset = SampleRatePolicy.NearestPreset(status.RequestedSampleRate);
+            _selectedSampleRate = fallbackPreset;
+            _customSampleRateHz = status.ActualSampleRate;
+            SelectSampleRatePreset(fallbackPreset);
+            CustomSampleRatePanel.Visibility = Visibility.Collapsed;
+        }
+
+        PopulateClockSourceCombo(_clockSources, _clockSource, _clockSourceSupported);
+        AgcCombo.SelectedIndex = _agcMode switch
+        {
+            AgcMode.Off => 0,
+            AgcMode.Fast => 1,
+            AgcMode.Slow => 3,
+            _ => 2,
+        };
+        CompressorSwitch.IsChecked = _compressorEnabled;
+        CompressorThresholdSlider.Value = Math.Clamp(_compressorThresholdDb, CompressorThresholdSlider.Minimum, CompressorThresholdSlider.Maximum);
+        CompressorRatioSlider.Value = Math.Clamp(_compressorRatio, CompressorRatioSlider.Minimum, CompressorRatioSlider.Maximum);
+        CompressorAttackSlider.Value = Math.Clamp(_compressorAttackMs, CompressorAttackSlider.Minimum, CompressorAttackSlider.Maximum);
+        CompressorReleaseSlider.Value = Math.Clamp(_compressorReleaseMs, CompressorReleaseSlider.Minimum, CompressorReleaseSlider.Maximum);
+        UpdateCompressorUi();
+        OffsetTuningSwitch.IsChecked = _offsetTuningEnabled;
+        OffsetTuningSlider.Value = Math.Clamp(_offsetTuningHz / 1000.0, OffsetTuningSlider.Minimum, OffsetTuningSlider.Maximum);
+        SwapIqSwitch.IsChecked = _swapIq;
+        SsbOffsetSlider.Value = Math.Clamp(_ssbOffsetHz / 1000.0, SsbOffsetSlider.Minimum, SsbOffsetSlider.Maximum);
+        FmStereoSwitch.IsChecked = _fmStereoEnabled;
+        DeEmphasisCombo.SelectedIndex = _fmDeEmphasis switch
+        {
+            FmDeEmphasisMode.Us75 => 1,
+            FmDeEmphasisMode.Off => 2,
+            _ => 0,
+        };
+        AutoModeSwitch.IsChecked = _autoModeEnabled;
+        BiasTeeSwitch.ToolTip = status.BiasTeeSupported
+            ? "Supply 5 V on the antenna port for an external LNA"
+            : "Not supported by this receiver";
+        RtlAgcSwitch.ToolTip = _rtlAgcSupported
+            ? "Enable the RTL2832U digital AGC"
+            : "RTL AGC is only available on RTL-SDR receivers";
+        DirectSamplingCombo.ToolTip = status.DirectSamplingSupported
+            ? "RTL-SDR direct sampling: Off, I, Q, or Auto (Q branch below 24 MHz)"
+            : "Direct sampling is not supported by this receiver or librtlsdr build";
+        _initializing = false;
+        UpdateOffsetTuningLabel();
+
+        DevicePillText.Text = device.DisplayName;
+        TunerBadgeText.Text = ShortTunerName(status.TunerName);
+        TunerInfoText.Text = $"Tuner: {status.TunerName} · {status.TunerGainsTenthDb.Length} gain steps";
+        UpdateGainUi();
+        UpdateSsbOffsetUi();
+        UpdateFmStereoUi();
+        UpdateFrequencyReadouts(_currentCenter, _currentVfo);
+        UpdateSpectrumInfo();
+        ClearSpectrumHistory();
+        UpdateUiState();
+
+        if (!status.AudioAvailable)
+        {
+            _audioErrorShown = true;
+            ShowToast($"Audio output unavailable: {status.AudioError}", error: true);
+        }
+        else if (status.SampleRateFallback)
+        {
+            ShowToast($"{status.RequestedSampleRate / 1e6:F3} MS/s not supported · using {status.ActualSampleRate / 1e6:F3} MS/s");
+        }
+        else
+        {
+            ShowToast($"Receiver live · {_currentVfo / 1e6:F3} MHz {_currentMode}");
+        }
+    }
+
+    private void StopReceiver(bool showToast = false)
+    {
+        StopScan(found: false);
+
+        string? savedPath = null;
+        if (_recording)
+        {
+            savedPath = _engine.StopRecording();
+            _recording = false;
+        }
+
+        _engine.Stop();
+        _running = false;
+
+        _initializing = true;
+        RecordToggle.IsChecked = false;
+        _initializing = false;
+        RecordLabel.Text = "Record";
+        RecordDot.Fill = (Brush)FindResource("RedBrush");
+        RecordStatusText.Text = savedPath != null ? $"Saved {Path.GetFileName(savedPath)}" : "Ready to record";
+
+        UpdateUiState();
+
+        if (savedPath != null)
+        {
+            ShowToast($"Saved {Path.GetFileName(savedPath)}");
+        }
+        else if (showToast)
+        {
+            ShowToast("Receiver stopped");
+        }
+    }
+
+    private void RestartReceiver()
+    {
+        if (!_running) return;
+        StopReceiver(showToast: false);
+        StartReceiver();
+    }
+
+    private void UpdateUiState()
+    {
+        var green = (Brush)FindResource("GreenBrush");
+        var muted = (Brush)FindResource("MutedBrush");
+        var text = (Brush)FindResource("TextBrush");
+        var bg = (Brush)FindResource("BgBrush");
+
+        LiveStatusText.Text = _running ? "LIVE" : "STOPPED";
+        LiveStatusText.Foreground = _running ? green : muted;
+        StatusDot.Fill = _running ? green : muted;
+        StartStopLabel.Text = _running ? "Stop Receiver" : "Start Receiver";
+        StartStopButton.Style = (Style)FindResource(_running ? "DangerButton" : "PrimaryButton");
+        StartStopIcon.Data = Geometry.Parse(_running ? "M 0,0 L 10,0 L 10,10 L 0,10 Z" : "M 0,0 L 9,5.5 L 0,11 Z");
+        StartStopIcon.Fill = _running ? text : bg;
+        Display.IsLive = _running;
+        ScanToggle.IsEnabled = _running;
+        RecordToggle.IsEnabled = _running;
+        AutoTuneButton.IsEnabled = _running;
+        UpdateAutoModeUi();
+
+        if (!_running)
+        {
+            _stereoIndicatorVisible = false;
+            _stereoLostSince = DateTime.MinValue;
+            StereoPill.Visibility = Visibility.Hidden;
+            StatusLeftText.Text = $"● STOPPED  ·  {GetRequestedSampleRate() / 1e6:F3} MS/s  ·  4096-pt FFT";
+            StatusRightText.Text = "Audio 48 kHz";
+        }
+    }
+
+    private void UpdateStereoIndicator(bool locked)
+    {
+        var now = DateTime.UtcNow;
+        if (locked)
+        {
+            _stereoLostSince = DateTime.MinValue;
+            if (!_stereoIndicatorVisible)
+            {
+                _stereoIndicatorVisible = true;
+                StereoPill.Visibility = Visibility.Visible;
+            }
+
+            return;
+        }
+
+        if (!_stereoIndicatorVisible) return;
+        if (_stereoLostSince == DateTime.MinValue)
+        {
+            _stereoLostSince = now;
+            return;
+        }
+
+        if ((now - _stereoLostSince).TotalMilliseconds < 600) return;
+        _stereoIndicatorVisible = false;
+        _stereoLostSince = DateTime.MinValue;
+        StereoPill.Visibility = Visibility.Hidden;
+    }
+
+    private void UpdateFrequencyReadouts(double center, double vfo)
+    {
+        FrequencyReadout.Text = FormatFrequencySpaced(vfo);
+        CenterReadout.Text = $"CENTER {FormatFrequencySpaced(center)} MHz";
+        Display.CenterFrequency = center;
+        Display.VfoFrequency = vfo;
+        UpdateSpectrumInfo();
+    }
+
+    private void UpdateSpectrumInfo()
+    {
+        var span = Display.ViewSpanHz;
+        var spanText = span >= 1_000_000
+            ? $"{span / 1e6:F3} MHz"
+            : span >= 1000
+                ? $"{span / 1000:0.#} kHz"
+                : $"{span:0} Hz";
+        var zoom = Display.ZoomFactor;
+        var centerLabel = zoom > 1.001
+            ? $"VIEW {Display.ViewCenterFrequency / 1e6:F3} MHz"
+            : $"CENTER {_currentCenter / 1e6:F3} MHz";
+        SpectrumInfoText.Text = $"{centerLabel}  ·  SPAN {spanText}";
+        ZoomLevelText.Text = zoom <= 1.001 ? "1×" : $"{zoom:0.#}×";
+        ZoomInButton.IsEnabled = zoom < SdrDisplay.MaxZoom - 0.001;
+        ZoomOutButton.IsEnabled = zoom > 1.001;
+        ZoomResetButton.IsEnabled = zoom > 1.001;
+    }
+
+    private void ZoomInButton_Click(object sender, RoutedEventArgs e)
+    {
+        Display.ZoomIn();
+    }
+
+    private void ZoomOutButton_Click(object sender, RoutedEventArgs e)
+    {
+        Display.ZoomOut();
+    }
+
+    private void ZoomResetButton_Click(object sender, RoutedEventArgs e)
+    {
+        Display.ResetZoom();
+    }
+
+    private void ClearSpectrumHistory()
+    {
+        Array.Fill(_displaySpectrum, -110f);
+        Array.Fill(_peakSpectrum, -110f);
+        _lastSpectrumVersion = -1;
+        _lastCenterFrequency = _currentCenter;
+        Display.ClearWaterfall();
+        Display.UpdateFrame(_displaySpectrum, _peakSpectrum);
+    }
+
+    private void UiTimer_Tick(object? sender, EventArgs e)
+    {
+        if (!_running)
+        {
+            return;
+        }
+
+        var status = _engine.GetStatus();
+        if (!status.IsRunning)
+        {
+            var error = status.LastError;
+            _engine.Stop();
+            _running = false;
+            _recording = false;
+            _initializing = true;
+            RecordToggle.IsChecked = false;
+            _initializing = false;
+            RecordLabel.Text = "Record";
+            RecordDot.Fill = (Brush)FindResource("RedBrush");
+            RecordStatusText.Text = "Ready to record";
+            UpdateUiState();
+            if (!string.IsNullOrEmpty(error))
+            {
+                ShowToast(error, error: true);
+            }
+
+            return;
+        }
+
+        _actualSampleRate = status.ActualSampleRate;
+        Display.SampleRate = _actualSampleRate;
+
+        var centerChanged = Math.Abs(status.CenterFrequency - _currentCenter) > 1.0;
+        var vfoChanged = Math.Abs(status.VfoFrequency - _currentVfo) > 1.0;
+        if (centerChanged) _currentCenter = status.CenterFrequency;
+        if (vfoChanged) _currentVfo = status.VfoFrequency;
+        if (centerChanged || vfoChanged)
+        {
+            UpdateFrequencyReadouts(_currentCenter, _currentVfo);
+        }
+        if (vfoChanged)
+        {
+            UpdateFmStereoUi();
+        }
+
+        if (status.AutoModeEnabled &&
+            (status.Mode != _currentMode || Math.Abs(status.BandwidthHz - _currentBandwidth) > 1.0))
+        {
+            ApplyDetectedMode(status.Mode, status.BandwidthHz);
+        }
+
+        UpdateSignalDisplay(status.SignalDbfs);
+        UpdateStereoIndicator(status.StereoLocked);
+
+        if (!status.AudioAvailable && !_audioErrorShown)
+        {
+            _audioErrorShown = true;
+            ShowToast($"Audio output unavailable: {status.AudioError}", error: true);
+        }
+
+        if (_recording)
+        {
+            RecordStatusText.Text = $"Recording {FormatTime(status.RecordSeconds)}";
+        }
+
+        var now = DateTime.UtcNow;
+        if (now - _lastStatusUpdate >= TimeSpan.FromMilliseconds(120))
+        {
+            _lastStatusUpdate = now;
+            StatusLeftText.Text = $"● LIVE  ·  {status.ActualSampleRate / 1e6:F3} MS/s  ·  {ShortTunerName(status.TunerName)}  ·  4096-pt FFT";
+            StatusRightText.Text = status.AudioAvailable
+                ? $"Audio 48 kHz  ·  {(status.DroppedBytes > 0 ? $"Dropped {status.DroppedBytes} B" : "Buffer OK")}"
+                : "Audio unavailable";
+        }
+
+        if (_engine.TryGetSpectrum(_spectrumScratch, out var version) && version != _lastSpectrumVersion)
+        {
+            _lastSpectrumVersion = version;
+            if (_lastCenterFrequency < 0 || Math.Abs(_currentCenter - _lastCenterFrequency) > 1.0)
+            {
+                Array.Fill(_displaySpectrum, -110f);
+                Array.Fill(_peakSpectrum, -110f);
+                _lastCenterFrequency = _currentCenter;
+                Display.ClearWaterfall();
+            }
+
+            for (var i = 0; i < SdrEngine.FftSize; i++)
+            {
+                _displaySpectrum[i] = _displaySpectrum[i] * 0.55f + _spectrumScratch[i] * 0.45f;
+                var decayed = _peakSpectrum[i] - 0.08f;
+                _peakSpectrum[i] = Math.Max(_displaySpectrum[i], Math.Max(-110f, decayed));
+            }
+
+            Display.UpdateFrame(_displaySpectrum, _peakSpectrum);
+        }
+
+        if (_scanning && now >= _scanDwellUntil)
+        {
+            var threshold = status.SquelchDb > -99.5 ? status.SquelchDb : -55.0;
+            if (status.SignalDbfs >= threshold)
+            {
+                StopScan(found: true);
+                ShowToast($"Signal found at {_currentVfo / 1e6:F3} MHz");
+            }
+            else
+            {
+                _scanNextFrequency += _currentBand.StepHz;
+                if (_scanNextFrequency > _currentBand.EndHz)
+                {
+                    _scanNextFrequency = _currentBand.StartHz;
+                }
+
+                ApplyVfo(_scanNextFrequency);
+                _scanDwellUntil = now.AddMilliseconds(140);
+            }
+        }
+    }
+
+    private void Display_TuneRequested(double frequencyHz)
+    {
+        StopScan(found: false);
+        ApplyVfo(frequencyHz);
+    }
+
+    private void Display_RecenterRequested(double frequencyHz)
+    {
+        StopScan(found: false);
+        ApplyTuneTo(frequencyHz);
+    }
+
+    private void Display_StepRequested(int direction)
+    {
+        StepFrequency(direction);
+    }
+
+    private void ApplyTuneTo(double frequencyHz)
+    {
+        var clamped = Math.Clamp(frequencyHz, MinFrequency, MaxFrequency);
+        _currentCenter = clamped;
+        _currentVfo = clamped;
+        _engine.TuneTo(clamped);
+        UpdateFrequencyReadouts(_currentCenter, _currentVfo);
+        UpdateFmStereoUi();
+        ClearSpectrumHistory();
+    }
+
+    private void ApplyVfo(double frequencyHz)
+    {
+        var clamped = Math.Clamp(frequencyHz, MinFrequency, MaxFrequency);
+        var rate = _actualSampleRate > 0 ? _actualSampleRate : GetRequestedSampleRate();
+        var recenter = Math.Abs(clamped - _currentCenter) > 0.42 * rate;
+        if (recenter)
+        {
+            _currentCenter = clamped;
+            ClearSpectrumHistory();
+        }
+
+        _currentVfo = clamped;
+        _engine.SetVfoFrequency(clamped);
+        UpdateFrequencyReadouts(_currentCenter, _currentVfo);
+        UpdateFmStereoUi();
+    }
+
+    private void StepFrequency(int direction, int multiplier = 1)
+    {
+        StopScan(found: false);
+        var step = GetSelectedStepHz();
+        ApplyVfo(_currentVfo + direction * step * multiplier);
+    }
+
+    private double GetSelectedStepHz()
+    {
+        if (StepCombo.SelectedItem is ComboBoxItem item &&
+            item.Tag is string tag &&
+            double.TryParse(tag, NumberStyles.Float, CultureInfo.InvariantCulture, out var value))
+        {
+            return value;
+        }
+
+        return 100_000;
+    }
+
+    private void SetStepCombo(double stepHz)
+    {
+        for (var i = 0; i < StepCombo.Items.Count; i++)
+        {
+            if (StepCombo.Items[i] is ComboBoxItem item &&
+                item.Tag is string tag &&
+                double.TryParse(tag, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) &&
+                Math.Abs(value - stepHz) < 0.5)
+            {
+                StepCombo.SelectedIndex = i;
+                return;
+            }
+        }
+    }
+
+    private void StepDownButton_Click(object sender, RoutedEventArgs e) => StepFrequency(-1);
+
+    private void StepUpButton_Click(object sender, RoutedEventArgs e) => StepFrequency(1);
+
+    private void TuneButton_Click(object sender, RoutedEventArgs e) => ApplyFrequencyEntry();
+
+    private void FrequencyEntry_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            ApplyFrequencyEntry();
+            e.Handled = true;
+        }
+    }
+
+    private void ApplyFrequencyEntry()
+    {
+        var text = FrequencyEntry.Text;
+        if (string.IsNullOrWhiteSpace(text)) return;
+        if (!TryParseFrequency(text, out var frequencyHz))
+        {
+            ShowToast("Enter a frequency in MHz, e.g. 99.500 (or 100000 kHz / 100000000 Hz).", error: true);
+            return;
+        }
+
+        if (frequencyHz < MinFrequency || frequencyHz > MaxFrequency)
+        {
+            var rangeText = _directSamplingMode == DirectSamplingMode.Off
+                ? "24 – 1766 MHz"
+                : "0.5 – 1766 MHz (direct sampling)";
+            ShowToast($"Tuning range is {rangeText}; clamped to the nearest edge.", error: true);
+        }
+
+        FrequencyEntry.Text = string.Empty;
+        StopScan(found: false);
+        ApplyTuneTo(frequencyHz);
+    }
+
+    private static bool TryParseFrequency(string text, out double frequencyHz)
+    {
+        var value = text.Trim().ToLowerInvariant().Replace(" ", string.Empty).Replace(",", string.Empty).Replace("_", string.Empty);
+        var multiplier = 1e6;
+        if (value.EndsWith("mhz", StringComparison.Ordinal))
+        {
+            value = value[..^3];
+            multiplier = 1e6;
+        }
+        else if (value.EndsWith("khz", StringComparison.Ordinal))
+        {
+            value = value[..^3];
+            multiplier = 1e3;
+        }
+        else if (value.EndsWith("hz", StringComparison.Ordinal))
+        {
+            value = value[..^2];
+            multiplier = 1.0;
+        }
+        else if (value.EndsWith("m", StringComparison.Ordinal))
+        {
+            value = value[..^1];
+            multiplier = 1e6;
+        }
+        else if (value.EndsWith("k", StringComparison.Ordinal))
+        {
+            value = value[..^1];
+            multiplier = 1e3;
+        }
+        else if (value.EndsWith("h", StringComparison.Ordinal))
+        {
+            value = value[..^1];
+            multiplier = 1.0;
+        }
+
+        if (!double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) || parsed <= 0)
+        {
+            frequencyHz = 0;
+            return false;
+        }
+
+        frequencyHz = parsed * multiplier;
+        return true;
+    }
+
+    private void BandButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: int index } && index >= 0 && index < BandPresets.All.Count)
+        {
+            SelectBand(BandPresets.All[index]);
+        }
+    }
+
+    private void SelectBand(BandPreset preset)
+    {
+        StopScan(found: false);
+        _currentBand = preset;
+        _currentMode = preset.Mode;
+
+        _initializing = true;
+        SetModeRadio(preset.Mode);
+        _initializing = false;
+
+        ConfigureBandwidthForMode(preset.Mode, preset.BandwidthHz);
+        SetStepCombo(preset.StepHz);
+        UpdateScanInfo();
+        ScanStatusText.Text = "Idle";
+        ScanStatusText.Foreground = (Brush)FindResource("MutedBrush");
+        ApplyTuneTo(preset.DefaultHz);
+    }
+
+    private void SetModeRadio(DemodMode mode)
+    {
+        switch (mode)
+        {
+            case DemodMode.WFM: ModeWfm.IsChecked = true; break;
+            case DemodMode.NFM: ModeNfm.IsChecked = true; break;
+            case DemodMode.AM: ModeAm.IsChecked = true; break;
+            case DemodMode.USB: ModeUsb.IsChecked = true; break;
+            case DemodMode.LSB: ModeLsb.IsChecked = true; break;
+        }
+    }
+
+    private void ModeRadio_Checked(object sender, RoutedEventArgs e)
+    {
+        if (_initializing || _autoModeEnabled) return;
+        if (sender is not RadioButton { Tag: string tag }) return;
+        if (!Enum.TryParse<DemodMode>(tag, out var mode)) return;
+        StopScan(found: false);
+        _currentMode = mode;
+        ConfigureBandwidthForMode(mode, null);
+    }
+
+    private void ConfigureBandwidthForMode(DemodMode mode, double? explicitBandwidthHz)
+    {
+        var targetKHz = SetBandwidthUiForMode(mode, explicitBandwidthHz);
+        _currentBandwidth = targetKHz * 1000.0;
+        UpdateBandwidthLabel();
+        Display.BandwidthHz = _currentBandwidth;
+        _engine.SetMode(mode, _currentBandwidth);
+        UpdateSsbOffsetUi();
+        UpdateFmStereoUi();
+    }
+
+    private double SetBandwidthUiForMode(DemodMode mode, double? explicitBandwidthHz)
+    {
+        var (minKHz, maxKHz, defaultKHz) = mode switch
+        {
+            DemodMode.WFM => (100.0, 250.0, 200.0),
+            DemodMode.NFM => (5.0, 25.0, 12.5),
+            DemodMode.AM => (4.0, 20.0, 10.0),
+            _ => (1.0, 6.0, 2.4),
+        };
+
+        var targetKHz = explicitBandwidthHz.HasValue
+            ? Math.Clamp(explicitBandwidthHz.Value / 1000.0, minKHz, maxKHz)
+            : defaultKHz;
+
+        _updatingBandwidthSlider = true;
+        BandwidthSlider.Minimum = minKHz;
+        BandwidthSlider.Maximum = maxKHz;
+        BandwidthSlider.Value = targetKHz;
+        _updatingBandwidthSlider = false;
+        return targetKHz;
+    }
+
+    private void ApplyDetectedMode(DemodMode mode, double bandwidthHz)
+    {
+        _currentMode = mode;
+        var targetKHz = SetBandwidthUiForMode(mode, bandwidthHz);
+        _currentBandwidth = targetKHz * 1000.0;
+        UpdateBandwidthLabel();
+        Display.BandwidthHz = _currentBandwidth;
+
+        _initializing = true;
+        SetModeRadio(mode);
+        _initializing = false;
+
+        UpdateSsbOffsetUi();
+        UpdateFmStereoUi();
+        ShowToast($"Auto mode: {mode} · {BandwidthValue.Text}");
+    }
+
+    private void BandwidthSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_initializing || _updatingBandwidthSlider || _autoModeEnabled) return;
+        StopScan(found: false);
+        _currentBandwidth = BandwidthSlider.Value * 1000.0;
+        UpdateBandwidthLabel();
+        Display.BandwidthHz = _currentBandwidth;
+        _engine.SetMode(_currentMode, _currentBandwidth);
+        UpdateSsbOffsetUi();
+    }
+
+    private void UpdateAutoModeUi()
+    {
+        _updatingAutoMode = true;
+        AutoModeSwitch.IsChecked = _autoModeEnabled;
+        AutoModeHint.Text = _autoModeEnabled ? "Detecting waveform automatically" : "Detect waveform automatically";
+        var manual = !_autoModeEnabled;
+        ModeWfm.IsEnabled = manual;
+        ModeNfm.IsEnabled = manual;
+        ModeAm.IsEnabled = manual;
+        ModeUsb.IsEnabled = manual;
+        ModeLsb.IsEnabled = manual;
+        BandwidthSlider.IsEnabled = manual;
+        _updatingAutoMode = false;
+    }
+
+    private void AutoModeSwitch_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing || _updatingAutoMode) return;
+        _autoModeEnabled = AutoModeSwitch.IsChecked == true;
+        if (_running)
+        {
+            _engine.SetAutoMode(_autoModeEnabled);
+        }
+
+        UpdateAutoModeUi();
+        ShowToast(_autoModeEnabled ? "Auto mode enabled — detecting waveform" : "Auto mode disabled — manual mode");
+    }
+
+    private void UpdateSsbOffsetUi()
+    {
+        var isSsb = _currentMode is DemodMode.USB or DemodMode.LSB;
+        SsbOffsetPanel.Visibility = isSsb ? Visibility.Visible : Visibility.Collapsed;
+        if (!isSsb) return;
+
+        var minKHz = Math.Max(0.5, _currentBandwidth / 2000.0);
+        var clamped = Math.Clamp(_ssbOffsetHz, minKHz * 1000.0, 5000.0);
+        var changed = Math.Abs(clamped - _ssbOffsetHz) > 0.01;
+        _ssbOffsetHz = clamped;
+
+        _updatingSsbOffset = true;
+        SsbOffsetSlider.Minimum = minKHz;
+        SsbOffsetSlider.Maximum = 5.0;
+        SsbOffsetSlider.Value = _ssbOffsetHz / 1000.0;
+        _updatingSsbOffset = false;
+
+        UpdateSsbOffsetLabel();
+        if (changed && _running)
+        {
+            _engine.SetSsbOffset(_ssbOffsetHz);
+        }
+    }
+
+    private void SsbOffsetSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_initializing || _updatingSsbOffset) return;
+        _ssbOffsetHz = SsbOffsetSlider.Value * 1000.0;
+        UpdateSsbOffsetLabel();
+        _engine.SetSsbOffset(_ssbOffsetHz);
+    }
+
+    private void UpdateSsbOffsetLabel()
+    {
+        SsbOffsetValue.Text = $"{_ssbOffsetHz / 1000.0:0.0#} kHz";
+    }
+
+    private void AutoTuneButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_currentMode is not (DemodMode.USB or DemodMode.LSB)) return;
+        if (!_running)
+        {
+            ShowToast("Start the receiver before auto-tuning SSB.", error: true);
+            return;
+        }
+
+        if (_engine.TryAutoTuneSsbOffset(out var offsetHz))
+        {
+            _ssbOffsetHz = offsetHz;
+            UpdateSsbOffsetUi();
+            ShowToast($"SSB offset auto-tuned to {_ssbOffsetHz / 1000.0:0.0#} kHz");
+        }
+        else
+        {
+            ShowToast("No SSB signal found to auto-tune.", error: true);
+        }
+    }
+
+    private void UpdateFmStereoUi()
+    {
+        var applicable = _currentMode == DemodMode.WFM && SdrEngine.IsBroadcastBand(_currentVfo);
+        _updatingFmStereo = true;
+        FmStereoSwitch.IsEnabled = applicable;
+        FmStereoSwitch.IsChecked = applicable ? _fmStereoEnabled : true;
+        FmStereoLabel.Opacity = applicable ? 1.0 : 0.45;
+        FmStereoHint.Opacity = applicable ? 1.0 : 0.45;
+        FmStereoHint.Text = applicable
+            ? (_fmStereoEnabled ? "Stereo decoding enabled" : "Mono decoding selected")
+            : "WFM · 87.5–108 MHz only";
+        FmStereoSwitch.ToolTip = applicable
+            ? "Toggle stereo or mono decoding for the FM broadcast band"
+            : "Available only for WFM in the 87.5–108 MHz broadcast band";
+        var deEmphasisApplicable = _currentMode == DemodMode.WFM;
+        DeEmphasisCombo.IsEnabled = deEmphasisApplicable;
+        DeEmphasisLabel.Opacity = deEmphasisApplicable ? 1.0 : 0.45;
+        DeEmphasisCombo.ToolTip = deEmphasisApplicable
+            ? "FM de-emphasis: 50 us, 75 us, or Off"
+            : "Available only for WFM";
+        _updatingFmStereo = false;
+    }
+
+    private void DeEmphasisCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing) return;
+        if (DeEmphasisCombo.SelectedItem is not ComboBoxItem { Tag: string tag }) return;
+        _fmDeEmphasis = tag switch
+        {
+            "75" => FmDeEmphasisMode.Us75,
+            "off" => FmDeEmphasisMode.Off,
+            _ => FmDeEmphasisMode.Us50,
+        };
+        if (_running) _engine.SetFmDeEmphasis(_fmDeEmphasis);
+        ShowToast(_fmDeEmphasis switch
+        {
+            FmDeEmphasisMode.Us75 => "FM de-emphasis: 75 us",
+            FmDeEmphasisMode.Off => "FM de-emphasis: Off",
+            _ => "FM de-emphasis: 50 us",
+        });
+    }
+
+    private void FmStereoSwitch_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing || _updatingFmStereo) return;
+        if (_currentMode != DemodMode.WFM || !SdrEngine.IsBroadcastBand(_currentVfo))
+        {
+            UpdateFmStereoUi();
+            return;
+        }
+
+        _fmStereoEnabled = FmStereoSwitch.IsChecked == true;
+        if (_running)
+        {
+            _engine.SetFmStereo(_fmStereoEnabled);
+        }
+
+        UpdateFmStereoUi();
+        ShowToast(_fmStereoEnabled ? "FM stereo decoding enabled" : "FM mono decoding selected");
+    }
+
+    private void UpdateBandwidthLabel()
+    {
+        BandwidthValue.Text = _currentBandwidth >= 1000
+            ? $"{_currentBandwidth / 1000.0:0.#} kHz"
+            : $"{_currentBandwidth:0} Hz";
+    }
+
+    private void SquelchSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_initializing) return;
+        _squelch = SquelchSlider.Value;
+        UpdateSquelchLabel();
+        _engine.SetSquelch(_squelch);
+    }
+
+    private void UpdateSquelchLabel()
+    {
+        SquelchValue.Text = _squelch <= -99.5 ? "OFF" : $"{_squelch:0} dBFS";
+    }
+
+    private void VolumeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_initializing) return;
+        _volume = VolumeSlider.Value / 100.0;
+        UpdateVolumeLabel();
+        _engine.SetVolume(_volume);
+    }
+
+    private void UpdateVolumeLabel()
+    {
+        VolumeValue.Text = $"{(int)Math.Round(VolumeSlider.Value)}%";
+    }
+
+    private void SignalScaleCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing) return;
+        if (SignalScaleCombo.SelectedItem is not ComboBoxItem { Tag: string tag }) return;
+        _signalScaleSPoints = string.Equals(tag, "spoints", StringComparison.OrdinalIgnoreCase);
+        UpdateSignalScaleUi();
+        UpdateSignalDisplay(_lastSignalDbfs);
+    }
+
+    private void UpdateSignalScaleUi()
+    {
+        SignalMeter.SetScale(_signalScaleSPoints ? SignalMeterScale.SPoints : SignalMeterScale.Dbfs);
+        Display.SetSignalScale(_signalScaleSPoints);
+        SignalScaleHint.Text = _signalScaleSPoints
+            ? "S9 = -73 dBFS · 3 dB per S-unit · up to S9+60"
+            : "Meter: -100 to 0 dBFS";
+    }
+
+    private void SignalSensitivitySlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_initializing) return;
+        _signalMeterOffsetDb = Math.Round(SignalSensitivitySlider.Value);
+        UpdateSignalSensitivityLabel();
+        UpdateSignalDisplay(_lastSignalDbfs);
+    }
+
+    private void UpdateSignalSensitivityLabel()
+    {
+        SignalSensitivityValue.Text = FormatSignedDb(SignalSensitivitySlider.Value);
+    }
+
+    private void UpdateSignalDisplay(double dbfs)
+    {
+        _lastSignalDbfs = dbfs;
+        var adjusted = dbfs + _signalMeterOffsetDb;
+        SignalMeter.SetDbfs(adjusted);
+        SignalValue.Text = _signalScaleSPoints ? SignalScale.FormatSPoints(adjusted) : SignalScale.FormatDbfs(adjusted);
+    }
+
+    private static string FormatSignedDb(double value)
+    {
+        return value >= -0.5 ? $"+{value:0} dB" : $"{value:0} dB";
+    }
+
+    private void DisplayAppearanceSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_initializing) return;
+        ApplyDisplayAppearance();
+    }
+
+    private void ApplyDisplayAppearance()
+    {
+        SpectrumHueValue.Text = $"{SpectrumHueSlider.Value:0}°";
+        SpectrumContrastValue.Text = $"{SpectrumContrastSlider.Value:0.00}×";
+        SpectrumBrightnessValue.Text = FormatSignedPercent(SpectrumBrightnessSlider.Value);
+        SpectrumSensitivityValue.Text = $"{SpectrumSensitivitySlider.Value:0} dB";
+        WaterfallHueValue.Text = $"{WaterfallHueSlider.Value:0}°";
+        WaterfallContrastValue.Text = $"{WaterfallContrastSlider.Value:0.00}×";
+        WaterfallBrightnessValue.Text = FormatSignedPercent(WaterfallBrightnessSlider.Value);
+        WaterfallSensitivityValue.Text = $"{WaterfallSensitivitySlider.Value:0} dB";
+
+        Display.SetSpectrumAppearance(SpectrumHueSlider.Value, SpectrumContrastSlider.Value, SpectrumBrightnessSlider.Value);
+        Display.SetSpectrumSensitivity(SpectrumSensitivitySlider.Value);
+        Display.SetWaterfallAppearance(WaterfallHueSlider.Value, WaterfallContrastSlider.Value, WaterfallBrightnessSlider.Value);
+        Display.SetWaterfallSensitivity(WaterfallSensitivitySlider.Value);
+    }
+
+    private void ResetDisplayButton_Click(object sender, RoutedEventArgs e)
+    {
+        _initializing = true;
+        SpectrumHueSlider.Value = 188;
+        SpectrumContrastSlider.Value = 1;
+        SpectrumBrightnessSlider.Value = 0;
+        SpectrumSensitivitySlider.Value = -100;
+        WaterfallHueSlider.Value = 0;
+        WaterfallContrastSlider.Value = 1;
+        WaterfallBrightnessSlider.Value = 0;
+        WaterfallSensitivitySlider.Value = -100;
+        _initializing = false;
+        ApplyDisplayAppearance();
+        ShowToast("Display appearance reset");
+    }
+
+    private void CompressorSwitch_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        _compressorEnabled = CompressorSwitch.IsChecked == true;
+        UpdateCompressorUi();
+        ApplyCompressor();
+    }
+
+    private void CompressorSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_initializing) return;
+        _compressorThresholdDb = CompressorThresholdSlider.Value;
+        _compressorRatio = CompressorRatioSlider.Value;
+        _compressorAttackMs = CompressorAttackSlider.Value;
+        _compressorReleaseMs = CompressorReleaseSlider.Value;
+        UpdateCompressorUi();
+        ApplyCompressor();
+    }
+
+    private void UpdateCompressorUi()
+    {
+        CompressorThresholdValue.Text = $"{CompressorThresholdSlider.Value:0} dB";
+        CompressorRatioValue.Text = $"{CompressorRatioSlider.Value:0.0}:1";
+        CompressorAttackValue.Text = $"{CompressorAttackSlider.Value:0.0} ms";
+        CompressorReleaseValue.Text = $"{CompressorReleaseSlider.Value:0} ms";
+    }
+
+    private void ApplyCompressor()
+    {
+        if (_running)
+        {
+            _engine.SetCompressor(_compressorEnabled, _compressorThresholdDb, _compressorRatio, _compressorAttackMs, _compressorReleaseMs);
+        }
+    }
+
+    private void NoiseReductionSwitch_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        _nbEnabled = NbSwitch.IsChecked == true;
+        _anlEnabled = AnlSwitch.IsChecked == true;
+        _notchEnabled = NotchSwitch.IsChecked == true;
+        _autoNotchEnabled = AutoNotchSwitch.IsChecked == true;
+        ApplyNoiseReduction();
+    }
+
+    private void NoiseReductionSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_initializing) return;
+        _nbLevel = NbSlider.Value;
+        _anlLevel = AnlSlider.Value;
+        _notchFrequencyHz = NotchSlider.Value;
+        _autoNotchLevel = AutoNotchSlider.Value;
+        UpdateNoiseReductionLabels();
+        ApplyNoiseReduction();
+    }
+
+    private void UpdateNoiseReductionLabels()
+    {
+        NbValue.Text = $"{NbSlider.Value:0}%";
+        AnlValue.Text = $"{AnlSlider.Value:0}%";
+        NotchValue.Text = NotchSlider.Value >= 1000
+            ? $"{NotchSlider.Value / 1000.0:0.00} kHz"
+            : $"{NotchSlider.Value:0} Hz";
+        AutoNotchValue.Text = $"{AutoNotchSlider.Value:0}%";
+    }
+
+    private void ApplyNoiseReduction()
+    {
+        _engine.SetNoiseBlanker(_nbEnabled, _nbLevel);
+        _engine.SetAnl(_anlEnabled, _anlLevel);
+        _engine.SetNotch(_notchEnabled, _notchFrequencyHz);
+        _engine.SetAutoNotch(_autoNotchEnabled, _autoNotchLevel);
+    }
+
+    private static string FormatSignedPercent(double value)
+    {
+        if (value > 0.5) return $"+{value:0}%";
+        if (value < -0.5) return $"{value:0}%";
+        return "0%";
+    }
+
+    private void MuteToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        _muted = MuteToggle.IsChecked == true;
+        _engine.SetMute(_muted);
+    }
+
+    private void RecordToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        var wantRecording = RecordToggle.IsChecked == true;
+        if (wantRecording)
+        {
+            if (!_running)
+            {
+                _initializing = true;
+                RecordToggle.IsChecked = false;
+                _initializing = false;
+                ShowToast("Start the receiver before recording.", error: true);
+                return;
+            }
+
+            try
+            {
+                var path = BuildRecordingPath();
+                _engine.StartRecording(path);
+                _recording = true;
+                _lastRecordPath = path;
+                RecordLabel.Text = "Stop Rec";
+                RecordDot.Fill = Brushes.White;
+                RecordStatusText.Text = "Recording 00:00";
+                ShowToast($"Recording to {Path.GetFileName(path)}");
+            }
+            catch (Exception ex)
+            {
+                _initializing = true;
+                RecordToggle.IsChecked = false;
+                _initializing = false;
+                _recording = false;
+                ShowToast($"Could not start recording: {ex.Message}", error: true);
+            }
+        }
+        else if (_recording)
+        {
+            var path = _engine.StopRecording();
+            _recording = false;
+            _lastRecordPath = path;
+            RecordLabel.Text = "Record";
+            RecordDot.Fill = (Brush)FindResource("RedBrush");
+            RecordStatusText.Text = path != null ? $"Saved {Path.GetFileName(path)}" : "Ready to record";
+            if (path != null)
+            {
+                ShowToast($"Saved {Path.GetFileName(path)}");
+            }
+        }
+    }
+
+    private static string BuildRecordingPath()
+    {
+        var documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        if (string.IsNullOrWhiteSpace(documents))
+        {
+            documents = AppContext.BaseDirectory;
+        }
+
+        var folder = Path.Combine(documents, "AetherSDR", "Recordings");
+        Directory.CreateDirectory(folder);
+        var baseName = $"aether_{DateTime.Now:yyyyMMdd_HHmmss}";
+        var path = Path.Combine(folder, baseName + ".wav");
+        var suffix = 1;
+        while (File.Exists(path))
+        {
+            path = Path.Combine(folder, $"{baseName}_{suffix++}.wav");
+        }
+
+        return path;
+    }
+
+    private void OpenRecordingsButton_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+            if (string.IsNullOrWhiteSpace(documents)) documents = AppContext.BaseDirectory;
+            var folder = Path.Combine(documents, "AetherSDR", "Recordings");
+            Directory.CreateDirectory(folder);
+            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{folder}\"") { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            ShowToast($"Could not open recordings folder: {ex.Message}", error: true);
+        }
+    }
+
+    private void AudioDeviceCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing) return;
+        if (AudioDeviceCombo.SelectedItem is not AudioOutputDevice device) return;
+        _selectedAudioDeviceId = device.DeviceId;
+        if (_running)
+        {
+            _engine.SetAudioDevice(_selectedAudioDeviceId);
+            ShowToast($"Audio output: {device.Name}");
+        }
+    }
+
+    private void ManufacturerCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing) return;
+        if (ManufacturerCombo.SelectedItem is not string manufacturer) return;
+        _selectedManufacturer = manufacturer;
+        _initializing = true;
+        var models = SdrReceiverCatalog.ForManufacturer(manufacturer);
+        ModelCombo.ItemsSource = models;
+        ModelCombo.DisplayMemberPath = "Model";
+        var current = models.FirstOrDefault(model => model.Id == _selectedModelId) ?? models[0];
+        ModelCombo.SelectedItem = current;
+        _selectedModelId = current.Id;
+        _initializing = false;
+        OnReceiverModelChanged();
+    }
+
+    private void ModelCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing) return;
+        if (ModelCombo.SelectedItem is not SdrReceiverModel model) return;
+        _selectedModelId = model.Id;
+        OnReceiverModelChanged();
+    }
+
+    private void OnReceiverModelChanged()
+    {
+        var wasRunning = _running;
+        if (wasRunning) StopReceiver(showToast: false);
+        var model = SdrReceiverCatalog.Get(_selectedModelId);
+        TunerInfoText.Text = $"{model.Model} · {model.Notes}";
+        DirectSamplingCombo.IsEnabled = model.Backend == SdrBackendKind.RtlSdr;
+        DirectSamplingCombo.ToolTip = model.Backend == SdrBackendKind.RtlSdr
+            ? "RTL-SDR direct sampling: Off, I, Q, or Auto (Q branch below 24 MHz)"
+            : "Direct sampling is only available on RTL-SDR receivers";
+        RefreshDevices(showToast: true);
+        if (wasRunning && _devices.Count > 0)
+        {
+            StartReceiver();
+        }
+        else
+        {
+            UpdateUiState();
+        }
+    }
+
+    private void DirectSamplingCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing) return;
+        if (DirectSamplingCombo.SelectedItem is not ComboBoxItem { Tag: string tag }) return;
+        _directSamplingMode = tag switch
+        {
+            "i" => DirectSamplingMode.I,
+            "q" => DirectSamplingMode.Q,
+            "auto" => DirectSamplingMode.Auto,
+            _ => DirectSamplingMode.Off,
+        };
+        var label = tag switch
+        {
+            "i" => "I",
+            "q" => "Q",
+            "auto" => "Auto",
+            _ => "Off",
+        };
+        var applied = _engine.SetDirectSampling(_directSamplingMode);
+        Display.MinFrequencyHz = MinFrequency;
+        if (!applied)
+        {
+            ShowToast("Direct sampling is not supported by this receiver or librtlsdr build.", error: true);
+        }
+        else
+        {
+            ShowToast($"Direct sampling: {label}");
+        }
+
+        if (_currentVfo < MinFrequency)
+        {
+            ApplyTuneTo(MinFrequency);
+        }
+    }
+
+    private void OffsetTuningSwitch_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        _offsetTuningEnabled = OffsetTuningSwitch.IsChecked == true;
+        _offsetTuningHz = OffsetTuningSlider.Value * 1000.0;
+        UpdateOffsetTuningLabel();
+        _engine.SetOffsetTuning(_offsetTuningEnabled, _offsetTuningHz);
+        ShowToast(_offsetTuningEnabled
+            ? $"Offset tuning: {OffsetTuningValue.Text}"
+            : "Offset tuning off");
+    }
+
+    private void OffsetTuningSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_initializing) return;
+        _offsetTuningHz = OffsetTuningSlider.Value * 1000.0;
+        UpdateOffsetTuningLabel();
+        _engine.SetOffsetTuning(_offsetTuningEnabled, _offsetTuningHz);
+    }
+
+    private void UpdateOffsetTuningLabel()
+    {
+        OffsetTuningValue.Text = $"{OffsetTuningSlider.Value:0} kHz";
+    }
+
+    private void AgcCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing) return;
+        if (AgcCombo.SelectedItem is not ComboBoxItem { Tag: string tag }) return;
+        _agcMode = tag switch
+        {
+            "off" => AgcMode.Off,
+            "fast" => AgcMode.Fast,
+            "slow" => AgcMode.Slow,
+            _ => AgcMode.Medium,
+        };
+        if (_running) _engine.SetAgcMode(_agcMode);
+    }
+
+    private void PopulateClockSourceCombo(IReadOnlyList<string> sources, string current, bool supported)
+    {
+        ClockSourceCombo.Items.Clear();
+        if (sources.Count == 0)
+        {
+            ClockSourceCombo.Items.Add(new ComboBoxItem { Content = "Internal", Tag = "Internal" });
+            ClockSourceCombo.SelectedIndex = 0;
+            ClockSourceCombo.IsEnabled = false;
+            ClockSourceCombo.ToolTip = "Clock source selection is not available for this receiver";
+            return;
+        }
+
+        var selectedIndex = 0;
+        for (var i = 0; i < sources.Count; i++)
+        {
+            ClockSourceCombo.Items.Add(new ComboBoxItem { Content = sources[i], Tag = sources[i] });
+            if (sources[i].Equals(current, StringComparison.OrdinalIgnoreCase))
+            {
+                selectedIndex = i;
+            }
+        }
+
+        ClockSourceCombo.SelectedIndex = selectedIndex;
+        ClockSourceCombo.IsEnabled = supported;
+        ClockSourceCombo.ToolTip = "Reference clock source reported by the receiver";
+    }
+
+    private void ClockSourceCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing) return;
+        if (ClockSourceCombo.SelectedItem is not ComboBoxItem { Tag: string source }) return;
+        if (source.Equals(_clockSource, StringComparison.OrdinalIgnoreCase)) return;
+        if (!_running)
+        {
+            _clockSource = source;
+            return;
+        }
+
+        if (_engine.SetClockSource(source))
+        {
+            _clockSource = source;
+            ShowToast($"Clock source: {source}");
+            return;
+        }
+
+        _initializing = true;
+        PopulateClockSourceCombo(_clockSources, _clockSource, _clockSourceSupported);
+        _initializing = false;
+        ShowToast($"Could not set clock source to {source}", error: true);
+    }
+
+    private void UpdateDeviceOpenUi()
+    {
+        OpenRetriesValue.Text = _deviceOpenRetries.ToString(CultureInfo.InvariantCulture);
+        OpenTimeoutValue.Text = $"{_deviceOpenTimeoutMs / 1000.0:0.0} s";
+    }
+
+    private void OpenRetriesSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_initializing) return;
+        _deviceOpenRetries = DeviceOpenPolicy.NormalizeRetries((int)Math.Round(OpenRetriesSlider.Value));
+        UpdateDeviceOpenUi();
+    }
+
+    private void OpenTimeoutSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_initializing) return;
+        _deviceOpenTimeoutMs = DeviceOpenPolicy.NormalizeTimeoutMs((int)Math.Round(OpenTimeoutSlider.Value * 1000.0));
+        UpdateDeviceOpenUi();
+    }
+
+    private void DeviceCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing) return;
+        if (DeviceCombo.SelectedIndex < 0 || DeviceCombo.SelectedIndex >= _devices.Count) return;
+        _selectedDeviceIndex = DeviceCombo.SelectedIndex;
+        DevicePillText.Text = _devices[_selectedDeviceIndex].DisplayName;
+        if (_running)
+        {
+            RestartReceiver();
+        }
+    }
+
+    private void SampleRateCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing) return;
+        if (SampleRateCombo.SelectedItem is not ComboBoxItem { Tag: string tag }) return;
+        if (tag == "custom")
+        {
+            CustomSampleRatePanel.Visibility = Visibility.Visible;
+            CustomSampleRateBox.Text = FormatMsps(_customSampleRateHz);
+            CustomSampleRateBox.Focus();
+            CustomSampleRateBox.SelectAll();
+            return;
+        }
+
+        CustomSampleRatePanel.Visibility = Visibility.Collapsed;
+        if (!uint.TryParse(tag, NumberStyles.Integer, CultureInfo.InvariantCulture, out var rate)) return;
+        _selectedSampleRate = rate;
+        if (_running)
+        {
+            RestartReceiver();
+        }
+        else
+        {
+            _actualSampleRate = rate;
+            Display.SampleRate = rate;
+            UpdateSpectrumInfo();
+            UpdateUiState();
+        }
+    }
+
+    private uint GetRequestedSampleRate()
+    {
+        if (SampleRateCombo.SelectedItem is ComboBoxItem { Tag: string tag } && tag == "custom")
+        {
+            return _customSampleRateHz;
+        }
+
+        return _selectedSampleRate;
+    }
+
+    private static string FormatMsps(uint rate) =>
+        (rate / 1_000_000.0).ToString("0.000", CultureInfo.InvariantCulture);
+
+    private void SelectSampleRatePreset(uint rate)
+    {
+        for (var i = 0; i < SampleRateCombo.Items.Count; i++)
+        {
+            if (SampleRateCombo.Items[i] is ComboBoxItem { Tag: string tag } &&
+                uint.TryParse(tag, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) &&
+                value == rate)
+            {
+                SampleRateCombo.SelectedIndex = i;
+                return;
+            }
+        }
+    }
+
+    private void CustomSampleRateButton_Click(object sender, RoutedEventArgs e) => ApplyCustomSampleRate();
+
+    private void CustomSampleRateBox_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            ApplyCustomSampleRate();
+            e.Handled = true;
+        }
+    }
+
+    private void ApplyCustomSampleRate()
+    {
+        var text = CustomSampleRateBox.Text.Trim();
+        if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var msps) ||
+            double.IsNaN(msps) || double.IsInfinity(msps))
+        {
+            ShowToast("Enter a custom sample rate in MS/s, e.g. 1.800", error: true);
+            return;
+        }
+
+        var hz = (uint)Math.Round(msps * 1_000_000.0);
+        if (!SampleRatePolicy.IsValidCustomRate(hz))
+        {
+            ShowToast("Custom sample rate must be between 0.900 and 3.200 MS/s", error: true);
+            return;
+        }
+
+        _customSampleRateHz = hz;
+        _selectedSampleRate = hz;
+        CustomSampleRateBox.Text = FormatMsps(hz);
+        if (_running)
+        {
+            RestartReceiver();
+        }
+        else
+        {
+            _actualSampleRate = hz;
+            Display.SampleRate = hz;
+            UpdateSpectrumInfo();
+            UpdateUiState();
+            ShowToast($"Sample rate set to {FormatMsps(hz)} MS/s");
+        }
+    }
+
+    private void RefreshDevicesButton_Click(object sender, RoutedEventArgs e)
+    {
+        var wasRunning = _running;
+        if (wasRunning) StopReceiver(showToast: false);
+        RefreshDevices(showToast: true);
+        if (wasRunning && _devices.Count > 0) StartReceiver();
+    }
+
+    private void AutoGainSwitch_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        _gainAuto = AutoGainSwitch.IsChecked == true;
+        UpdateGainUi();
+        if (_running) _engine.SetGain(_gainAuto, _gainTenthDb);
+    }
+
+    private void GainSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_initializing || _updatingGainSlider || _gainAuto) return;
+        var index = (int)Math.Round(GainSlider.Value);
+        if (index >= 0 && index < _tunerGains.Length)
+        {
+            _gainTenthDb = _tunerGains[index];
+        }
+
+        UpdateGainUi();
+        if (_running) _engine.SetGain(false, _gainTenthDb);
+    }
+
+    private void ConfigureGainSlider(int[] gains, int currentTenthDb)
+    {
+        _tunerGains = gains;
+        _updatingGainSlider = true;
+        if (gains.Length > 0)
+        {
+            GainSlider.Minimum = 0;
+            GainSlider.Maximum = gains.Length - 1;
+            GainSlider.Value = FindClosestGainIndex(gains, currentTenthDb);
+            _gainTenthDb = gains[(int)Math.Round(GainSlider.Value)];
+        }
+        else
+        {
+            GainSlider.Minimum = 0;
+            GainSlider.Maximum = 0;
+            GainSlider.Value = 0;
+        }
+
+        _updatingGainSlider = false;
+        UpdateGainUi();
+    }
+
+    private static int FindClosestGainIndex(int[] gains, int tenthDb)
+    {
+        var best = 0;
+        var bestDistance = int.MaxValue;
+        for (var i = 0; i < gains.Length; i++)
+        {
+            var distance = Math.Abs(gains[i] - tenthDb);
+            if (distance < bestDistance)
+            {
+                bestDistance = distance;
+                best = i;
+            }
+        }
+
+        return best;
+    }
+
+    private void UpdateGainUi()
+    {
+        GainValue.Text = _gainAuto ? "Auto" : $"{_gainTenthDb / 10.0:0.0} dB";
+        GainSlider.IsEnabled = !_gainAuto;
+    }
+
+    private void PpmSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_initializing) return;
+        _ppm = (int)Math.Round(PpmSlider.Value);
+        UpdatePpmLabel();
+        _ppmTimer.Stop();
+        _ppmTimer.Start();
+    }
+
+    private void UpdatePpmLabel()
+    {
+        PpmValue.Text = _ppm > 0 ? $"+{_ppm} ppm" : $"{_ppm} ppm";
+    }
+
+    private void PpmTimer_Tick(object? sender, EventArgs e)
+    {
+        _ppmTimer.Stop();
+        if (_running) _engine.SetPpm(_ppm);
+    }
+
+    private void RtlAgcSwitch_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        _rtlAgc = RtlAgcSwitch.IsChecked == true;
+        if (_running) _engine.SetRtlAgc(_rtlAgc);
+    }
+
+    private void BiasTeeSwitch_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        var desired = BiasTeeSwitch.IsChecked == true;
+        if (!_running)
+        {
+            _biasTee = desired;
+            return;
+        }
+
+        if (_engine.SetBiasTee(desired))
+        {
+            _biasTee = desired;
+            ShowToast(desired ? "Bias-T enabled (5 V on the antenna port)" : "Bias-T disabled");
+        }
+        else
+        {
+            _initializing = true;
+            BiasTeeSwitch.IsChecked = false;
+            _initializing = false;
+            _biasTee = false;
+            ShowToast("Bias-T is not supported by this dongle.", error: true);
+        }
+    }
+
+    private void SwapIqSwitch_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        _swapIq = SwapIqSwitch.IsChecked == true;
+        if (_running)
+        {
+            _engine.SetSwapIq(_swapIq);
+            ClearSpectrumHistory();
+        }
+
+        ShowToast(_swapIq ? "I/Q swapped — spectrum mirrored" : "I/Q normal");
+    }
+
+    private void ScanToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        if (ScanToggle.IsChecked == true)
+        {
+            StartScan();
+        }
+        else
+        {
+            StopScan(found: false);
+        }
+    }
+
+    private void StartScan()
+    {
+        if (!_running)
+        {
+            _initializing = true;
+            ScanToggle.IsChecked = false;
+            _initializing = false;
+            ShowToast("Start the receiver before scanning.", error: true);
+            return;
+        }
+
+        _scanning = true;
+        _scanNextFrequency = _currentVfo >= _currentBand.StartHz && _currentVfo <= _currentBand.EndHz
+            ? _currentVfo
+            : _currentBand.StartHz;
+        ScanToggle.Content = "Stop Scan";
+        ScanStatusText.Text = "Scanning…";
+        ScanStatusText.Foreground = (Brush)FindResource("AmberBrush");
+        ApplyVfo(_scanNextFrequency);
+        _scanDwellUntil = DateTime.UtcNow.AddMilliseconds(260);
+    }
+
+    private void StopScan(bool found)
+    {
+        if (!_scanning) return;
+        _scanning = false;
+        _initializing = true;
+        ScanToggle.IsChecked = false;
+        _initializing = false;
+        ScanToggle.Content = "Start Scan";
+        ScanStatusText.Foreground = (Brush)FindResource("MutedBrush");
+        ScanStatusText.Text = found ? $"Found {_currentVfo / 1e6:F3} MHz" : "Idle";
+    }
+
+    private void UpdateScanInfo()
+    {
+        ScanInfoText.Text = $"{_currentBand.Name} · {_currentBand.StartHz / 1e6:F3} – {_currentBand.EndHz / 1e6:F3} MHz · {FormatStep(_currentBand.StepHz)} step";
+    }
+
+    private void StartStopButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_running)
+        {
+            StopReceiver(showToast: true);
+        }
+        else
+        {
+            StartReceiver();
+        }
+    }
+
+    private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.F5)
+        {
+            RefreshDevicesButton_Click(this, new RoutedEventArgs());
+            e.Handled = true;
+            return;
+        }
+
+        if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.R)
+        {
+            RecordToggle.IsChecked = !(RecordToggle.IsChecked == true);
+            e.Handled = true;
+            return;
+        }
+
+        if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.M)
+        {
+            MuteToggle.IsChecked = !(MuteToggle.IsChecked == true);
+            e.Handled = true;
+            return;
+        }
+
+        if (Keyboard.Modifiers == ModifierKeys.Control && (e.Key == Key.OemPlus || e.Key == Key.Add))
+        {
+            Display.ZoomIn();
+            e.Handled = true;
+            return;
+        }
+
+        if (Keyboard.Modifiers == ModifierKeys.Control && (e.Key == Key.OemMinus || e.Key == Key.Subtract))
+        {
+            Display.ZoomOut();
+            e.Handled = true;
+            return;
+        }
+
+        if (Keyboard.Modifiers == ModifierKeys.Control && (e.Key == Key.D0 || e.Key == Key.NumPad0))
+        {
+            Display.ResetZoom();
+            e.Handled = true;
+            return;
+        }
+
+        if (e.Key == Key.Escape)
+        {
+            if (_scanning) StopScan(found: false);
+            e.Handled = true;
+            return;
+        }
+
+        if (Keyboard.FocusedElement is TextBox or ComboBox or Slider) return;
+
+        switch (e.Key)
+        {
+            case Key.Up:
+                StepFrequency(1);
+                e.Handled = true;
+                break;
+            case Key.Down:
+                StepFrequency(-1);
+                e.Handled = true;
+                break;
+            case Key.PageUp:
+                StepFrequency(10);
+                e.Handled = true;
+                break;
+            case Key.PageDown:
+                StepFrequency(-10);
+                e.Handled = true;
+                break;
+        }
+    }
+
+    private void ShowToast(string message, bool error = false)
+    {
+        ToastText.Text = message;
+        ToastBorder.Background = error
+            ? new SolidColorBrush(Color.FromRgb(58, 26, 34))
+            : new SolidColorBrush(Color.FromRgb(26, 36, 52));
+        ToastBorder.BorderBrush = error
+            ? new SolidColorBrush(Color.FromRgb(248, 113, 113))
+            : new SolidColorBrush(Color.FromRgb(42, 58, 82));
+        ToastBorder.BeginAnimation(OpacityProperty, null);
+        ToastBorder.Opacity = 1;
+        _toastTimer.Stop();
+        _toastTimer.Start();
+    }
+
+    private void ToastTimer_Tick(object? sender, EventArgs e)
+    {
+        _toastTimer.Stop();
+        var animation = new DoubleAnimation(0, TimeSpan.FromMilliseconds(350));
+        ToastBorder.BeginAnimation(OpacityProperty, animation);
+    }
+
+    private static string FormatFrequencySpaced(double frequencyHz)
+    {
+        var text = (frequencyHz / 1e6).ToString("F6", CultureInfo.InvariantCulture);
+        return text[..^3] + " " + text[^3..];
+    }
+
+    private static string FormatStep(double stepHz)
+    {
+        if (stepHz >= 1_000_000) return $"{stepHz / 1e6:0.###} MHz";
+        if (stepHz >= 1000) return $"{stepHz / 1000.0:0.###} kHz";
+        return $"{stepHz:0} Hz";
+    }
+
+    private static string FormatTime(double seconds)
+    {
+        var time = TimeSpan.FromSeconds(Math.Max(0, seconds));
+        return time.TotalHours >= 1 ? time.ToString(@"hh\:mm\:ss") : time.ToString(@"mm\:ss");
+    }
+
+    private static string ShortTunerName(string tunerName)
+    {
+        if (tunerName.Contains("R820T", StringComparison.OrdinalIgnoreCase)) return "R820T";
+        if (tunerName.Contains("R828D", StringComparison.OrdinalIgnoreCase)) return "R828D";
+        if (tunerName.Contains("E4000", StringComparison.OrdinalIgnoreCase)) return "E4000";
+        if (tunerName.Contains("FC0012", StringComparison.OrdinalIgnoreCase)) return "FC0012";
+        if (tunerName.Contains("FC0013", StringComparison.OrdinalIgnoreCase)) return "FC0013";
+        if (tunerName.Contains("FC2580", StringComparison.OrdinalIgnoreCase)) return "FC2580";
+        if (tunerName.Contains("HackRF", StringComparison.OrdinalIgnoreCase)) return "HACKRF";
+        if (tunerName.Contains("Airspy", StringComparison.OrdinalIgnoreCase)) return "AIRSPY";
+        if (tunerName.Contains("SDRplay", StringComparison.OrdinalIgnoreCase) ||
+            tunerName.Contains("RSP", StringComparison.OrdinalIgnoreCase)) return "SDRPLAY";
+        if (tunerName.Contains("Lime", StringComparison.OrdinalIgnoreCase)) return "LIME";
+        if (tunerName.Contains("PLUTO", StringComparison.OrdinalIgnoreCase)) return "PLUTO";
+        if (tunerName.Contains("Funcube", StringComparison.OrdinalIgnoreCase)) return "FCD";
+        if (tunerName.Contains("USRP", StringComparison.OrdinalIgnoreCase)) return "USRP";
+        if (tunerName.Contains("Soapy", StringComparison.OrdinalIgnoreCase)) return "SOAPY";
+        return "TUNER";
+    }
+}

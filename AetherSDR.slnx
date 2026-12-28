@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/AetherSdr.App/AetherSdr.App.csproj" />
+    <Project Path="src/AetherSdr.Core/AetherSdr.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/AetherSdr.Core.Tests/AetherSdr.Core.Tests.csproj" />
+  </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/AetherSdr.Smoke/AetherSdr.Smoke.csproj" />
+  </Folder>
+</Solution>

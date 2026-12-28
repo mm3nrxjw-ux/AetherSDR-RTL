@@ -1,0 +1,383 @@
+namespace AetherSdr.Core.Dsp;
+
+public enum DemodMode
+{
+    WFM,
+    NFM,
+    AM,
+    USB,
+    LSB,
+}
+
+/// <summary>
+/// Full receive chain: VFO mixing, two-stage polyphase decimation, channel filtering,
+/// mode-specific demodulation, audio filtering and resampling to 48 kHz stereo.
+/// </summary>
+public sealed class Demodulator
+{
+    public const int AudioSampleRate = 48000;
+    private const double TwoPi = 2.0 * Math.PI;
+    private const double NarrowIntermediateRate = 32000.0;
+    private const double WideIntermediateRate = 256000.0;
+    private const double AudioDecimatedRate = 64000.0;
+    private const double DefaultSsbCarrierOffset = 1500.0;
+
+    private static readonly float[] CosTable = BuildCosTable();
+    private static readonly float[] SinTable = BuildSinTable();
+
+    private readonly DemodMode _mode;
+    private readonly double _bandwidthHz;
+    private readonly double _sampleRate;
+    private readonly double _ssbOffsetHz;
+    private readonly int _d1;
+    private readonly int _d2;
+    private readonly int _d3;
+    private readonly double _rate1;
+    private readonly double _rate2;
+    private readonly double _rate3;
+
+    private readonly PolyphaseDecimator _decimator1;
+    private readonly PolyphaseDecimator _decimator2;
+    private readonly float[] _mixI;
+    private readonly float[] _mixQ;
+    private readonly float[] _stage1I;
+    private readonly float[] _stage1Q;
+    private readonly float[] _stage2I;
+    private readonly float[] _stage2Q;
+    private readonly float[] _channelI;
+    private readonly float[] _channelQ;
+    private readonly float[] _demodL;
+    private readonly float[] _demodR;
+    private readonly float[] _demodMono;
+    private readonly float[] _decimatedL;
+    private readonly float[] _decimatedR;
+
+    private readonly FmStereoDecoder? _fmStereo;
+    private readonly RealDecimator? _audioDecimatorL;
+    private readonly RealDecimator? _audioDecimatorR;
+    private readonly ComplexFir? _channelFilter;
+    private readonly ComplexFir? _ssbFilter;
+    private readonly BiquadCascade? _audioLowPass;
+    private readonly BiquadCascade? _audioHighPass;
+    private readonly LinearResampler _resamplerL;
+    private readonly LinearResampler? _resamplerR;
+
+    private uint _ncoPhase;
+    private double _ssbPhase;
+    private double _previousI;
+    private double _previousQ;
+    private bool _hasPrevious;
+
+    public Demodulator(
+        double sampleRate,
+        DemodMode mode,
+        double bandwidthHz,
+        int maxBlockSamples = 32768,
+        double ssbOffsetHz = DefaultSsbCarrierOffset,
+        FmDeEmphasisMode fmDeEmphasis = FmDeEmphasisMode.Us50)
+    {
+        _sampleRate = sampleRate;
+        _mode = mode;
+        _bandwidthHz = bandwidthHz;
+        _ssbOffsetHz = Math.Clamp(ssbOffsetHz, 100.0, 10000.0);
+
+        _d1 = Math.Max(1, (int)Math.Round(sampleRate / 512000.0));
+        _rate1 = sampleRate / _d1;
+        _decimator1 = new PolyphaseDecimator(0.42 * _rate1, sampleRate, _d1);
+
+        if (mode == DemodMode.WFM)
+        {
+            _d2 = Math.Max(1, (int)Math.Round(_rate1 / WideIntermediateRate));
+            _rate2 = _rate1 / _d2;
+            var stage2Cutoff = Math.Min(bandwidthHz * 0.5 + 10000.0, 0.42 * _rate2);
+            _decimator2 = new PolyphaseDecimator(stage2Cutoff, _rate1, _d2);
+
+            _d3 = Math.Max(1, (int)Math.Round(_rate2 / AudioDecimatedRate));
+            _rate3 = _rate2 / _d3;
+            _fmStereo = new FmStereoDecoder(_rate2, fmDeEmphasis);
+            _audioDecimatorL = new RealDecimator(15000.0, _rate2, _d3);
+            _audioDecimatorR = new RealDecimator(15000.0, _rate2, _d3);
+            _resamplerL = new LinearResampler(_rate3, AudioSampleRate);
+            _resamplerR = new LinearResampler(_rate3, AudioSampleRate);
+        }
+        else
+        {
+            _d2 = Math.Max(1, (int)Math.Round(_rate1 / NarrowIntermediateRate));
+            _rate2 = _rate1 / _d2;
+            _decimator2 = new PolyphaseDecimator(0.42 * _rate2, _rate1, _d2);
+
+            _d3 = 1;
+            _rate3 = _rate2;
+
+            if (mode is DemodMode.NFM or DemodMode.AM)
+            {
+                var channelCutoff = Math.Max(1000.0, bandwidthHz * 0.5);
+                _channelFilter = new ComplexFir(FirDesign.LowPass(channelCutoff, _rate2, 129));
+            }
+            else
+            {
+                var sidebandCutoff = Math.Max(500.0, bandwidthHz * 0.5);
+                _ssbFilter = new ComplexFir(FirDesign.LowPass(sidebandCutoff, _rate2, 257));
+            }
+
+            var audioCutoff = mode switch
+            {
+                DemodMode.NFM => Math.Min(4500.0, bandwidthHz * 0.5),
+                DemodMode.AM => Math.Min(4500.0, bandwidthHz * 0.5),
+                _ => Math.Min(3500.0, bandwidthHz * 0.5 + 300.0),
+            };
+            var highPassCutoff = mode switch
+            {
+                DemodMode.NFM => 250.0,
+                DemodMode.AM => 100.0,
+                _ => 200.0,
+            };
+
+            _audioLowPass = BiquadCascade.ButterworthLowPass(4, Math.Max(800.0, audioCutoff), _rate2);
+            _audioHighPass = BiquadCascade.ButterworthHighPass(2, highPassCutoff, _rate2);
+            _resamplerL = new LinearResampler(_rate2, AudioSampleRate);
+        }
+
+        _mixI = new float[maxBlockSamples];
+        _mixQ = new float[maxBlockSamples];
+        var stage1Size = maxBlockSamples / _d1 + 8;
+        _stage1I = new float[stage1Size];
+        _stage1Q = new float[stage1Size];
+        var stage2Size = stage1Size / _d2 + 8;
+        _stage2I = new float[stage2Size];
+        _stage2Q = new float[stage2Size];
+        _channelI = new float[stage2Size];
+        _channelQ = new float[stage2Size];
+        _demodL = new float[stage2Size];
+        _demodR = new float[stage2Size];
+        _demodMono = new float[stage2Size];
+        var decimatedSize = stage2Size / _d3 + 8;
+        _decimatedL = new float[decimatedSize];
+        _decimatedR = new float[decimatedSize];
+    }
+
+    public DemodMode Mode => _mode;
+
+    public double BandwidthHz => _bandwidthHz;
+
+    public int Process(
+        ReadOnlySpan<byte> rawIq,
+        double vfoOffsetHz,
+        Span<float> audioL,
+        Span<float> audioR,
+        out double signalDbfs,
+        out bool stereoLocked,
+        bool swapIq = false,
+        bool fmStereoEnabled = true)
+    {
+        var samples = rawIq.Length / 2;
+        if (samples == 0)
+        {
+            signalDbfs = -120.0;
+            stereoLocked = false;
+            return 0;
+        }
+
+        if (samples > _mixI.Length)
+        {
+            throw new ArgumentException("IQ block exceeds the demodulator's maximum block size.", nameof(rawIq));
+        }
+
+        var clampedOffset = Math.Clamp(vfoOffsetHz, -0.49 * _sampleRate, 0.49 * _sampleRate);
+        var phaseStep = unchecked((uint)(long)Math.Round(clampedOffset / _sampleRate * 4294967296.0));
+        var phase = _ncoPhase;
+        const float scale = 1f / 127.5f;
+
+        if (swapIq)
+        {
+            for (var n = 0; n < samples; n++)
+            {
+                var idx = phase >> 20;
+                var c = CosTable[idx];
+                var s = SinTable[idx];
+                var i = (rawIq[n * 2 + 1] - 127.5f) * scale;
+                var q = (rawIq[n * 2] - 127.5f) * scale;
+                _mixI[n] = i * c + q * s;
+                _mixQ[n] = q * c - i * s;
+                phase += phaseStep;
+            }
+        }
+        else
+        {
+            for (var n = 0; n < samples; n++)
+            {
+                var idx = phase >> 20;
+                var c = CosTable[idx];
+                var s = SinTable[idx];
+                var i = (rawIq[n * 2] - 127.5f) * scale;
+                var q = (rawIq[n * 2 + 1] - 127.5f) * scale;
+                _mixI[n] = i * c + q * s;
+                _mixQ[n] = q * c - i * s;
+                phase += phaseStep;
+            }
+        }
+
+        _ncoPhase = phase;
+
+        var n1 = _decimator1.Process(_mixI.AsSpan(0, samples), _mixQ.AsSpan(0, samples), _stage1I, _stage1Q);
+        var n2 = _decimator2.Process(_stage1I.AsSpan(0, n1), _stage1Q.AsSpan(0, n1), _stage2I, _stage2Q);
+        if (n2 == 0)
+        {
+            signalDbfs = -120.0;
+            stereoLocked = false;
+            return 0;
+        }
+
+        if (_mode == DemodMode.WFM)
+        {
+            return ProcessWideband(n2, audioL, audioR, fmStereoEnabled, out signalDbfs, out stereoLocked);
+        }
+
+        return ProcessNarrowband(n2, audioL, audioR, out signalDbfs, out stereoLocked);
+    }
+
+    private int ProcessWideband(int count, Span<float> audioL, Span<float> audioR, bool fmStereoEnabled, out double signalDbfs, out bool stereoLocked)
+    {
+        double power = 0.0;
+        for (var n = 0; n < count; n++)
+        {
+            var i = _stage2I[n];
+            var q = _stage2Q[n];
+            power += i * i + q * q;
+        }
+
+        signalDbfs = 10.0 * Math.Log10(power / count + 1e-12);
+        _fmStereo!.Process(_stage2I.AsSpan(0, count), _stage2Q.AsSpan(0, count), _demodL, _demodR, fmStereoEnabled);
+        stereoLocked = _fmStereo.StereoLocked;
+
+        var n3L = _audioDecimatorL!.Process(_demodL.AsSpan(0, count), _decimatedL);
+        var n3R = _audioDecimatorR!.Process(_demodR.AsSpan(0, count), _decimatedR);
+        var n3 = Math.Min(n3L, n3R);
+        if (n3 == 0) return 0;
+
+        var framesL = _resamplerL.Process(_decimatedL.AsSpan(0, n3), audioL);
+        var framesR = _resamplerR!.Process(_decimatedR.AsSpan(0, n3), audioR);
+        return Math.Min(framesL, framesR);
+    }
+
+    private int ProcessNarrowband(int count, Span<float> audioL, Span<float> audioR, out double signalDbfs, out bool stereoLocked)
+    {
+        stereoLocked = false;
+
+        if (_mode is DemodMode.USB or DemodMode.LSB)
+        {
+            var step = (_mode == DemodMode.USB ? -TwoPi : TwoPi) * _ssbOffsetHz / _rate2;
+            var phase = _ssbPhase;
+            for (var n = 0; n < count; n++)
+            {
+                var c = (float)Math.Cos(phase);
+                var s = (float)Math.Sin(phase);
+                var i = _stage2I[n];
+                var q = _stage2Q[n];
+                var shiftedI = i * c - q * s;
+                var shiftedQ = i * s + q * c;
+                _ssbFilter!.Process(shiftedI, shiftedQ, out _channelI[n], out _channelQ[n]);
+                phase += step;
+                if (phase >= TwoPi) phase -= TwoPi;
+                else if (phase < 0.0) phase += TwoPi;
+            }
+
+            _ssbPhase = phase;
+        }
+        else
+        {
+            for (var n = 0; n < count; n++)
+            {
+                _channelFilter!.Process(_stage2I[n], _stage2Q[n], out _channelI[n], out _channelQ[n]);
+            }
+        }
+
+        double power = 0.0;
+        for (var n = 0; n < count; n++)
+        {
+            var i = _channelI[n];
+            var q = _channelQ[n];
+            power += i * i + q * q;
+        }
+
+        signalDbfs = 10.0 * Math.Log10(power / count + 1e-12);
+
+        switch (_mode)
+        {
+            case DemodMode.NFM:
+            {
+                var scale = _rate2 / (TwoPi * 5000.0);
+                for (var n = 0; n < count; n++)
+                {
+                    var i = _channelI[n];
+                    var q = _channelQ[n];
+                    double audio = 0.0;
+                    if (_hasPrevious)
+                    {
+                        var real = i * _previousI + q * _previousQ;
+                        var imag = q * _previousI - i * _previousQ;
+                        audio = Math.Atan2(imag, real) * scale;
+                    }
+                    else
+                    {
+                        _hasPrevious = true;
+                    }
+
+                    _previousI = i;
+                    _previousQ = q;
+                    var filtered = _audioLowPass!.Process(_audioHighPass!.Process((float)audio));
+                    _demodMono[n] = filtered;
+                }
+
+                break;
+            }
+            case DemodMode.AM:
+            {
+                for (var n = 0; n < count; n++)
+                {
+                    var i = _channelI[n];
+                    var q = _channelQ[n];
+                    var envelope = MathF.Sqrt(i * i + q * q);
+                    _demodMono[n] = _audioLowPass!.Process(_audioHighPass!.Process(envelope));
+                }
+
+                break;
+            }
+            default:
+            {
+                for (var n = 0; n < count; n++)
+                {
+                    _demodMono[n] = _audioLowPass!.Process(_audioHighPass!.Process(_channelI[n]));
+                }
+
+                break;
+            }
+        }
+
+        var frames = _resamplerL.Process(_demodMono.AsSpan(0, count), audioL);
+        audioL.Slice(0, frames).CopyTo(audioR);
+        return frames;
+    }
+
+    private static float[] BuildCosTable()
+    {
+        var table = new float[4096];
+        for (var i = 0; i < table.Length; i++)
+        {
+            table[i] = (float)Math.Cos(TwoPi * i / table.Length);
+        }
+
+        return table;
+    }
+
+    private static float[] BuildSinTable()
+    {
+        var table = new float[4096];
+        for (var i = 0; i < table.Length; i++)
+        {
+            table[i] = (float)Math.Sin(TwoPi * i / table.Length);
+        }
+
+        return table;
+    }
+}

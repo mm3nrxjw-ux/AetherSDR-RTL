@@ -1,0 +1,1325 @@
+using System.Diagnostics;
+using AetherSdr.Core.Dsp;
+using AetherSdr.Core.Receivers;
+using NAudio.CoreAudioApi;
+using NAudio.Wave;
+
+namespace AetherSdr.Core.Engine;
+
+/// <summary>
+/// Owns the selected SDR receiver backend, DSP thread, audio output and WAV recorder.
+/// All public control methods are safe to call from the UI thread.
+/// </summary>
+public sealed class SdrEngine : IDisposable
+{
+    public const uint TunerMinFrequencyHz = 24_000_000;
+    public const uint DirectSamplingMinFrequencyHz = 500_000;
+    public const uint MaxFrequencyHz = 1_766_000_000;
+    public const int FftSize = 4096;
+    public const int AudioSampleRate = Demodulator.AudioSampleRate;
+
+    private const int BlockBytes = 32768;
+    private const int MaxBlockSamples = BlockBytes / 2;
+    private const int RingCapacity = 4 * 1024 * 1024;
+    private const int AutoTuneFftSize = 32768;
+    private const int AutoTuneSnapshotBytes = AutoTuneFftSize * 2;
+
+    private readonly ByteRingBuffer _ring = new(RingCapacity);
+    private readonly AutoResetEvent _dataEvent = new(false);
+    private readonly object _controlLock = new();
+    private readonly object _tuneLock = new();
+    private readonly object _configLock = new();
+    private readonly object _statusLock = new();
+    private readonly object _spectrumLock = new();
+    private readonly object _audioLock = new();
+    private readonly object _recordLock = new();
+    private readonly object _snapshotLock = new();
+    private readonly object _autoTuneLock = new();
+
+    private readonly byte[] _rawBlock = new byte[BlockBytes];
+    private readonly byte[] _iqSnapshot = new byte[AutoTuneSnapshotBytes];
+    private int _iqSnapshotFilled;
+    private SpectrumAnalyzer? _autoTuneAnalyzer;
+    private float[]? _autoTuneSpectrum;
+    private readonly float[] _audioL = new float[8192];
+    private readonly float[] _audioR = new float[8192];
+    private readonly short[] _pcm = new short[8192 * 2];
+    private readonly byte[] _pcmBytes = new byte[8192 * 4];
+    private readonly float[] _fftScratch = new float[FftSize];
+    private readonly float[] _latestSpectrum = new float[FftSize];
+    private readonly SpectrumAnalyzer _analyzer = new(FftSize);
+    private readonly AudioAgc _agc = new();
+    private readonly AudioCompressor _compressor = new(Demodulator.AudioSampleRate);
+    private readonly NoiseReductionChain _noiseReduction = new();
+
+    private ISdrReceiver? _receiver;
+    private Thread? _dspThread;
+    private volatile bool _running;
+
+    private long _spectrumVersion;
+    private long _lastFftTicks;
+    private long _lastAutoModeTicks;
+    private Demodulator? _demodulator;
+    private int _demodulatorConfigVersion = -1;
+    private uint _demodulatorRate;
+
+    private double _centerFrequency = 100_000_000;
+    private double _vfoFrequency = 100_000_000;
+    private double _vfoOffset;
+
+    private uint _sampleRate = 2048000;
+    private uint _actualSampleRate = 2048000;
+    private bool _sampleRateFallback;
+    private DemodMode _mode = DemodMode.WFM;
+    private double _bandwidthHz = 200000;
+    private double _squelchDb = -100;
+    private double _volume = 0.7;
+    private bool _muted;
+    private bool _swapIq;
+    private bool _fmStereoEnabled = true;
+    private FmDeEmphasisMode _fmDeEmphasis = FmDeEmphasisMode.Us50;
+    private double _ssbOffsetHz = 1500.0;
+    private bool _autoModeEnabled;
+    private AgcMode _agcMode = AgcMode.Medium;
+    private bool _compressorEnabled;
+    private double _compressorThresholdDb = -18.0;
+    private double _compressorRatio = 4.0;
+    private double _compressorAttackMs = 10.0;
+    private double _compressorReleaseMs = 150.0;
+    private bool _nbEnabled;
+    private double _nbLevel = 50.0;
+    private bool _anlEnabled;
+    private double _anlLevel = 50.0;
+    private bool _notchEnabled;
+    private double _notchFrequencyHz = 1000.0;
+    private bool _autoNotchEnabled;
+    private double _autoNotchLevel = 50.0;
+    private int _configVersion;
+
+    private double _signalDbfs = -120;
+    private bool _stereoLocked;
+    private float _audioPeak;
+    private double _squelchGain = 1.0;
+
+    private string _deviceName = "RTL-SDR";
+    private string _tunerName = "Unknown tuner";
+    private string? _lastError;
+    private bool _biasTeeSupported;
+    private bool _biasTeeOn;
+    private bool _gainAuto = true;
+    private int _gainTenthDb = 300;
+    private int _ppm;
+    private bool _rtlAgc;
+    private bool _rtlAgcSupported = true;
+    private DirectSamplingMode _directSamplingMode = DirectSamplingMode.Off;
+    private bool _directSamplingSupported;
+    private bool _clockSourceSupported;
+    private string[] _clockSources = Array.Empty<string>();
+    private string _clockSource = "Internal";
+    private bool _offsetTuningEnabled;
+    private double _offsetTuningHz = 500_000.0;
+    private string _receiverModelId = SdrReceiverCatalog.Default.Id;
+    private int[] _tunerGainsTenthDb = Array.Empty<int>();
+
+    private WasapiOut? _wasapiOut;
+    private MMDevice? _wasapiDevice;
+    private BufferedWaveProvider? _audioProvider;
+    private bool _audioAvailable;
+    private string? _audioError;
+    private string? _audioDeviceId;
+
+    private WaveFileWriter? _waveWriter;
+    private string? _recordPath;
+    private readonly Stopwatch _recordStopwatch = new();
+
+    public SdrEngine()
+    {
+    }
+
+    public static IReadOnlyList<AudioOutputDevice> GetAudioOutputDevices()
+    {
+        var devices = new List<AudioOutputDevice>();
+        try
+        {
+            using var enumerator = new MMDeviceEnumerator();
+            using var defaultDevice = enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
+            devices.Add(new AudioOutputDevice(null, "System default", true));
+            foreach (var endpoint in enumerator.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active))
+            {
+                using (endpoint)
+                {
+                    devices.Add(new AudioOutputDevice(endpoint.ID, endpoint.FriendlyName, endpoint.ID == defaultDevice.ID));
+                }
+            }
+        }
+        catch
+        {
+            // Audio enumeration is best-effort; the default device may still work.
+        }
+
+        if (devices.Count == 0)
+        {
+            devices.Add(new AudioOutputDevice(null, "System default", true));
+        }
+
+        return devices;
+    }
+
+    public void Start(SdrStartOptions options)
+    {
+        Stop();
+
+        lock (_controlLock)
+        {
+            var model = SdrReceiverCatalog.Get(options.ReceiverModelId);
+            var receiver = SdrReceiverFactory.Create(model);
+            try
+            {
+                _directSamplingMode = options.DirectSampling;
+                _offsetTuningEnabled = options.OffsetTuningEnabled;
+                _offsetTuningHz = Math.Clamp(options.OffsetTuningHz, 50_000.0, 1_000_000.0);
+                var requestedVfo = ClampFrequency(options.CenterFrequency);
+                var requestedCenter = ComputeHardwareCenter(requestedVfo, options.SampleRate);
+                receiver.Open(new SdrReceiverOpenOptions(
+                    options.DeviceIndex,
+                    options.DeviceName,
+                    model.Model,
+                    model.DriverKey,
+                    options.SampleRate,
+                    requestedCenter,
+                    options.Ppm,
+                    options.GainAuto,
+                    options.GainTenthDb,
+                    options.RtlAgc,
+                    options.BiasTee,
+                    options.DirectSampling,
+                    options.DeviceOpenRetries,
+                    options.DeviceOpenTimeoutMs,
+                    options.ClockSource));
+
+                _receiver = receiver;
+                var tunerName = receiver.TunerName;
+                var gains = receiver.TunerGainsTenthDb;
+                var actualRate = receiver.ActualSampleRate;
+                _sampleRateFallback = receiver.SampleRateFallback;
+                var actualCenter = receiver.ActualCenterFrequency;
+                if (_offsetTuningEnabled)
+                {
+                    var desiredCenter = ComputeHardwareCenter(requestedVfo, actualRate);
+                    if (Math.Abs(desiredCenter - actualCenter) > 1)
+                    {
+                        receiver.SetCenterFrequency(desiredCenter);
+                        actualCenter = receiver.ActualCenterFrequency;
+                    }
+                }
+
+                var actualGain = receiver.ActualGainTenthDb;
+                var biasSupported = receiver.BiasTeeSupported;
+                var rtlAgcSupported = receiver.RtlAgcSupported;
+                var directSamplingSupported = receiver.DirectSamplingSupported;
+                var clockSourceSupported = receiver.ClockSourceSupported;
+                var clockSources = receiver.ClockSources.ToArray();
+                var clockSource = receiver.ClockSource;
+
+                lock (_tuneLock)
+                {
+                    _centerFrequency = actualCenter;
+                    _vfoFrequency = requestedVfo;
+                    _vfoOffset = requestedVfo - actualCenter;
+                }
+
+                lock (_configLock)
+                {
+                    _sampleRate = options.SampleRate;
+                    _actualSampleRate = actualRate;
+                    _mode = options.Mode;
+                    _bandwidthHz = options.BandwidthHz;
+                    _squelchDb = options.SquelchDb;
+                    _volume = options.Volume;
+                    _muted = options.Muted;
+                    _swapIq = options.SwapIq;
+                    _fmStereoEnabled = options.FmStereoEnabled;
+                    _fmDeEmphasis = options.FmDeEmphasis;
+                    _ssbOffsetHz = Math.Clamp(options.SsbOffsetHz, 100.0, 10000.0);
+                    _autoModeEnabled = options.AutoModeEnabled;
+                    _agcMode = options.AgcMode;
+                    _compressorEnabled = options.CompressorEnabled;
+                    _compressorThresholdDb = Math.Clamp(options.CompressorThresholdDb, -60.0, 0.0);
+                    _compressorRatio = Math.Clamp(options.CompressorRatio, 1.0, 20.0);
+                    _compressorAttackMs = Math.Clamp(options.CompressorAttackMs, 0.1, 100.0);
+                    _compressorReleaseMs = Math.Clamp(options.CompressorReleaseMs, 10.0, 1000.0);
+                    _nbEnabled = options.NbEnabled;
+                    _nbLevel = Math.Clamp(options.NbLevel, 0.0, 100.0);
+                    _anlEnabled = options.AnlEnabled;
+                    _anlLevel = Math.Clamp(options.AnlLevel, 0.0, 100.0);
+                    _notchEnabled = options.NotchEnabled;
+                    _notchFrequencyHz = Math.Clamp(options.NotchFrequencyHz, 50.0, 5000.0);
+                    _autoNotchEnabled = options.AutoNotchEnabled;
+                    _autoNotchLevel = Math.Clamp(options.AutoNotchLevel, 0.0, 100.0);
+                    _offsetTuningEnabled = options.OffsetTuningEnabled;
+                    _offsetTuningHz = Math.Clamp(options.OffsetTuningHz, 50_000.0, 1_000_000.0);
+                    _configVersion++;
+                }
+
+                lock (_statusLock)
+                {
+                    _deviceName = options.DeviceName;
+                    _tunerName = tunerName;
+                    _tunerGainsTenthDb = gains;
+                    _gainAuto = options.GainAuto;
+                    _gainTenthDb = actualGain;
+                    _ppm = options.Ppm;
+                    _rtlAgc = options.RtlAgc;
+                    _biasTeeSupported = biasSupported;
+                    _biasTeeOn = biasSupported && options.BiasTee;
+                    _rtlAgcSupported = rtlAgcSupported;
+                    _directSamplingSupported = directSamplingSupported;
+                    _directSamplingMode = options.DirectSampling;
+                    _clockSourceSupported = clockSourceSupported;
+                    _clockSources = clockSources;
+                    _clockSource = string.IsNullOrWhiteSpace(clockSource) ? "Internal" : clockSource;
+                    _receiverModelId = model.Id;
+                    _lastError = null;
+                    _signalDbfs = -120;
+                    _stereoLocked = false;
+                    _audioPeak = 0;
+                }
+
+                _audioDeviceId = options.AudioDeviceId;
+                _ring.Clear();
+                lock (_snapshotLock)
+                {
+                    _iqSnapshotFilled = 0;
+                }
+                _demodulator = null;
+                _demodulatorConfigVersion = -1;
+                _demodulatorRate = 0;
+                _squelchGain = 1.0;
+                _lastFftTicks = 0;
+                _lastAutoModeTicks = 0;
+                _agc.Reset();
+                _compressor.Reset();
+                _noiseReduction.Reset();
+
+                StartAudioOutput(options.AudioDeviceId);
+
+                _running = true;
+                _dspThread = new Thread(DspLoop) { IsBackground = true, Name = "AetherSDR DSP" };
+                _dspThread.Start();
+                receiver.Start(OnReceiverData, OnReceiverError);
+            }
+            catch
+            {
+                _running = false;
+                StopAudioOutput();
+                try
+                {
+                    receiver.Dispose();
+                }
+                catch
+                {
+                    // Ignore cleanup failures while propagating the original error.
+                }
+
+                _receiver = null;
+                throw;
+            }
+        }
+    }
+
+    public void Stop()
+    {
+        _running = false;
+        var receiver = _receiver;
+        if (receiver != null)
+        {
+            try
+            {
+                receiver.Stop();
+            }
+            catch
+            {
+                // The device may already be gone.
+            }
+        }
+
+        _dataEvent.Set();
+
+        var dspThread = _dspThread;
+        _dspThread = null;
+        if (dspThread != null && dspThread != Thread.CurrentThread)
+        {
+            dspThread.Join(2000);
+        }
+
+        StopAudioOutput();
+        StopRecording();
+
+        lock (_controlLock)
+        {
+            if (_receiver != null)
+            {
+                try
+                {
+                    _receiver.Dispose();
+                }
+                catch
+                {
+                    // Ignore close failures during shutdown.
+                }
+
+                _receiver = null;
+            }
+        }
+
+        _ring.Clear();
+        lock (_snapshotLock)
+        {
+            _iqSnapshotFilled = 0;
+        }
+        _lastAutoModeTicks = 0;
+        lock (_statusLock)
+        {
+            _signalDbfs = -120;
+            _stereoLocked = false;
+            _audioPeak = 0;
+        }
+    }
+
+    public void TuneTo(double frequencyHz)
+    {
+        var requested = ClampFrequency(frequencyHz);
+        var hardwareCenter = ComputeHardwareCenter(requested, _actualSampleRate);
+        uint actual = hardwareCenter;
+
+        lock (_controlLock)
+        {
+            if (_receiver != null)
+            {
+                _receiver.SetCenterFrequency(hardwareCenter);
+                var readBack = _receiver.ActualCenterFrequency;
+                if (readBack != 0) actual = readBack;
+            }
+        }
+
+        lock (_tuneLock)
+        {
+            _centerFrequency = actual;
+            _vfoFrequency = requested;
+            _vfoOffset = requested - actual;
+        }
+    }
+
+    public void SetVfoFrequency(double frequencyHz)
+    {
+        var requested = ClampFrequency(frequencyHz);
+        double center;
+        uint rate;
+        lock (_tuneLock)
+        {
+            center = _centerFrequency;
+            rate = _actualSampleRate;
+        }
+
+        var maxOffset = 0.42 * rate;
+        if (Math.Abs(requested - center) > maxOffset)
+        {
+            TuneTo(requested);
+            return;
+        }
+
+        lock (_tuneLock)
+        {
+            _vfoFrequency = requested;
+            _vfoOffset = requested - _centerFrequency;
+        }
+    }
+
+    public void SetGain(bool auto, int gainTenthDb)
+    {
+        var actualGain = gainTenthDb;
+        lock (_controlLock)
+        {
+            if (_receiver != null)
+            {
+                _receiver.SetGain(auto, gainTenthDb);
+                actualGain = _receiver.ActualGainTenthDb;
+            }
+        }
+
+        lock (_statusLock)
+        {
+            _gainAuto = auto;
+            if (!auto) _gainTenthDb = actualGain;
+        }
+    }
+
+    public void SetPpm(int ppm)
+    {
+        ppm = Math.Clamp(ppm, -100, 100);
+        lock (_controlLock)
+        {
+            _receiver?.SetPpm(ppm);
+        }
+
+        lock (_statusLock)
+        {
+            _ppm = ppm;
+        }
+    }
+
+    public void SetRtlAgc(bool enabled)
+    {
+        lock (_controlLock)
+        {
+            _receiver?.SetRtlAgc(enabled);
+        }
+
+        lock (_statusLock)
+        {
+            _rtlAgc = enabled;
+        }
+    }
+
+    public bool SetBiasTee(bool enabled)
+    {
+        bool supported;
+        lock (_statusLock)
+        {
+            supported = _biasTeeSupported;
+        }
+
+        if (!supported) return false;
+
+        lock (_controlLock)
+        {
+            if (_receiver != null && !_receiver.SetBiasTee(enabled))
+            {
+                return false;
+            }
+        }
+
+        lock (_statusLock)
+        {
+            _biasTeeOn = enabled;
+        }
+
+        return true;
+    }
+
+    public bool SetDirectSampling(DirectSamplingMode mode)
+    {
+        var applied = true;
+        ISdrReceiver? receiver;
+        lock (_controlLock)
+        {
+            receiver = _receiver;
+            if (receiver != null)
+            {
+                applied = receiver.SetDirectSampling(mode);
+            }
+        }
+
+        lock (_statusLock)
+        {
+            _directSamplingMode = mode;
+            if (receiver != null)
+            {
+                _directSamplingSupported = applied;
+            }
+        }
+
+        return applied;
+    }
+
+    public void SetFmDeEmphasis(FmDeEmphasisMode mode)
+    {
+        lock (_configLock)
+        {
+            _fmDeEmphasis = mode;
+            _configVersion++;
+        }
+    }
+
+    public void SetAgcMode(AgcMode mode)
+    {
+        lock (_configLock)
+        {
+            _agcMode = mode;
+        }
+    }
+
+    public void SetCompressor(bool enabled, double thresholdDb, double ratio, double attackMs, double releaseMs)
+    {
+        lock (_configLock)
+        {
+            _compressorEnabled = enabled;
+            _compressorThresholdDb = Math.Clamp(thresholdDb, -60.0, 0.0);
+            _compressorRatio = Math.Clamp(ratio, 1.0, 20.0);
+            _compressorAttackMs = Math.Clamp(attackMs, 0.1, 100.0);
+            _compressorReleaseMs = Math.Clamp(releaseMs, 10.0, 1000.0);
+        }
+    }
+
+    public bool SetClockSource(string source)
+    {
+        if (string.IsNullOrWhiteSpace(source)) return false;
+        ISdrReceiver? receiver;
+        bool applied;
+        lock (_controlLock)
+        {
+            receiver = _receiver;
+            applied = receiver != null && receiver.SetClockSource(source);
+        }
+
+        if (!applied) return false;
+
+        lock (_statusLock)
+        {
+            _clockSource = string.IsNullOrWhiteSpace(receiver!.ClockSource) ? source : receiver.ClockSource;
+        }
+
+        return true;
+    }
+
+    public void SetOffsetTuning(bool enabled, double offsetHz)
+    {
+        lock (_configLock)
+        {
+            _offsetTuningEnabled = enabled;
+            _offsetTuningHz = Math.Clamp(offsetHz, 50_000.0, 1_000_000.0);
+        }
+
+        double vfo;
+        lock (_tuneLock)
+        {
+            vfo = _vfoFrequency;
+        }
+
+        if (_running)
+        {
+            TuneTo(vfo);
+        }
+    }
+
+    public void SetMode(DemodMode mode, double bandwidthHz)
+    {
+        lock (_configLock)
+        {
+            _mode = mode;
+            _bandwidthHz = Math.Clamp(bandwidthHz, 500.0, 300000.0);
+            _configVersion++;
+        }
+    }
+
+    public void SetSquelch(double dbfs)
+    {
+        lock (_configLock)
+        {
+            _squelchDb = Math.Clamp(dbfs, -100.0, 0.0);
+        }
+    }
+
+    public void SetVolume(double volume)
+    {
+        lock (_configLock)
+        {
+            _volume = Math.Clamp(volume, 0.0, 1.0);
+        }
+    }
+
+    public void SetMute(bool muted)
+    {
+        lock (_configLock)
+        {
+            _muted = muted;
+        }
+    }
+
+    public void SetSwapIq(bool enabled)
+    {
+        lock (_configLock)
+        {
+            _swapIq = enabled;
+            _configVersion++;
+        }
+    }
+
+    public void SetFmStereo(bool enabled)
+    {
+        lock (_configLock)
+        {
+            _fmStereoEnabled = enabled;
+        }
+    }
+
+    public void SetSsbOffset(double offsetHz)
+    {
+        lock (_configLock)
+        {
+            _ssbOffsetHz = Math.Clamp(offsetHz, 100.0, 10000.0);
+            _configVersion++;
+        }
+    }
+
+    public void SetAutoMode(bool enabled)
+    {
+        lock (_configLock)
+        {
+            _autoModeEnabled = enabled;
+        }
+    }
+
+    public void SetNoiseBlanker(bool enabled, double level)
+    {
+        lock (_configLock)
+        {
+            _nbEnabled = enabled;
+            _nbLevel = Math.Clamp(level, 0.0, 100.0);
+        }
+    }
+
+    public void SetAnl(bool enabled, double level)
+    {
+        lock (_configLock)
+        {
+            _anlEnabled = enabled;
+            _anlLevel = Math.Clamp(level, 0.0, 100.0);
+        }
+    }
+
+    public void SetNotch(bool enabled, double frequencyHz)
+    {
+        lock (_configLock)
+        {
+            _notchEnabled = enabled;
+            _notchFrequencyHz = Math.Clamp(frequencyHz, 50.0, 5000.0);
+        }
+    }
+
+    public void SetAutoNotch(bool enabled, double level)
+    {
+        lock (_configLock)
+        {
+            _autoNotchEnabled = enabled;
+            _autoNotchLevel = Math.Clamp(level, 0.0, 100.0);
+        }
+    }
+
+    public static bool IsBroadcastBand(double frequencyHz) =>
+        frequencyHz >= 87_500_000.0 && frequencyHz <= 108_000_000.0;
+
+    public bool TryAutoDetectMode(out DemodMode mode, out double bandwidthHz)
+    {
+        mode = DemodMode.WFM;
+        bandwidthHz = ModeDetector.WfmBandwidthHz;
+
+        uint rate;
+        bool swapIq;
+        lock (_configLock)
+        {
+            rate = _actualSampleRate;
+            swapIq = _swapIq;
+        }
+
+        if (!_running || rate == 0) return false;
+
+        double vfoOffset;
+        lock (_tuneLock)
+        {
+            vfoOffset = _vfoOffset;
+        }
+
+        byte[] snapshot;
+        lock (_snapshotLock)
+        {
+            if (_iqSnapshotFilled < _iqSnapshot.Length) return false;
+            snapshot = (byte[])_iqSnapshot.Clone();
+        }
+
+        lock (_autoTuneLock)
+        {
+            _autoTuneAnalyzer ??= new SpectrumAnalyzer(AutoTuneFftSize);
+            _autoTuneSpectrum ??= new float[AutoTuneFftSize];
+            _autoTuneAnalyzer.Compute(snapshot, _autoTuneSpectrum, swapIq);
+            return ModeDetector.TryDetect(_autoTuneSpectrum, rate, vfoOffset, out mode, out bandwidthHz);
+        }
+    }
+
+    public bool TryAutoTuneSsbOffset(out double offsetHz)
+    {
+        offsetHz = 0;
+
+        DemodMode mode;
+        double bandwidth;
+        uint rate;
+        bool swapIq;
+        lock (_configLock)
+        {
+            mode = _mode;
+            bandwidth = _bandwidthHz;
+            rate = _actualSampleRate;
+            swapIq = _swapIq;
+        }
+
+        if (!_running || rate == 0 || mode is not (DemodMode.USB or DemodMode.LSB)) return false;
+
+        double vfoOffset;
+        lock (_tuneLock)
+        {
+            vfoOffset = _vfoOffset;
+        }
+
+        byte[] snapshot;
+        lock (_snapshotLock)
+        {
+            if (_iqSnapshotFilled < _iqSnapshot.Length) return false;
+            snapshot = (byte[])_iqSnapshot.Clone();
+        }
+
+        lock (_autoTuneLock)
+        {
+            _autoTuneAnalyzer ??= new SpectrumAnalyzer(AutoTuneFftSize);
+            _autoTuneSpectrum ??= new float[AutoTuneFftSize];
+            _autoTuneAnalyzer.Compute(snapshot, _autoTuneSpectrum, swapIq);
+            if (!SsbOffsetEstimator.TryEstimate(_autoTuneSpectrum, rate, vfoOffset, mode, bandwidth, out offsetHz))
+            {
+                return false;
+            }
+        }
+
+        SetSsbOffset(offsetHz);
+        return true;
+    }
+
+    public void SetAudioDevice(string? deviceId)
+    {
+        _audioDeviceId = deviceId;
+        if (_running)
+        {
+            StartAudioOutput(deviceId);
+        }
+    }
+
+    public void StartRecording(string path)
+    {
+        var directory = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(directory))
+        {
+            Directory.CreateDirectory(directory);
+        }
+
+        lock (_recordLock)
+        {
+            _waveWriter?.Dispose();
+            _waveWriter = new WaveFileWriter(path, new WaveFormat(AudioSampleRate, 16, 2));
+            _recordPath = path;
+            _recordStopwatch.Restart();
+        }
+    }
+
+    public string? StopRecording()
+    {
+        lock (_recordLock)
+        {
+            var path = _recordPath;
+            _waveWriter?.Dispose();
+            _waveWriter = null;
+            _recordPath = null;
+            _recordStopwatch.Stop();
+            return path;
+        }
+    }
+
+    public bool TryGetSpectrum(float[] destination, out long version)
+    {
+        lock (_spectrumLock)
+        {
+            version = _spectrumVersion;
+            if (destination.Length < FftSize) return false;
+            Array.Copy(_latestSpectrum, destination, FftSize);
+            return true;
+        }
+    }
+
+    public void ClearError()
+    {
+        lock (_statusLock)
+        {
+            _lastError = null;
+        }
+    }
+
+    public EngineStatus GetStatus()
+    {
+        double center, vfo;
+        lock (_tuneLock)
+        {
+            center = _centerFrequency;
+            vfo = _vfoFrequency;
+        }
+
+        DemodMode mode;
+        double bandwidth, squelch, volume, ssbOffsetHz;
+        bool muted, swapIq, fmStereoEnabled, autoModeEnabled;
+        uint sampleRate, actualRate;
+        lock (_configLock)
+        {
+            mode = _mode;
+            bandwidth = _bandwidthHz;
+            squelch = _squelchDb;
+            volume = _volume;
+            muted = _muted;
+            swapIq = _swapIq;
+            fmStereoEnabled = _fmStereoEnabled;
+            ssbOffsetHz = _ssbOffsetHz;
+            autoModeEnabled = _autoModeEnabled;
+            sampleRate = _sampleRate;
+            actualRate = _actualSampleRate;
+        }
+
+        bool recording;
+        string? recordPath;
+        double recordSeconds;
+        lock (_recordLock)
+        {
+            recording = _waveWriter != null;
+            recordPath = _recordPath;
+            recordSeconds = recording ? _recordStopwatch.Elapsed.TotalSeconds : 0;
+        }
+
+        lock (_statusLock)
+        {
+            return new EngineStatus(
+                _running && _receiver != null,
+                _deviceName,
+                _tunerName,
+                sampleRate,
+                actualRate,
+                center,
+                vfo,
+                _signalDbfs,
+                _stereoLocked,
+                _audioPeak,
+                _ring.DroppedBytes,
+                _lastError,
+                _biasTeeSupported,
+                _biasTeeOn,
+                _gainAuto,
+                _gainTenthDb,
+                _ppm,
+                _rtlAgc,
+                swapIq,
+                fmStereoEnabled,
+                ssbOffsetHz,
+                autoModeEnabled,
+                _receiverModelId,
+                _rtlAgcSupported,
+                _directSamplingSupported,
+                _directSamplingMode,
+                _offsetTuningEnabled,
+                _offsetTuningHz,
+                mode,
+                bandwidth,
+                squelch,
+                volume,
+                muted,
+                recording,
+                recordPath,
+                recordSeconds,
+                _audioDeviceId,
+                _audioAvailable,
+                _audioError,
+                FftSize,
+                actualRate,
+                (int[])_tunerGainsTenthDb.Clone(),
+                sampleRate,
+                _sampleRateFallback,
+                _clockSourceSupported,
+                (string[])_clockSources.Clone(),
+                _clockSource,
+                _agcMode,
+                _compressorEnabled,
+                _compressorThresholdDb,
+                _compressorRatio,
+                _compressorAttackMs,
+                _compressorReleaseMs,
+                _fmDeEmphasis);
+        }
+    }
+
+    public void Dispose()
+    {
+        Stop();
+        _dataEvent.Dispose();
+    }
+
+    private void OnReceiverError(string message)
+    {
+        if (!_running) return;
+        SetError(message);
+        _running = false;
+        _dataEvent.Set();
+    }
+
+    private unsafe void OnReceiverData(IntPtr buffer, int length)
+    {
+        if (!_running || length <= 0) return;
+        var span = new ReadOnlySpan<byte>((void*)buffer, length);
+        if (_ring.Write(span) > 0)
+        {
+            _dataEvent.Set();
+        }
+    }
+
+    private void DspLoop()
+    {
+        while (_running)
+        {
+            _dataEvent.WaitOne(20);
+            if (!_running) break;
+
+            while (_running)
+            {
+                var bytesRead = _ring.Read(_rawBlock);
+                if (bytesRead < 2) break;
+
+                var samples = bytesRead / 2;
+                ProcessBlock(_rawBlock.AsSpan(0, samples * 2), samples);
+                if (bytesRead < _rawBlock.Length) break;
+            }
+        }
+    }
+
+    private void ProcessBlock(ReadOnlySpan<byte> rawIq, int samples)
+    {
+        UpdateIqSnapshot(rawIq);
+        if (_autoModeEnabled)
+        {
+            MaybeAutoDetectMode();
+        }
+
+        DemodMode mode;
+        double bandwidth, squelch, volume, ssbOffsetHz;
+        bool muted, swapIq, fmStereoEnabled;
+        FmDeEmphasisMode fmDeEmphasis;
+        bool nbEnabled, anlEnabled, notchEnabled, autoNotchEnabled;
+        double nbLevel, anlLevel, notchFrequencyHz, autoNotchLevel;
+        AgcMode agcMode;
+        bool compressorEnabled;
+        double compressorThresholdDb, compressorRatio, compressorAttackMs, compressorReleaseMs;
+        int configVersion;
+        lock (_configLock)
+        {
+            mode = _mode;
+            bandwidth = _bandwidthHz;
+            squelch = _squelchDb;
+            volume = _volume;
+            muted = _muted;
+            swapIq = _swapIq;
+            fmStereoEnabled = _fmStereoEnabled;
+            fmDeEmphasis = _fmDeEmphasis;
+            ssbOffsetHz = _ssbOffsetHz;
+            agcMode = _agcMode;
+            compressorEnabled = _compressorEnabled;
+            compressorThresholdDb = _compressorThresholdDb;
+            compressorRatio = _compressorRatio;
+            compressorAttackMs = _compressorAttackMs;
+            compressorReleaseMs = _compressorReleaseMs;
+            nbEnabled = _nbEnabled;
+            nbLevel = _nbLevel;
+            anlEnabled = _anlEnabled;
+            anlLevel = _anlLevel;
+            notchEnabled = _notchEnabled;
+            notchFrequencyHz = _notchFrequencyHz;
+            autoNotchEnabled = _autoNotchEnabled;
+            autoNotchLevel = _autoNotchLevel;
+            configVersion = _configVersion;
+        }
+
+        double vfoOffset, vfoFrequency;
+        lock (_tuneLock)
+        {
+            vfoOffset = _vfoOffset;
+            vfoFrequency = _vfoFrequency;
+        }
+
+        var rate = _actualSampleRate;
+        if (_demodulator == null || _demodulatorConfigVersion != configVersion || _demodulatorRate != rate)
+        {
+            _demodulator = new Demodulator(rate, mode, bandwidth, MaxBlockSamples, ssbOffsetHz, fmDeEmphasis);
+            _demodulatorConfigVersion = configVersion;
+            _demodulatorRate = rate;
+        }
+
+        var effectiveFmStereo = fmStereoEnabled || !IsBroadcastBand(vfoFrequency);
+        var frames = _demodulator.Process(rawIq, vfoOffset, _audioL, _audioR, out var rawSignalDbfs, out var stereoLocked, swapIq, effectiveFmStereo);
+        if (frames <= 0) return;
+
+        _noiseReduction.Configure(
+            nbEnabled,
+            nbLevel,
+            anlEnabled,
+            anlLevel,
+            notchEnabled,
+            notchFrequencyHz,
+            autoNotchEnabled,
+            autoNotchLevel);
+        _noiseReduction.Process(_audioL.AsSpan(0, frames), _audioR.AsSpan(0, frames), frames);
+
+        double signalDbfs;
+        lock (_statusLock)
+        {
+            _signalDbfs = rawSignalDbfs > _signalDbfs
+                ? _signalDbfs + (rawSignalDbfs - _signalDbfs) * 0.6
+                : _signalDbfs + (rawSignalDbfs - _signalDbfs) * 0.12;
+            _stereoLocked = stereoLocked;
+            signalDbfs = _signalDbfs;
+        }
+
+        var squelchOpen = squelch <= -99.0 || signalDbfs >= squelch;
+        var targetSquelchGain = squelchOpen ? 1.0 : 0.0;
+        _squelchGain += (targetSquelchGain - _squelchGain) * 0.25;
+        if (_squelchGain < 0.0005) _squelchGain = 0.0;
+        var squelchGain = (float)_squelchGain;
+        if (squelchGain < 1f)
+        {
+            for (var i = 0; i < frames; i++)
+            {
+                _audioL[i] *= squelchGain;
+                _audioR[i] *= squelchGain;
+            }
+        }
+
+        _agc.Process(_audioL.AsSpan(0, frames), _audioR.AsSpan(0, frames), frames, squelchOpen && _squelchGain > 0.5, agcMode);
+        _compressor.Configure(compressorEnabled, compressorThresholdDb, compressorRatio, compressorAttackMs, compressorReleaseMs);
+        _compressor.Process(_audioL.AsSpan(0, frames), _audioR.AsSpan(0, frames), frames);
+
+        for (var i = 0; i < frames; i++)
+        {
+            _pcm[i * 2] = (short)Math.Clamp(_audioL[i] * 32767f, -32768f, 32767f);
+            _pcm[i * 2 + 1] = (short)Math.Clamp(_audioR[i] * 32767f, -32768f, 32767f);
+        }
+
+        lock (_recordLock)
+        {
+            _waveWriter?.WriteSamples(_pcm, 0, frames * 2);
+        }
+
+        var outputVolume = muted ? 0f : (float)volume;
+        var peak = 0f;
+        for (var i = 0; i < frames * 2; i++)
+        {
+            var value = _pcm[i] * outputVolume;
+            var abs = MathF.Abs(value);
+            if (abs > peak) peak = abs;
+            _pcm[i] = (short)Math.Clamp(value, -32768f, 32767f);
+        }
+
+        lock (_statusLock)
+        {
+            _audioPeak = Math.Max(peak / 32768f, _audioPeak * 0.85f);
+        }
+
+        lock (_audioLock)
+        {
+            if (_audioProvider != null)
+            {
+                Buffer.BlockCopy(_pcm, 0, _pcmBytes, 0, frames * 4);
+                _audioProvider.AddSamples(_pcmBytes, 0, frames * 4);
+            }
+        }
+
+        if (samples >= FftSize)
+        {
+            var now = Stopwatch.GetTimestamp();
+            if (now - _lastFftTicks >= Stopwatch.Frequency / 30)
+            {
+                _lastFftTicks = now;
+                _analyzer.Compute(rawIq, _fftScratch, swapIq);
+                lock (_spectrumLock)
+                {
+                    Array.Copy(_fftScratch, _latestSpectrum, FftSize);
+                    _spectrumVersion++;
+                }
+            }
+        }
+    }
+
+    private void MaybeAutoDetectMode()
+    {
+        var now = Stopwatch.GetTimestamp();
+        if (now - _lastAutoModeTicks < Stopwatch.Frequency) return;
+        _lastAutoModeTicks = now;
+
+        if (!TryAutoDetectMode(out var mode, out var bandwidthHz)) return;
+
+        DemodMode currentMode;
+        double currentBandwidth;
+        lock (_configLock)
+        {
+            currentMode = _mode;
+            currentBandwidth = _bandwidthHz;
+        }
+
+        if (currentMode == mode && Math.Abs(currentBandwidth - bandwidthHz) < 1.0) return;
+        SetMode(mode, bandwidthHz);
+    }
+
+    private void UpdateIqSnapshot(ReadOnlySpan<byte> rawIq)
+    {
+        if (rawIq.Length == 0) return;
+
+        lock (_snapshotLock)
+        {
+            if (rawIq.Length >= _iqSnapshot.Length)
+            {
+                rawIq.Slice(rawIq.Length - _iqSnapshot.Length).CopyTo(_iqSnapshot);
+                _iqSnapshotFilled = _iqSnapshot.Length;
+                return;
+            }
+
+            var total = _iqSnapshotFilled + rawIq.Length;
+            var drop = Math.Max(0, total - _iqSnapshot.Length);
+            var keep = _iqSnapshotFilled - drop;
+            if (keep > 0)
+            {
+                Buffer.BlockCopy(_iqSnapshot, drop, _iqSnapshot, 0, keep);
+            }
+
+            rawIq.CopyTo(_iqSnapshot.AsSpan(keep));
+            _iqSnapshotFilled = keep + rawIq.Length;
+        }
+    }
+
+    private void StartAudioOutput(string? deviceId)
+    {
+        lock (_audioLock)
+        {
+            StopAudioOutputUnsafe();
+            try
+            {
+                using var enumerator = new MMDeviceEnumerator();
+                MMDevice? device = null;
+                if (!string.IsNullOrEmpty(deviceId))
+                {
+                    try
+                    {
+                        device = enumerator.GetDevice(deviceId);
+                    }
+                    catch
+                    {
+                        device = null;
+                    }
+                }
+
+                device ??= enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
+                _wasapiDevice = device;
+
+                var format = new WaveFormat(AudioSampleRate, 16, 2);
+                _audioProvider = new BufferedWaveProvider(format)
+                {
+                    BufferDuration = TimeSpan.FromMilliseconds(250),
+                    DiscardOnBufferOverflow = true,
+                    ReadFully = true,
+                };
+                _wasapiOut = new WasapiOut(device, AudioClientShareMode.Shared, true, 100);
+                _wasapiOut.Init(_audioProvider);
+                _wasapiOut.Play();
+                _audioAvailable = true;
+                _audioError = null;
+            }
+            catch (Exception ex)
+            {
+                _wasapiOut?.Dispose();
+                _wasapiOut = null;
+                _wasapiDevice?.Dispose();
+                _wasapiDevice = null;
+                _audioProvider = null;
+                _audioAvailable = false;
+                _audioError = ex.Message;
+            }
+        }
+    }
+
+    private void StopAudioOutput()
+    {
+        lock (_audioLock)
+        {
+            StopAudioOutputUnsafe();
+        }
+    }
+
+    private void StopAudioOutputUnsafe()
+    {
+        try
+        {
+            _wasapiOut?.Stop();
+        }
+        catch
+        {
+            // Ignore audio shutdown errors.
+        }
+
+        _wasapiOut?.Dispose();
+        _wasapiOut = null;
+        _wasapiDevice?.Dispose();
+        _wasapiDevice = null;
+        _audioProvider = null;
+        _audioAvailable = false;
+    }
+
+    private void SetError(string message)
+    {
+        lock (_statusLock)
+        {
+            _lastError = message;
+        }
+    }
+
+    private uint ClampFrequency(double frequencyHz)
+    {
+        if (double.IsNaN(frequencyHz) || double.IsInfinity(frequencyHz))
+        {
+            return 100_000_000;
+        }
+
+        var minFrequency = _directSamplingMode == DirectSamplingMode.Off
+            ? TunerMinFrequencyHz
+            : DirectSamplingMinFrequencyHz;
+        var clamped = Math.Clamp(frequencyHz, minFrequency, MaxFrequencyHz);
+        return (uint)Math.Round(clamped);
+    }
+
+    private uint ComputeHardwareCenter(uint requestedVfo, uint sampleRate)
+    {
+        bool enabled;
+        double offsetHz;
+        lock (_configLock)
+        {
+            enabled = _offsetTuningEnabled;
+            offsetHz = _offsetTuningHz;
+        }
+
+        if (!enabled || offsetHz <= 0.0) return requestedVfo;
+
+        var rate = sampleRate > 0 ? sampleRate : 2_048_000;
+        var offset = Math.Min(offsetHz, 0.40 * rate);
+        var minFrequency = _directSamplingMode == DirectSamplingMode.Off
+            ? TunerMinFrequencyHz
+            : DirectSamplingMinFrequencyHz;
+        var plus = requestedVfo + offset;
+        var minus = requestedVfo - offset;
+        if (plus <= MaxFrequencyHz && plus >= minFrequency)
+        {
+            return (uint)Math.Round(plus);
+        }
+
+        if (minus >= minFrequency && minus <= MaxFrequencyHz)
+        {
+            return (uint)Math.Round(minus);
+        }
+
+        return requestedVfo;
+    }
+}
