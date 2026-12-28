@@ -1,4 +1,6 @@
 # AetherSDR
+This is BETA software.
+
 
 A native Windows x64 software-defined radio receiver for RTL-SDR USB dongles and other SDR receivers through SoapySDR. AetherSDR is a self-contained WPF application with a live RF spectrum, scrolling waterfall, stereo FM broadcast decoding, narrowband FM/AM/SSB reception, a band scanner, and WAV audio recording.
 
