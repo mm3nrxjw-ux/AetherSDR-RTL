@@ -12,8 +12,10 @@ using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using AetherSdr.App.Controls;
+using AetherSdr.App.Dialogs;
 using AetherSdr.App.Interop;
 using AetherSdr.App.Models;
+using AetherSdr.App.Themes;
 using AetherSdr.Core.Diagnostics;
 using AetherSdr.Core.Dsp;
 using AetherSdr.Core.Engine;
@@ -113,6 +115,52 @@ public partial class MainWindow : Window
     private bool _stereoIndicatorVisible;
     private DateTime _stereoLostSince = DateTime.MinValue;
     private string? _lastRecordPath;
+    private bool _miniMode;
+    private bool _fullScreen;
+    private AppTheme _theme = AppTheme.Dark;
+    private AppAccent _accent = AppAccent.Cyan;
+    private WheelBehavior _wheelMode = WheelBehavior.SelectedStep;
+    private bool _exitConfirmed;
+    private readonly Dictionary<string, bool> _panelVisible = new(StringComparer.Ordinal)
+    {
+        ["Frequency"] = true,
+        ["Demodulation"] = true,
+        ["Noise reduction"] = true,
+        ["Compressor"] = true,
+        ["Audio"] = true,
+        ["Hardware"] = true,
+        ["Band presets"] = true,
+        ["Band scanner"] = true,
+        ["Display controls"] = true,
+    };
+    private readonly Dictionary<string, bool> _statusVisible = new(StringComparer.Ordinal)
+    {
+        ["Receiver status"] = true,
+        ["Sample rate"] = true,
+        ["Tuner"] = true,
+        ["FFT size"] = true,
+        ["Hint"] = true,
+        ["Audio output"] = true,
+        ["Buffer status"] = true,
+    };
+    private string _lastTunerShort = string.Empty;
+    private bool _lastAudioAvailable = true;
+    private long _lastDroppedBytes;
+
+    public bool SuppressExitConfirmation { get; set; }
+    private bool _normalWindowMaximized;
+    private double _normalWindowLeft;
+    private double _normalWindowTop;
+    private double _normalWindowWidth = 1480;
+    private double _normalWindowHeight = 980;
+    private WindowState _preFullScreenWindowState = WindowState.Normal;
+    private WindowStyle _preFullScreenWindowStyle = WindowStyle.SingleBorderWindow;
+    private ResizeMode _preFullScreenResizeMode = ResizeMode.CanResize;
+    private Rect _preFullScreenBounds = new(0, 0, 1480, 980);
+    private System.Windows.Forms.NotifyIcon? _trayIcon;
+    private System.Windows.Forms.ToolStripMenuItem? _trayMiniItem;
+    private System.Windows.Forms.ToolStripMenuItem? _trayTopItem;
+    private System.Windows.Forms.ToolStripMenuItem? _trayFullItem;
 
     public MainWindow()
     {
@@ -281,31 +329,32 @@ public partial class MainWindow : Window
         for (var i = 0; i < BandPresets.All.Count; i++)
         {
             var preset = BandPresets.All[i];
+            var nameText = new TextBlock
+            {
+                Text = preset.Name,
+                FontSize = 11.5,
+                FontWeight = FontWeights.SemiBold,
+            };
+            nameText.SetResourceReference(TextBlock.ForegroundProperty, "TextBrush");
+            var rangeText = new TextBlock
+            {
+                Text = preset.RangeLabel,
+                FontSize = 9.5,
+                Margin = new Thickness(0, 1, 0, 0),
+            };
+            rangeText.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
             var button = new Button
             {
                 Style = (Style)FindResource("BandButton"),
                 Tag = i,
                 Content = new StackPanel
                 {
-                    Children =
-                    {
-                        new TextBlock
-                        {
-                            Text = preset.Name,
-                            FontSize = 11.5,
-                            FontWeight = FontWeights.SemiBold,
-                            Foreground = (Brush)FindResource("TextBrush"),
-                        },
-                        new TextBlock
-                        {
-                            Text = preset.RangeLabel,
-                            FontSize = 9.5,
-                            Foreground = (Brush)FindResource("MutedBrush"),
-                            Margin = new Thickness(0, 1, 0, 0),
-                        },
-                    },
+                    Children = { nameText, rangeText },
                 },
             };
+            System.Windows.Automation.AutomationProperties.SetAutomationId(button, $"BandButton{i}");
+            System.Windows.Automation.AutomationProperties.SetName(button, $"{preset.Name} {preset.RangeLabel}");
+            System.Windows.Automation.AutomationProperties.SetHelpText(button, $"Tune to {preset.Name} ({preset.RangeLabel}) with {FormatStep(preset.StepHz)} step.");
             button.Click += BandButton_Click;
             BandsPanel.Children.Add(button);
         }
@@ -313,7 +362,7 @@ public partial class MainWindow : Window
 
     private void Window_Loaded(object sender, RoutedEventArgs e)
     {
-        DwmInterop.ApplyDarkTitleBar(this);
+        InitializeTrayIcon();
         LoadSettings();
         RefreshAudioDevices();
         RefreshDevices(showToast: true);
@@ -329,12 +378,667 @@ public partial class MainWindow : Window
 
     private void Window_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
+        if (!_exitConfirmed && !SuppressExitConfirmation)
+        {
+            var message = _recording
+                ? "Exit AetherSDR? The current recording will be stopped and saved."
+                : _running
+                    ? "Exit AetherSDR? The receiver will stop and audio will end."
+                    : "Exit AetherSDR?";
+            if (!ConfirmDialog.Show(this, "Exit AetherSDR?", message, "Exit"))
+            {
+                e.Cancel = true;
+                return;
+            }
+
+            _exitConfirmed = true;
+        }
+
         SaveSettings();
         _uiTimer.Stop();
         _ppmTimer.Stop();
         _toastTimer.Stop();
+        DisposeTrayIcon();
         _engine.Dispose();
     }
+
+    private void Window_StateChanged(object? sender, EventArgs e)
+    {
+        if (WindowState == WindowState.Minimized)
+        {
+            MinimizeToTray();
+        }
+    }
+
+    private void InitializeTrayIcon()
+    {
+        if (_trayIcon != null) return;
+        try
+        {
+            var menu = new System.Windows.Forms.ContextMenuStrip();
+            var showItem = new System.Windows.Forms.ToolStripMenuItem("Show AetherSDR");
+            showItem.Click += (_, _) => Dispatcher.BeginInvoke(new Action(RestoreFromTray));
+            var miniItem = new System.Windows.Forms.ToolStripMenuItem("Mini mode");
+            miniItem.Click += (_, _) => Dispatcher.BeginInvoke(new Action(() =>
+            {
+                RestoreFromTray();
+                SetMiniMode(!_miniMode);
+            }));
+            var topItem = new System.Windows.Forms.ToolStripMenuItem("Always on top");
+            topItem.Click += (_, _) => Dispatcher.BeginInvoke(new Action(() => SetAlwaysOnTop(!Topmost)));
+            var fullItem = new System.Windows.Forms.ToolStripMenuItem("Full screen");
+            fullItem.Click += (_, _) => Dispatcher.BeginInvoke(new Action(() =>
+            {
+                RestoreFromTray();
+                SetFullScreen(!_fullScreen);
+            }));
+            var exitItem = new System.Windows.Forms.ToolStripMenuItem("Exit");
+            exitItem.Click += (_, _) => Dispatcher.BeginInvoke(new Action(Close));
+            menu.Items.Add(showItem);
+            menu.Items.Add(miniItem);
+            menu.Items.Add(topItem);
+            menu.Items.Add(fullItem);
+            menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
+            menu.Items.Add(exitItem);
+            _trayMiniItem = miniItem;
+            _trayTopItem = topItem;
+            _trayFullItem = fullItem;
+            _trayIcon = new System.Windows.Forms.NotifyIcon
+            {
+                Icon = LoadTrayIcon(),
+                Text = "AetherSDR — RTL-SDR Receiver",
+                Visible = true,
+                ContextMenuStrip = menu,
+            };
+            _trayIcon.DoubleClick += (_, _) => Dispatcher.BeginInvoke(new Action(RestoreFromTray));
+            _trayIcon.MouseClick += (_, args) =>
+            {
+                if (args.Button == System.Windows.Forms.MouseButtons.Left)
+                {
+                    Dispatcher.BeginInvoke(new Action(RestoreFromTray));
+                }
+            };
+            UpdateTrayMenuState();
+        }
+        catch
+        {
+            // Tray icon is optional; never block startup.
+        }
+    }
+
+    private static System.Drawing.Icon LoadTrayIcon()
+    {
+        try
+        {
+            var resource = System.Windows.Application.GetResourceStream(new Uri("pack://application:,,,/Assets/aether.ico"));
+            if (resource?.Stream != null)
+            {
+                using var stream = resource.Stream;
+                return new System.Drawing.Icon(stream);
+            }
+        }
+        catch
+        {
+            // Fall through to the executable icon.
+        }
+
+        try
+        {
+            var path = Environment.ProcessPath;
+            if (!string.IsNullOrEmpty(path))
+            {
+                var icon = System.Drawing.Icon.ExtractAssociatedIcon(path);
+                if (icon != null) return icon;
+            }
+        }
+        catch
+        {
+            // Fall through to the system icon.
+        }
+
+        return System.Drawing.SystemIcons.Application;
+    }
+
+    private void DisposeTrayIcon()
+    {
+        if (_trayIcon == null) return;
+        try
+        {
+            _trayIcon.Visible = false;
+            _trayIcon.Dispose();
+        }
+        catch
+        {
+            // Best-effort cleanup.
+        }
+        _trayIcon = null;
+    }
+
+    private void UpdateTrayMenuState()
+    {
+        if (_trayMiniItem != null) _trayMiniItem.Checked = _miniMode;
+        if (_trayTopItem != null) _trayTopItem.Checked = Topmost;
+        if (_trayFullItem != null) _trayFullItem.Checked = _fullScreen;
+    }
+
+    private void MinimizeToTray()
+    {
+        if (_trayIcon == null) InitializeTrayIcon();
+        if (_trayIcon != null) _trayIcon.Visible = true;
+        ShowInTaskbar = false;
+        Hide();
+    }
+
+    private void RestoreFromTray()
+    {
+        if (!IsVisible) Show();
+        ShowInTaskbar = true;
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        Activate();
+        Focus();
+    }
+
+    private void ViewButton_Click(object sender, RoutedEventArgs e)
+    {
+        var menu = ViewButton.ContextMenu;
+        if (menu == null) return;
+        UpdateViewMenuState();
+        menu.PlacementTarget = ViewButton;
+        menu.Placement = PlacementMode.Bottom;
+        menu.IsOpen = true;
+    }
+
+    private void ViewMenu_Opened(object sender, RoutedEventArgs e) => UpdateViewMenuState();
+
+    private void UpdateViewMenuState()
+    {
+        var menu = ViewButton.ContextMenu;
+        if (menu == null) return;
+        foreach (var item in menu.Items)
+        {
+            if (item is not MenuItem menuItem) continue;
+            switch (menuItem.Header?.ToString())
+            {
+                case "Mini mode":
+                    menuItem.IsChecked = _miniMode;
+                    break;
+                case "Always on top":
+                    menuItem.IsChecked = Topmost;
+                    break;
+                case "Full screen":
+                    menuItem.IsChecked = _fullScreen;
+                    break;
+                case "Theme":
+                    foreach (var themeItem in menuItem.Items)
+                    {
+                        if (themeItem is MenuItem themeMenuItem)
+                        {
+                            themeMenuItem.IsChecked = string.Equals(
+                                themeMenuItem.Header?.ToString(),
+                                ThemeManager.DisplayName(_theme),
+                                StringComparison.OrdinalIgnoreCase);
+                        }
+                    }
+                    break;
+                case "Accent color":
+                    foreach (var accentItem in menuItem.Items)
+                    {
+                        if (accentItem is MenuItem accentMenuItem &&
+                            accentMenuItem.Tag is string accentTag &&
+                            Enum.TryParse<AppAccent>(accentTag, out var accent))
+                        {
+                            accentMenuItem.IsChecked = accent == _accent;
+                        }
+                    }
+                    break;
+                case "Panels":
+                    foreach (var panelItem in menuItem.Items)
+                    {
+                        if (panelItem is MenuItem panelMenuItem &&
+                            panelMenuItem.Tag is string panelKey &&
+                            _panelVisible.TryGetValue(panelKey, out var panelShown))
+                        {
+                            panelMenuItem.IsChecked = panelShown;
+                        }
+                    }
+                    break;
+                case "Mouse wheel":
+                    foreach (var wheelItem in menuItem.Items)
+                    {
+                        if (wheelItem is MenuItem wheelMenuItem &&
+                            wheelMenuItem.Tag is string wheelTag &&
+                            Enum.TryParse<WheelBehavior>(wheelTag, out var wheelMode))
+                        {
+                            wheelMenuItem.IsChecked = wheelMode == _wheelMode;
+                        }
+                    }
+                    break;
+                case "Status bar":
+                    foreach (var statusItem in menuItem.Items)
+                    {
+                        if (statusItem is MenuItem statusMenuItem &&
+                            statusMenuItem.Tag is string statusKey &&
+                            _statusVisible.TryGetValue(statusKey, out var statusShown))
+                        {
+                            statusMenuItem.IsChecked = statusShown;
+                        }
+                    }
+                    break;
+            }
+        }
+    }
+
+    private void MiniModeMenuItem_Click(object sender, RoutedEventArgs e) => SetMiniMode(!_miniMode);
+
+    private void AlwaysOnTopMenuItem_Click(object sender, RoutedEventArgs e) => SetAlwaysOnTop(!Topmost);
+
+    private void FullScreenMenuItem_Click(object sender, RoutedEventArgs e) => SetFullScreen(!_fullScreen);
+
+    private void MinimizeToTrayMenuItem_Click(object sender, RoutedEventArgs e) => MinimizeToTray();
+
+    private void SetAlwaysOnTop(bool enabled, bool showToast = true)
+    {
+        Topmost = enabled;
+        UpdateViewMenuState();
+        UpdateTrayMenuState();
+        UpdateMiniView();
+        if (showToast) ShowToast(enabled ? "Always on top enabled" : "Always on top disabled");
+    }
+
+    private void ThemeMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem { Tag: string tag } && Enum.TryParse<AppTheme>(tag, out var theme))
+        {
+            ApplyTheme(theme);
+        }
+    }
+
+    private void ApplyTheme(AppTheme theme, bool showToast = true)
+    {
+        _theme = theme;
+        ThemeManager.Apply(theme, _accent);
+        DwmInterop.ApplyTheme(this, theme);
+        Display.ApplyTheme();
+        SignalMeter.ApplyTheme();
+        UpdateViewMenuState();
+        UpdateUiState();
+        UpdateMiniView();
+        if (showToast) ShowToast($"Theme: {ThemeManager.DisplayName(theme)}");
+    }
+
+    private void AccentMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem { Tag: string tag } && Enum.TryParse<AppAccent>(tag, out var accent))
+        {
+            ApplyAccent(accent);
+        }
+    }
+
+    private void ApplyAccent(AppAccent accent, bool showToast = true)
+    {
+        _accent = accent;
+        ThemeManager.ApplyAccent(accent);
+        UpdateViewMenuState();
+        UpdateUiState();
+        UpdateMiniView();
+        if (showToast) ShowToast($"Accent: {ThemeManager.DisplayAccentName(accent)}");
+    }
+
+    private void PanelMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem { Tag: string key } && _panelVisible.ContainsKey(key))
+        {
+            _panelVisible[key] = !_panelVisible[key];
+            ApplyPanelVisibility();
+            UpdateViewMenuState();
+            ShowToast($"{key} panel {(_panelVisible[key] ? "shown" : "hidden")}");
+        }
+    }
+
+    private void ShowAllPanelsMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        foreach (var key in _panelVisible.Keys.ToArray())
+        {
+            _panelVisible[key] = true;
+        }
+
+        ApplyPanelVisibility();
+        UpdateViewMenuState();
+        ShowToast("All panels shown");
+    }
+
+    private void ApplyPanelVisibility()
+    {
+        FrequencyCard.Visibility = PanelVisibility("Frequency");
+        DemodulationCard.Visibility = PanelVisibility("Demodulation");
+        NoiseReductionCard.Visibility = PanelVisibility("Noise reduction");
+        CompressorCard.Visibility = PanelVisibility("Compressor");
+        AudioCard.Visibility = PanelVisibility("Audio");
+        HardwareCard.Visibility = PanelVisibility("Hardware");
+        BandPresetsCard.Visibility = PanelVisibility("Band presets");
+        BandScannerCard.Visibility = PanelVisibility("Band scanner");
+        if (_fullScreen) return;
+
+        var anyLeft = _panelVisible["Frequency"] ||
+                      _panelVisible["Demodulation"] ||
+                      _panelVisible["Noise reduction"] ||
+                      _panelVisible["Compressor"] ||
+                      _panelVisible["Audio"];
+        var anyRight = _panelVisible["Hardware"] ||
+                       _panelVisible["Band presets"] ||
+                       _panelVisible["Band scanner"];
+        LeftPanel.Visibility = anyLeft ? Visibility.Visible : Visibility.Collapsed;
+        LeftColumn.Width = new GridLength(anyLeft ? 320 : 0);
+        RightPanel.Visibility = anyRight ? Visibility.Visible : Visibility.Collapsed;
+        RightColumn.Width = new GridLength(anyRight ? 312 : 0);
+        DisplayControlsPanel.Visibility = _panelVisible["Display controls"] ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private Visibility PanelVisibility(string key) =>
+        _panelVisible.TryGetValue(key, out var visible) && visible ? Visibility.Visible : Visibility.Collapsed;
+
+    private void MouseWheelMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem { Tag: string tag } && Enum.TryParse<WheelBehavior>(tag, out var mode))
+        {
+            ApplyWheelMode(mode);
+        }
+    }
+
+    private void ApplyWheelMode(WheelBehavior mode, bool showToast = true)
+    {
+        _wheelMode = mode;
+        Display.MouseWheelMode = mode;
+        UpdateWheelHint();
+        UpdateViewMenuState();
+        if (showToast) ShowToast($"Mouse wheel: {WheelModeDisplayName(mode)}");
+    }
+
+    private void UpdateWheelHint()
+    {
+        if (DisplayHintText == null) return;
+        DisplayHintText.Text = _wheelMode switch
+        {
+            WheelBehavior.Zoom => "Click to tune · Scroll to zoom · Ctrl+scroll step · Double-click recenter",
+            WheelBehavior.SelectedStep => "Click to tune · Scroll to step · Ctrl+scroll zoom · Double-click recenter",
+            _ => $"Click to tune · Scroll to step {FormatStep(GetMouseWheelStepHz())} · Ctrl+scroll zoom · Double-click recenter",
+        };
+    }
+
+    private double GetMouseWheelStepHz() => _wheelMode switch
+    {
+        WheelBehavior.Step1kHz => 1_000,
+        WheelBehavior.Step5kHz => 5_000,
+        WheelBehavior.Step12_5kHz => 12_500,
+        WheelBehavior.Step25kHz => 25_000,
+        WheelBehavior.Step100kHz => 100_000,
+        WheelBehavior.Step1MHz => 1_000_000,
+        _ => GetSelectedStepHz(),
+    };
+
+    private static string WheelModeDisplayName(WheelBehavior mode) => mode switch
+    {
+        WheelBehavior.Step1kHz => "1 kHz",
+        WheelBehavior.Step5kHz => "5 kHz",
+        WheelBehavior.Step12_5kHz => "12.5 kHz",
+        WheelBehavior.Step25kHz => "25 kHz",
+        WheelBehavior.Step100kHz => "100 kHz",
+        WheelBehavior.Step1MHz => "1 MHz",
+        WheelBehavior.Zoom => "Zoom spectrum",
+        _ => "Selected step",
+    };
+
+    private void StatusMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem { Tag: string key } && _statusVisible.ContainsKey(key))
+        {
+            _statusVisible[key] = !_statusVisible[key];
+            ApplyStatusVisibility();
+            UpdateViewMenuState();
+            ShowToast($"{key} {(_statusVisible[key] ? "shown" : "hidden")}");
+        }
+    }
+
+    private void ShowAllStatusMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        foreach (var key in _statusVisible.Keys.ToArray())
+        {
+            _statusVisible[key] = true;
+        }
+
+        ApplyStatusVisibility();
+        UpdateViewMenuState();
+        ShowToast("All status items shown");
+    }
+
+    private void ApplyStatusVisibility()
+    {
+        StatusCenterText.Visibility = _statusVisible["Hint"] ? Visibility.Visible : Visibility.Collapsed;
+        UpdateStatusTexts();
+    }
+
+    private void UpdateStatusTexts()
+    {
+        var left = new List<string>();
+        if (_statusVisible["Receiver status"]) left.Add(_running ? "● LIVE" : "● STOPPED");
+        if (_statusVisible["Sample rate"])
+        {
+            var rate = _running ? _actualSampleRate : GetRequestedSampleRate();
+            left.Add($"{rate / 1e6:F3} MS/s");
+        }
+        if (_statusVisible["Tuner"] && _running && !string.IsNullOrEmpty(_lastTunerShort)) left.Add(_lastTunerShort);
+        if (_statusVisible["FFT size"]) left.Add("4096-pt FFT");
+        StatusLeftText.Text = string.Join("  ·  ", left);
+
+        var right = new List<string>();
+        if (_statusVisible["Audio output"])
+        {
+            right.Add(_running && !_lastAudioAvailable ? "Audio unavailable" : "Audio 48 kHz");
+        }
+        if (_statusVisible["Buffer status"] && _running && _lastAudioAvailable)
+        {
+            right.Add(_lastDroppedBytes > 0 ? $"Dropped {_lastDroppedBytes} B" : "Buffer OK");
+        }
+        StatusRightText.Text = string.Join("  ·  ", right);
+    }
+
+    private void SetMiniMode(bool enabled, bool showToast = true)
+    {
+        if (_miniMode == enabled) return;
+        if (enabled)
+        {
+            if (_fullScreen) ExitFullScreen();
+            SaveNormalWindowState();
+            _miniMode = true;
+            WindowState = WindowState.Normal;
+            MinWidth = 420;
+            MinHeight = 180;
+            Width = 560;
+            Height = 260;
+            TopBar.Visibility = Visibility.Collapsed;
+            MainContent.Visibility = Visibility.Collapsed;
+            StatusBar.Visibility = Visibility.Collapsed;
+            MiniView.Visibility = Visibility.Visible;
+            UpdateMiniView();
+            if (showToast) ShowToast("Mini mode — press Esc or Ctrl+Shift+M to restore");
+        }
+        else
+        {
+            _miniMode = false;
+            MiniView.Visibility = Visibility.Collapsed;
+            TopBar.Visibility = Visibility.Visible;
+            MainContent.Visibility = Visibility.Visible;
+            StatusBar.Visibility = Visibility.Visible;
+            MinWidth = 1200;
+            MinHeight = 760;
+            RestoreNormalWindowState();
+            UpdateMiniView();
+        }
+
+        UpdateViewMenuState();
+        UpdateTrayMenuState();
+    }
+
+    private void SaveNormalWindowState()
+    {
+        _normalWindowMaximized = WindowState == WindowState.Maximized;
+        if (_normalWindowMaximized && !RestoreBounds.IsEmpty)
+        {
+            _normalWindowLeft = RestoreBounds.Left;
+            _normalWindowTop = RestoreBounds.Top;
+            _normalWindowWidth = RestoreBounds.Width;
+            _normalWindowHeight = RestoreBounds.Height;
+        }
+        else
+        {
+            _normalWindowLeft = Left;
+            _normalWindowTop = Top;
+            _normalWindowWidth = Width;
+            _normalWindowHeight = Height;
+        }
+    }
+
+    private void RestoreNormalWindowState()
+    {
+        WindowState = WindowState.Normal;
+        Left = _normalWindowLeft;
+        Top = _normalWindowTop;
+        Width = _normalWindowWidth;
+        Height = _normalWindowHeight;
+        if (_normalWindowMaximized) WindowState = WindowState.Maximized;
+    }
+
+    private void SetFullScreen(bool enabled)
+    {
+        if (enabled) EnterFullScreen();
+        else ExitFullScreen();
+    }
+
+    private void EnterFullScreen()
+    {
+        if (_fullScreen) return;
+        if (_miniMode) SetMiniMode(false);
+        _preFullScreenWindowState = WindowState;
+        _preFullScreenWindowStyle = WindowStyle;
+        _preFullScreenResizeMode = ResizeMode;
+        _preFullScreenBounds = WindowState == WindowState.Maximized && !RestoreBounds.IsEmpty
+            ? RestoreBounds
+            : new Rect(Left, Top, Width, Height);
+        _fullScreen = true;
+        WindowState = WindowState.Normal;
+        WindowStyle = WindowStyle.None;
+        ResizeMode = ResizeMode.NoResize;
+        TopRow.Height = new GridLength(0);
+        StatusRow.Height = new GridLength(0);
+        TopBar.Visibility = Visibility.Collapsed;
+        StatusBar.Visibility = Visibility.Collapsed;
+        LeftColumn.Width = new GridLength(0);
+        RightColumn.Width = new GridLength(0);
+        CenterColumn.Width = new GridLength(1, GridUnitType.Star);
+        LeftPanel.Visibility = Visibility.Collapsed;
+        RightPanel.Visibility = Visibility.Collapsed;
+        DisplayHeader.Visibility = Visibility.Collapsed;
+        DisplayControlsPanel.Visibility = Visibility.Collapsed;
+        Display.Margin = new Thickness(0);
+        MainContent.Margin = new Thickness(0);
+        CenterPanel.Margin = new Thickness(0);
+        CenterPanel.CornerRadius = new CornerRadius(0);
+        CenterPanel.BorderThickness = new Thickness(0);
+        FullScreenOverlay.Visibility = Visibility.Visible;
+        WindowState = WindowState.Maximized;
+        UpdateMiniView();
+        UpdateViewMenuState();
+        UpdateTrayMenuState();
+        ShowToast("Full screen — press F11 or Esc to exit");
+    }
+
+    private void ExitFullScreen()
+    {
+        if (!_fullScreen) return;
+        _fullScreen = false;
+        FullScreenOverlay.Visibility = Visibility.Collapsed;
+        WindowState = WindowState.Normal;
+        WindowStyle = _preFullScreenWindowStyle;
+        ResizeMode = _preFullScreenResizeMode;
+        TopRow.Height = new GridLength(64);
+        StatusRow.Height = new GridLength(30);
+        TopBar.Visibility = Visibility.Visible;
+        StatusBar.Visibility = Visibility.Visible;
+        LeftColumn.Width = new GridLength(320);
+        RightColumn.Width = new GridLength(312);
+        CenterColumn.Width = new GridLength(1, GridUnitType.Star);
+        LeftPanel.Visibility = Visibility.Visible;
+        RightPanel.Visibility = Visibility.Visible;
+        DisplayHeader.Visibility = Visibility.Visible;
+        DisplayControlsPanel.Visibility = Visibility.Visible;
+        Display.Margin = new Thickness(0, 10, 0, 0);
+        MainContent.Margin = new Thickness(16, 14, 16, 10);
+        CenterPanel.Margin = new Thickness(14, 0, 14, 0);
+        CenterPanel.CornerRadius = new CornerRadius(12);
+        CenterPanel.BorderThickness = new Thickness(1);
+        Left = _preFullScreenBounds.Left;
+        Top = _preFullScreenBounds.Top;
+        Width = _preFullScreenBounds.Width;
+        Height = _preFullScreenBounds.Height;
+        if (_preFullScreenWindowState == WindowState.Maximized) WindowState = WindowState.Maximized;
+        ApplyPanelVisibility();
+        UpdateMiniView();
+        UpdateViewMenuState();
+        UpdateTrayMenuState();
+    }
+
+    private void UpdateMiniView()
+    {
+        if (MiniFrequencyReadout == null) return;
+        var adjusted = _lastSignalDbfs + _signalMeterOffsetDb;
+        var signalText = _signalScaleSPoints ? SignalScale.FormatSPoints(adjusted) : SignalScale.FormatDbfs(adjusted);
+        var modeText = $"{_currentMode} · {FormatBandwidth(_currentBandwidth)}";
+        MiniFrequencyReadout.Text = FormatFrequencySpaced(_currentVfo);
+        MiniModeText.Text = modeText;
+        MiniSignalText.Text = signalText;
+        var liveText = _running ? "LIVE" : "STOPPED";
+        MiniLiveStatusText.Text = liveText;
+        MiniLiveStatusText.Foreground = _running ? (Brush)FindResource("GreenBrush") : (Brush)FindResource("MutedBrush");
+        var startLabel = _running ? "Stop" : "Start";
+        if (!Equals(MiniStartStopButton.Content, startLabel))
+        {
+            MiniStartStopButton.Content = startLabel;
+            MiniStartStopButton.Style = (Style)FindResource(_running ? "DangerButton" : "PrimaryButton");
+        }
+        MiniStatusText.Text = _running ? $"{GetRequestedSampleRate() / 1e6:F3} MS/s" : "Stopped";
+        var topLabel = Topmost ? "Top ✓" : "Top";
+        if (!Equals(MiniAlwaysOnTopButton.Content, topLabel)) MiniAlwaysOnTopButton.Content = topLabel;
+        FullScreenFrequencyText.Text = FormatFrequencySpaced(_currentVfo);
+        FullScreenModeText.Text = modeText;
+        FullScreenSignalText.Text = signalText;
+        FullScreenStatusText.Text = liveText;
+    }
+
+    private void MiniRestoreButton_Click(object sender, RoutedEventArgs e) => SetMiniMode(false);
+
+    private void MiniAlwaysOnTopButton_Click(object sender, RoutedEventArgs e) => SetAlwaysOnTop(!Topmost);
+
+    private void MiniStartStopButton_Click(object sender, RoutedEventArgs e) => StartStopButton_Click(sender, e);
+
+    private void MiniStepDownButton_Click(object sender, RoutedEventArgs e) => StepFrequency(-1);
+
+    private void MiniStepUpButton_Click(object sender, RoutedEventArgs e) => StepFrequency(1);
+
+    private void MiniTuneButton_Click(object sender, RoutedEventArgs e) => ApplyFrequencyEntry(MiniFrequencyEntry);
+
+    private void MiniFrequencyEntry_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            ApplyFrequencyEntry(MiniFrequencyEntry);
+            e.Handled = true;
+        }
+    }
+
+    private void ExitFullScreenButton_Click(object sender, RoutedEventArgs e) => SetFullScreen(false);
+
+    private static string FormatBandwidth(double bandwidthHz) =>
+        bandwidthHz >= 1000 ? $"{bandwidthHz / 1000.0:0.#} kHz" : $"{bandwidthHz:0} Hz";
 
     private static string CurrentVersion
     {
@@ -393,6 +1097,20 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             ShowToast($"Diagnostics failed: {ex.Message}", error: true);
+        }
+    }
+
+    private void ConfigButton_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var info = ConfigFile.EnsureExists(CaptureSettings());
+            ConfigButton.ToolTip = $"Config file: {info.Path}";
+            ShowToast($"Config file: {info.Path}");
+        }
+        catch (Exception ex)
+        {
+            ShowToast($"Config file failed: {ex.Message}", error: true);
         }
     }
 
@@ -560,7 +1278,38 @@ public partial class MainWindow : Window
 
     private void LoadSettings()
     {
-        var settings = SettingsStore.Load();
+        AppSettings settings;
+        var config = ConfigFile.FindExisting();
+        if (config == null || !ConfigFile.TryLoad(config, out settings))
+        {
+            settings = SettingsStore.Load();
+        }
+
+        _theme = settings.Theme;
+        _accent = settings.AccentColor;
+        _wheelMode = settings.WheelMode;
+        _panelVisible["Frequency"] = settings.ShowFrequencyPanel;
+        _panelVisible["Demodulation"] = settings.ShowDemodulationPanel;
+        _panelVisible["Noise reduction"] = settings.ShowNoiseReductionPanel;
+        _panelVisible["Compressor"] = settings.ShowCompressorPanel;
+        _panelVisible["Audio"] = settings.ShowAudioPanel;
+        _panelVisible["Hardware"] = settings.ShowHardwarePanel;
+        _panelVisible["Band presets"] = settings.ShowBandPresetsPanel;
+        _panelVisible["Band scanner"] = settings.ShowBandScannerPanel;
+        _panelVisible["Display controls"] = settings.ShowDisplayControlsPanel;
+        _statusVisible["Receiver status"] = settings.ShowStatusReceiver;
+        _statusVisible["Sample rate"] = settings.ShowStatusSampleRate;
+        _statusVisible["Tuner"] = settings.ShowStatusTuner;
+        _statusVisible["FFT size"] = settings.ShowStatusFft;
+        _statusVisible["Hint"] = settings.ShowStatusHint;
+        _statusVisible["Audio output"] = settings.ShowStatusAudio;
+        _statusVisible["Buffer status"] = settings.ShowStatusBuffer;
+        Display.MouseWheelMode = _wheelMode;
+        ThemeManager.Apply(_theme, _accent);
+        DwmInterop.ApplyTheme(this, _theme);
+        Display.ApplyTheme();
+        SignalMeter.ApplyTheme();
+
         _initializing = true;
         try
         {
@@ -746,6 +1495,7 @@ public partial class MainWindow : Window
             Width = Math.Clamp(settings.WindowWidth, 1100.0, Math.Max(1100.0, workArea.Width));
             Height = Math.Clamp(settings.WindowHeight, 700.0, Math.Max(700.0, workArea.Height));
             if (settings.WindowMaximized) WindowState = WindowState.Maximized;
+            Topmost = settings.AlwaysOnTop;
 
             UpdateSsbOffsetUi();
             UpdateFmStereoUi();
@@ -753,6 +1503,12 @@ public partial class MainWindow : Window
             UpdateSpectrumInfo();
             UpdateSignalDisplay(_lastSignalDbfs);
             UpdateUiState();
+            ApplyPanelVisibility();
+            ApplyStatusVisibility();
+            UpdateWheelHint();
+            UpdateViewMenuState();
+            UpdateTrayMenuState();
+            if (settings.MiniMode) SetMiniMode(true, showToast: false);
         }
         finally
         {
@@ -760,25 +1516,55 @@ public partial class MainWindow : Window
         }
     }
 
-    private void SaveSettings()
+    private AppSettings CaptureSettings()
     {
-        try
+        var bandIndex = 0;
+        for (var i = 0; i < BandPresets.All.Count; i++)
         {
-            var bandIndex = 0;
-            for (var i = 0; i < BandPresets.All.Count; i++)
+            if (ReferenceEquals(BandPresets.All[i], _currentBand))
             {
-                if (ReferenceEquals(BandPresets.All[i], _currentBand))
-                {
-                    bandIndex = i;
-                    break;
-                }
+                bandIndex = i;
+                break;
             }
+        }
 
-            var maximized = WindowState == WindowState.Maximized;
-            var width = maximized && !RestoreBounds.IsEmpty ? RestoreBounds.Width : Width;
-            var height = maximized && !RestoreBounds.IsEmpty ? RestoreBounds.Height : Height;
-            var settings = new AppSettings
-            {
+        var maximized = WindowState == WindowState.Maximized;
+        var width = maximized && !RestoreBounds.IsEmpty ? RestoreBounds.Width : Width;
+        var height = maximized && !RestoreBounds.IsEmpty ? RestoreBounds.Height : Height;
+        if (_miniMode)
+        {
+            maximized = _normalWindowMaximized;
+            width = _normalWindowWidth;
+            height = _normalWindowHeight;
+        }
+        else if (_fullScreen)
+        {
+            maximized = _preFullScreenWindowState == WindowState.Maximized;
+            width = _preFullScreenBounds.Width;
+            height = _preFullScreenBounds.Height;
+        }
+
+        return new AppSettings
+        {
+                Theme = _theme,
+                AccentColor = _accent,
+                WheelMode = _wheelMode,
+                ShowFrequencyPanel = _panelVisible["Frequency"],
+                ShowDemodulationPanel = _panelVisible["Demodulation"],
+                ShowNoiseReductionPanel = _panelVisible["Noise reduction"],
+                ShowCompressorPanel = _panelVisible["Compressor"],
+                ShowAudioPanel = _panelVisible["Audio"],
+                ShowHardwarePanel = _panelVisible["Hardware"],
+                ShowBandPresetsPanel = _panelVisible["Band presets"],
+                ShowBandScannerPanel = _panelVisible["Band scanner"],
+                ShowDisplayControlsPanel = _panelVisible["Display controls"],
+                ShowStatusReceiver = _statusVisible["Receiver status"],
+                ShowStatusSampleRate = _statusVisible["Sample rate"],
+                ShowStatusTuner = _statusVisible["Tuner"],
+                ShowStatusFft = _statusVisible["FFT size"],
+                ShowStatusHint = _statusVisible["Hint"],
+                ShowStatusAudio = _statusVisible["Audio output"],
+                ShowStatusBuffer = _statusVisible["Buffer status"],
                 SelectedDeviceIndex = _selectedDeviceIndex,
                 SelectedAudioDeviceId = _selectedAudioDeviceId,
                 SelectedSampleRate = _selectedSampleRate,
@@ -836,8 +1622,20 @@ public partial class MainWindow : Window
                 WindowWidth = width,
                 WindowHeight = height,
                 WindowMaximized = maximized,
+                AlwaysOnTop = Topmost,
+                MiniMode = _miniMode,
             };
+    }
+
+    private void SaveSettings()
+    {
+        try
+        {
+            var settings = CaptureSettings();
             SettingsStore.Save(settings);
+            var config = ConfigFile.FindExisting();
+            if (config != null) ConfigFile.Save(settings, config);
+            else ConfigFile.Save(settings, ConfigFile.DefaultPath);
         }
         catch
         {
@@ -989,6 +1787,9 @@ public partial class MainWindow : Window
 
         var status = _engine.GetStatus();
         _actualSampleRate = status.ActualSampleRate;
+        _lastTunerShort = ShortTunerName(status.TunerName);
+        _lastAudioAvailable = status.AudioAvailable;
+        _lastDroppedBytes = status.DroppedBytes;
         Display.SampleRate = _actualSampleRate;
         _currentCenter = status.CenterFrequency;
         _currentVfo = status.VfoFrequency;
@@ -1122,7 +1923,8 @@ public partial class MainWindow : Window
         RecordToggle.IsChecked = false;
         _initializing = false;
         RecordLabel.Text = "Record";
-        RecordDot.Fill = (Brush)FindResource("RedBrush");
+        System.Windows.Automation.AutomationProperties.SetName(RecordToggle, RecordLabel.Text);
+        RecordDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "RedBrush");
         RecordStatusText.Text = savedPath != null ? $"Saved {Path.GetFileName(savedPath)}" : "Ready to record";
 
         UpdateUiState();
@@ -1155,6 +1957,7 @@ public partial class MainWindow : Window
         LiveStatusText.Foreground = _running ? green : muted;
         StatusDot.Fill = _running ? green : muted;
         StartStopLabel.Text = _running ? "Stop Receiver" : "Start Receiver";
+        System.Windows.Automation.AutomationProperties.SetName(StartStopButton, StartStopLabel.Text);
         StartStopButton.Style = (Style)FindResource(_running ? "DangerButton" : "PrimaryButton");
         StartStopIcon.Data = Geometry.Parse(_running ? "M 0,0 L 10,0 L 10,10 L 0,10 Z" : "M 0,0 L 9,5.5 L 0,11 Z");
         StartStopIcon.Fill = _running ? text : bg;
@@ -1169,9 +1972,10 @@ public partial class MainWindow : Window
             _stereoIndicatorVisible = false;
             _stereoLostSince = DateTime.MinValue;
             StereoPill.Visibility = Visibility.Hidden;
-            StatusLeftText.Text = $"● STOPPED  ·  {GetRequestedSampleRate() / 1e6:F3} MS/s  ·  4096-pt FFT";
-            StatusRightText.Text = "Audio 48 kHz";
+            UpdateStatusTexts();
         }
+
+        UpdateMiniView();
     }
 
     private void UpdateStereoIndicator(bool locked)
@@ -1209,6 +2013,7 @@ public partial class MainWindow : Window
         Display.CenterFrequency = center;
         Display.VfoFrequency = vfo;
         UpdateSpectrumInfo();
+        UpdateMiniView();
     }
 
     private void UpdateSpectrumInfo()
@@ -1273,7 +2078,8 @@ public partial class MainWindow : Window
             RecordToggle.IsChecked = false;
             _initializing = false;
             RecordLabel.Text = "Record";
-            RecordDot.Fill = (Brush)FindResource("RedBrush");
+            System.Windows.Automation.AutomationProperties.SetName(RecordToggle, RecordLabel.Text);
+            RecordDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "RedBrush");
             RecordStatusText.Text = "Ready to record";
             UpdateUiState();
             if (!string.IsNullOrEmpty(error))
@@ -1285,6 +2091,9 @@ public partial class MainWindow : Window
         }
 
         _actualSampleRate = status.ActualSampleRate;
+        _lastTunerShort = ShortTunerName(status.TunerName);
+        _lastAudioAvailable = status.AudioAvailable;
+        _lastDroppedBytes = status.DroppedBytes;
         Display.SampleRate = _actualSampleRate;
 
         var centerChanged = Math.Abs(status.CenterFrequency - _currentCenter) > 1.0;
@@ -1324,10 +2133,7 @@ public partial class MainWindow : Window
         if (now - _lastStatusUpdate >= TimeSpan.FromMilliseconds(120))
         {
             _lastStatusUpdate = now;
-            StatusLeftText.Text = $"● LIVE  ·  {status.ActualSampleRate / 1e6:F3} MS/s  ·  {ShortTunerName(status.TunerName)}  ·  4096-pt FFT";
-            StatusRightText.Text = status.AudioAvailable
-                ? $"Audio 48 kHz  ·  {(status.DroppedBytes > 0 ? $"Dropped {status.DroppedBytes} B" : "Buffer OK")}"
-                : "Audio unavailable";
+            UpdateStatusTexts();
         }
 
         if (_engine.TryGetSpectrum(_spectrumScratch, out var version) && version != _lastSpectrumVersion)
@@ -1387,7 +2193,14 @@ public partial class MainWindow : Window
 
     private void Display_StepRequested(int direction)
     {
-        StepFrequency(direction);
+        if (_wheelMode == WheelBehavior.Zoom)
+        {
+            StepFrequency(direction);
+        }
+        else
+        {
+            StepFrequency(direction, stepHz: GetMouseWheelStepHz());
+        }
     }
 
     private void ApplyTuneTo(double frequencyHz)
@@ -1418,10 +2231,10 @@ public partial class MainWindow : Window
         UpdateFmStereoUi();
     }
 
-    private void StepFrequency(int direction, int multiplier = 1)
+    private void StepFrequency(int direction, int multiplier = 1, double? stepHz = null)
     {
         StopScan(found: false);
-        var step = GetSelectedStepHz();
+        var step = stepHz ?? GetSelectedStepHz();
         ApplyVfo(_currentVfo + direction * step * multiplier);
     }
 
@@ -1456,20 +2269,20 @@ public partial class MainWindow : Window
 
     private void StepUpButton_Click(object sender, RoutedEventArgs e) => StepFrequency(1);
 
-    private void TuneButton_Click(object sender, RoutedEventArgs e) => ApplyFrequencyEntry();
+    private void TuneButton_Click(object sender, RoutedEventArgs e) => ApplyFrequencyEntry(FrequencyEntry);
 
     private void FrequencyEntry_KeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key == Key.Enter)
         {
-            ApplyFrequencyEntry();
+            ApplyFrequencyEntry(FrequencyEntry);
             e.Handled = true;
         }
     }
 
-    private void ApplyFrequencyEntry()
+    private void ApplyFrequencyEntry(TextBox entry)
     {
-        var text = FrequencyEntry.Text;
+        var text = entry.Text;
         if (string.IsNullOrWhiteSpace(text)) return;
         if (!TryParseFrequency(text, out var frequencyHz))
         {
@@ -1485,7 +2298,7 @@ public partial class MainWindow : Window
             ShowToast($"Tuning range is {rangeText}; clamped to the nearest edge.", error: true);
         }
 
-        FrequencyEntry.Text = string.Empty;
+        entry.Text = string.Empty;
         StopScan(found: false);
         ApplyTuneTo(frequencyHz);
     }
@@ -1557,7 +2370,7 @@ public partial class MainWindow : Window
         SetStepCombo(preset.StepHz);
         UpdateScanInfo();
         ScanStatusText.Text = "Idle";
-        ScanStatusText.Foreground = (Brush)FindResource("MutedBrush");
+        ScanStatusText.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
         ApplyTuneTo(preset.DefaultHz);
     }
 
@@ -1793,9 +2606,8 @@ public partial class MainWindow : Window
 
     private void UpdateBandwidthLabel()
     {
-        BandwidthValue.Text = _currentBandwidth >= 1000
-            ? $"{_currentBandwidth / 1000.0:0.#} kHz"
-            : $"{_currentBandwidth:0} Hz";
+        BandwidthValue.Text = FormatBandwidth(_currentBandwidth);
+        UpdateMiniView();
     }
 
     private void SquelchSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -1861,6 +2673,7 @@ public partial class MainWindow : Window
         var adjusted = dbfs + _signalMeterOffsetDb;
         SignalMeter.SetDbfs(adjusted);
         SignalValue.Text = _signalScaleSPoints ? SignalScale.FormatSPoints(adjusted) : SignalScale.FormatDbfs(adjusted);
+        UpdateMiniView();
     }
 
     private static string FormatSignedDb(double value)
@@ -2013,11 +2826,28 @@ public partial class MainWindow : Window
             try
             {
                 var path = BuildRecordingPath();
+                if (File.Exists(path))
+                {
+                    var overwrite = ConfirmDialog.Show(
+                        this,
+                        "Overwrite recording?",
+                        $"A recording named {Path.GetFileName(path)} already exists. Overwrite it?",
+                        "Overwrite");
+                    if (!overwrite)
+                    {
+                        _initializing = true;
+                        RecordToggle.IsChecked = false;
+                        _initializing = false;
+                        return;
+                    }
+                }
+
                 _engine.StartRecording(path);
                 _recording = true;
                 _lastRecordPath = path;
                 RecordLabel.Text = "Stop Rec";
-                RecordDot.Fill = Brushes.White;
+                System.Windows.Automation.AutomationProperties.SetName(RecordToggle, RecordLabel.Text);
+                RecordDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "RecordDotBrush");
                 RecordStatusText.Text = "Recording 00:00";
                 ShowToast($"Recording to {Path.GetFileName(path)}");
             }
@@ -2036,7 +2866,8 @@ public partial class MainWindow : Window
             _recording = false;
             _lastRecordPath = path;
             RecordLabel.Text = "Record";
-            RecordDot.Fill = (Brush)FindResource("RedBrush");
+            System.Windows.Automation.AutomationProperties.SetName(RecordToggle, RecordLabel.Text);
+            RecordDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "RedBrush");
             RecordStatusText.Text = path != null ? $"Saved {Path.GetFileName(path)}" : "Ready to record";
             if (path != null)
             {
@@ -2056,14 +2887,7 @@ public partial class MainWindow : Window
         var folder = Path.Combine(documents, "AetherSDR", "Recordings");
         Directory.CreateDirectory(folder);
         var baseName = $"aether_{DateTime.Now:yyyyMMdd_HHmmss}";
-        var path = Path.Combine(folder, baseName + ".wav");
-        var suffix = 1;
-        while (File.Exists(path))
-        {
-            path = Path.Combine(folder, $"{baseName}_{suffix++}.wav");
-        }
-
-        return path;
+        return Path.Combine(folder, baseName + ".wav");
     }
 
     private void OpenRecordingsButton_Click(object sender, RoutedEventArgs e)
@@ -2566,7 +3390,7 @@ public partial class MainWindow : Window
             : _currentBand.StartHz;
         ScanToggle.Content = "Stop Scan";
         ScanStatusText.Text = "Scanning…";
-        ScanStatusText.Foreground = (Brush)FindResource("AmberBrush");
+        ScanStatusText.SetResourceReference(TextBlock.ForegroundProperty, "AmberBrush");
         ApplyVfo(_scanNextFrequency);
         _scanDwellUntil = DateTime.UtcNow.AddMilliseconds(260);
     }
@@ -2579,7 +3403,7 @@ public partial class MainWindow : Window
         ScanToggle.IsChecked = false;
         _initializing = false;
         ScanToggle.Content = "Start Scan";
-        ScanStatusText.Foreground = (Brush)FindResource("MutedBrush");
+        ScanStatusText.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
         ScanStatusText.Text = found ? $"Found {_currentVfo / 1e6:F3} MHz" : "Idle";
     }
 
@@ -2592,6 +3416,14 @@ public partial class MainWindow : Window
     {
         if (_running)
         {
+            var message = _recording
+                ? "Stop the receiver? The current recording will be stopped and saved."
+                : "Stop the receiver? Audio and decoding will pause until you start it again.";
+            if (!ConfirmDialog.Show(this, "Stop receiver?", message, "Stop"))
+            {
+                return;
+            }
+
             StopReceiver(showToast: true);
         }
         else
@@ -2602,6 +3434,37 @@ public partial class MainWindow : Window
 
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (e.Key == Key.F11)
+        {
+            SetFullScreen(!_fullScreen);
+            e.Handled = true;
+            return;
+        }
+
+        if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift))
+        {
+            if (e.Key == Key.M)
+            {
+                SetMiniMode(!_miniMode);
+                e.Handled = true;
+                return;
+            }
+
+            if (e.Key == Key.T)
+            {
+                SetAlwaysOnTop(!Topmost);
+                e.Handled = true;
+                return;
+            }
+
+            if (e.Key == Key.W)
+            {
+                MinimizeToTray();
+                e.Handled = true;
+                return;
+            }
+        }
+
         if (e.Key == Key.F5)
         {
             RefreshDevicesButton_Click(this, new RoutedEventArgs());
@@ -2646,6 +3509,20 @@ public partial class MainWindow : Window
 
         if (e.Key == Key.Escape)
         {
+            if (_fullScreen)
+            {
+                ExitFullScreen();
+                e.Handled = true;
+                return;
+            }
+
+            if (_miniMode)
+            {
+                SetMiniMode(false);
+                e.Handled = true;
+                return;
+            }
+
             if (_scanning) StopScan(found: false);
             e.Handled = true;
             return;
@@ -2677,12 +3554,8 @@ public partial class MainWindow : Window
     private void ShowToast(string message, bool error = false)
     {
         ToastText.Text = message;
-        ToastBorder.Background = error
-            ? new SolidColorBrush(Color.FromRgb(58, 26, 34))
-            : new SolidColorBrush(Color.FromRgb(26, 36, 52));
-        ToastBorder.BorderBrush = error
-            ? new SolidColorBrush(Color.FromRgb(248, 113, 113))
-            : new SolidColorBrush(Color.FromRgb(42, 58, 82));
+        ToastBorder.SetResourceReference(Border.BackgroundProperty, error ? "ToastErrorBackgroundBrush" : "ToastBackgroundBrush");
+        ToastBorder.SetResourceReference(Border.BorderBrushProperty, error ? "ToastErrorBorderBrush" : "ToastBorderBrush");
         ToastBorder.BeginAnimation(OpacityProperty, null);
         ToastBorder.Opacity = 1;
         _toastTimer.Stop();

@@ -18,7 +18,7 @@ The app auto-detects the first RTL-SDR, starts the receiver at 99.500 MHz WFM, a
 ## Features
 
 - **Live spectrum and waterfall** — 4096-point FFT, peak hold, dBFS grid, frequency axis, hover readout, a draggable VFO marker with passband shading, and 1×–32× zoom that scales both the spectrum and waterfall.
-- **Tuning** — click or drag the spectrum to tune, scroll to step, double-click to recenter, type a frequency directly, use the step buttons, or pick a band preset.
+- **Tuning** — click or drag the spectrum to tune, scroll to step (or zoom, depending on the mouse-wheel setting), double-click to recenter, type a frequency directly, use the step buttons, or pick a band preset.
 - **Demodulation** — WFM (stereo with 19 kHz pilot PLL and selectable 50 µs / 75 µs / Off de-emphasis, with a stereo/mono switch for the 87.5–108 MHz broadcast band), NFM, AM, USB, and LSB with an adjustable SSB carrier offset and one-click **auto-Tune**.
 - **Auto mode** — samples the spectrum around the VFO and automatically selects WFM, NFM, AM, USB, or LSB; can be switched off for manual mode selection.
 - **Band presets** — FM Broadcast, Airband, Weather, Marine VHF, 2m Ham, 70cm Ham, PMR446, ISM 433, 10m Ham, 12m Ham, and 11m CB.
@@ -29,9 +29,17 @@ The app auto-detects the first RTL-SDR, starts the receiver at 99.500 MHz WFM, a
 - **Display appearance** — sliders for spectrum and waterfall color, contrast, brightness, and sensitivity (down to -100 dB), with a one-click reset.
 - **Signal scale and sensitivity** — switch the signal readout, segmented meter, and spectrum Y-axis between dBFS and S points, and adjust meter sensitivity from -100 to +30 dB. S points use 3 dB per S-unit, with S9 at -73 dBFS and a calibrated meter up to S9+60 dB.
 - **Noise reduction** — switchable NB (noise blanker), ANL (automatic noise limiter), manual notch, and auto-notch, each with its own slider.
-- **Status** — live signal meter, stereo lock indicator, audio buffer health, dropped-byte counter, tuner name, and gain step count.
+- **Status** — live signal meter, stereo lock indicator, audio buffer health, dropped-byte counter, tuner name, and gain step count, plus a customizable status bar.
+- **Panel visibility** — choose **View → Panels** to show or hide the Frequency, Demodulation, Noise reduction, Compressor, Audio, Hardware, Band presets, Band scanner, and Display controls cards, or use **Show all panels**. Hidden panels stay hidden across launches.
+- **Mouse-wheel behavior** — choose **View → Mouse wheel** to make the wheel step by the selected step size or by a fixed 1 kHz, 5 kHz, 12.5 kHz, 25 kHz, 100 kHz, or 1 MHz step, or to zoom the spectrum and waterfall. In Zoom spectrum mode, scroll zooms and `Ctrl+scroll` steps; otherwise scroll steps and `Ctrl+scroll` zooms. The choice is saved across launches.
+- **Status bar customization** — choose **View → Status bar** to toggle Receiver status, Sample rate, Tuner, FFT size, Hint, Audio output, and Buffer status independently, or use **Show all status items**. Changes update live and are saved across launches.
+- **Confirmation dialogs** — stopping the receiver, overwriting an existing recording, and exiting AetherSDR show a themed confirmation dialog with a safe Cancel option.
+- **Accessibility** — controls expose UI Automation names and descriptive help text for screen readers, including band preset buttons, the spectrum/waterfall display, signal meter, and confirmation dialog buttons; dynamic buttons announce their current action.
 - **Updates** — **Check updates** in the top bar queries the latest GitHub release and reports whether a newer version is available, offering to open the release page.
-- **Settings persistence** — all receiver, audio, display, and window settings are saved to `%LOCALAPPDATA%\AetherSDR\settings.json` on exit and restored on the next launch.
+- **Window modes** — **View** in the top bar opens Mini mode (compact 560×260 tuning/status view), Always on top, Full screen (`F11`), and Minimize to tray. The tray icon restores the window on click or double-click and offers Show, Mini mode, Always on top, Full screen, and Exit.
+- **Themes** — Dark, Light, and High contrast themes switch the entire interface live, including panels, controls, spectrum/waterfall axes, tooltips, and the window title bar. Choose **View → Theme**; the selection is saved across launches.
+- **Accent color** — choose Cyan, Blue, Purple, Pink, Red, Orange, Yellow, or Green under **View → Accent color**; the accent updates buttons, sliders, toggles, selections, badges, focus borders, and gradients live in every theme and is saved across launches.
+- **Settings persistence and config file** — all receiver, audio, display, window, theme, and accent color settings (including Always on top and Mini mode) are saved to `%LOCALAPPDATA%\AetherSDR\settings.json` on exit and restored on the next launch. A user-editable `AetherSDR.ini` (or `AetherSDR.json`) config file next to `AetherSDR.exe` takes precedence when present; **Config** in the top bar creates it and shows its path.
 - **Diagnostics bundle** — **Diagnostics** in the top bar writes a zip with app/runtime versions, engine status, device and audio info, receiver catalog, settings, and crash logs to `Documents\AetherSDR\Diagnostics`.
 
 ## Using AetherSDR
@@ -40,8 +48,8 @@ The app auto-detects the first RTL-SDR, starts the receiver at 99.500 MHz WFM, a
 
 - **Click or drag** the spectrum or waterfall to move the VFO. The VFO can move within the current sample-rate span without retuning the dongle; when it approaches the edge, the hardware center frequency follows automatically.
 - **Double-click** the spectrum to recenter the hardware on that frequency.
-- **Mouse wheel** steps the VFO by the selected step size.
-- **Ctrl+mouse wheel** zooms the spectrum and waterfall around the pointer frequency.
+- **Mouse wheel** steps the VFO by the behavior selected under **View → Mouse wheel** (default: the selected step size). Choose a fixed step of 1 kHz, 5 kHz, 12.5 kHz, 25 kHz, 100 kHz, or 1 MHz, or **Zoom spectrum** to make scroll zoom the spectrum and waterfall around the pointer.
+- **Ctrl+mouse wheel** zooms in step modes; in **Zoom spectrum** mode it steps by the selected step size instead.
 - **Zoom buttons** in the Spectrum & Waterfall header step from 1× to 32× around the VFO; **Reset** returns to the full sample-rate span.
 - **Go to MHz** accepts values such as `99.500`, `100.2`, `100000 kHz`, or `100000000 Hz`.
 - **Step** offers 1 kHz, 5 kHz, 12.5 kHz, 25 kHz, 100 kHz, and 1 MHz.
@@ -133,7 +141,7 @@ Press **Record** (or `Ctrl+R`) to write demodulated audio to:
 Documents\AetherSDR\Recordings\aether_YYYYMMDD_HHmmss.wav
 ```
 
-Recording is 48 kHz, 16-bit stereo PCM. The recording is taken after squelch, AGC, and the compressor/limiter but before the volume/mute control, so changing the speaker volume does not alter the file. The folder button next to Record opens the recordings directory.
+Recording is 48 kHz, 16-bit stereo PCM. The recording is taken after squelch, AGC, and the compressor/limiter but before the volume/mute control, so changing the speaker volume does not alter the file. If a file with the same timestamp already exists, AetherSDR asks for confirmation before overwriting it. The folder button next to Record opens the recordings directory.
 
 ### Diagnostics
 
@@ -144,6 +152,87 @@ Documents\AetherSDR\Diagnostics\AetherSDR-diagnostics-YYYYMMDD_HHmmss.zip
 ```
 
 The bundle contains `app-info.txt` (app and runtime versions, OS, current receiver settings), `receiver-status.json` (full engine status snapshot), `device-info.txt` (selected receiver, detected devices, tuner, and capabilities), `audio-devices.txt`, `receiver-catalog.txt`, `settings.json` when present, and `crash.log` when present. The toast shows the saved filename.
+
+### Config file
+
+AetherSDR reads an optional user-editable config file on startup. It looks for `AetherSDR.json` first, then `AetherSDR.ini`, next to `AetherSDR.exe`; if neither is found it checks `%LOCALAPPDATA%\AetherSDR`. The first file found takes precedence over `settings.json`.
+
+Press **Config** in the top bar to create `AetherSDR.ini` next to the executable (or in `%LOCALAPPDATA%\AetherSDR` if the app folder is not writable) and show its full path. The INI file is grouped into `[General]`, `[Receiver]`, `[Audio]`, `[NoiseReduction]`, `[Display]`, and `[Window]` sections; keys match the JSON property names. Booleans accept `true`/`false` (also `1`/`0`, `yes`/`no`, `on`/`off`), enums use their names (for example `Mode=WFM`, `AgcMode=Medium`, `FmDeEmphasis=Us50`), and numbers use invariant decimal notation. Unknown keys and invalid values are ignored.
+
+On exit AetherSDR writes the active config file in its existing format (INI or JSON) and also updates `settings.json`. If the config file is missing or corrupt, the app falls back to `settings.json` or defaults. The `[General]` section includes `Theme` (`Dark`, `Light`, or `HighContrast`) and `AccentColor` (`Cyan`, `Blue`, `Purple`, `Pink`, `Red`, `Orange`, `Yellow`, or `Green`). The `[Display]` section includes `WheelMode` (`SelectedStep`, `Step1kHz`, `Step5kHz`, `Step12_5kHz`, `Step25kHz`, `Step100kHz`, `Step1MHz`, or `Zoom`). The `[Window]` section includes `AlwaysOnTop`, `MiniMode`, the panel visibility keys (`ShowFrequencyPanel`, `ShowDemodulationPanel`, `ShowNoiseReductionPanel`, `ShowCompressorPanel`, `ShowAudioPanel`, `ShowHardwarePanel`, `ShowBandPresetsPanel`, `ShowBandScannerPanel`, `ShowDisplayControlsPanel`), and the status-bar keys (`ShowStatusReceiver`, `ShowStatusSampleRate`, `ShowStatusTuner`, `ShowStatusFft`, `ShowStatusHint`, `ShowStatusAudio`, `ShowStatusBuffer`), alongside the window size and maximized state. All panel and status-bar keys default to `true`; `WheelMode` defaults to `SelectedStep`.
+
+### Window modes
+
+Press **View** in the top bar to open the window-mode menu:
+
+- **Mini mode** — switches to a compact 560×260 tuning/status view with frequency, mode/bandwidth, signal, live status, sample rate, a tune entry, step buttons, Start/Stop, Always on top, and Restore. Press `Esc`, `Ctrl+Shift+M`, or **Restore** to return to the full layout. The normal window size and maximized state are preserved.
+- **Always on top** — keeps the receiver above other windows. Toggle it from the View menu, the mini view's **Top** button, the tray menu, or `Ctrl+Shift+T`. The setting is saved across launches.
+- **Full screen** — hides the top bar, side panels, display controls, status bar, and window caption so the spectrum and waterfall fill the screen. A small HUD shows frequency, mode, signal, and live status; press `F11`, `Esc`, or **Exit full screen** to leave. Full screen is session-only and does not persist.
+- **Minimize to tray** — hides the window and keeps the receiver running in the notification area. Click or double-click the tray icon to restore, or right-click it for Show AetherSDR, Mini mode, Always on top, Full screen, and Exit. `Ctrl+Shift+W` also minimizes to tray. Closing the window still exits the app.
+
+Mini mode is saved across launches; full screen is not. If Windows hides the tray icon, open **Show Hidden Icons** in the taskbar notification area.
+
+### Themes
+
+Choose **View → Theme** to switch the whole interface live:
+
+- **Dark** — the default navy/cyan theme.
+- **Light** — a light gray/white theme with dark text and a darker spectrum trace for contrast.
+- **High contrast** — a black background with white, yellow, and cyan accents and strong borders.
+
+The active theme applies to the title bar, top bar, cards, inputs, sliders, toggles, combo boxes, tooltips, toast messages, mini mode, full-screen HUD, spectrum/waterfall axes and backgrounds, and signal meter. The selection is saved to `settings.json` and the active `AetherSDR.ini`/`AetherSDR.json` file, and restored on the next launch.
+
+### Accent color
+
+Choose **View → Accent color** to recolor the UI accent live:
+
+- **Cyan** (default), **Blue**, **Purple**, **Pink**, **Red**, **Orange**, **Yellow**, and **Green**.
+
+The accent color is applied to primary buttons and their hover/pressed states, sliders, toggle switches, selected segments and combo items, badges, focus borders, carets, selection highlights, and logo/background gradients. It adapts automatically to the active theme: brighter accents on Dark, deeper accents on Light, and high-visibility accents on High contrast. The selection is saved to `settings.json` and the active `AetherSDR.ini`/`AetherSDR.json` file, and restored on the next launch.
+
+### Panels
+
+Choose **View → Panels** to toggle individual cards on or off:
+
+- **Frequency**, **Demodulation**, **Noise reduction**, **Compressor**, **Audio**, **Hardware**, **Band presets**, **Band scanner**, and **Display controls**.
+- **Show all panels** restores every card at once.
+
+Hiding a panel collapses it without stopping the receiver; the spectrum, waterfall, and remaining cards expand to use the space. Panel visibility is saved to `settings.json` and the active config file (`Show*Panel` keys in `[Window]`), and restored on the next launch. The View → Panels menu shows a check mark for each visible panel.
+
+### Mouse wheel behavior
+
+Choose **View → Mouse wheel** to control what scrolling over the spectrum and waterfall does:
+
+- **Selected step** (default) — scroll steps the VFO by the **Step** size selected in the Frequency card; `Ctrl+scroll` zooms.
+- **1 kHz**, **5 kHz**, **12.5 kHz**, **25 kHz**, **100 kHz**, **1 MHz** — scroll always uses that fixed step regardless of the Step selector; `Ctrl+scroll` zooms.
+- **Zoom spectrum** — scroll zooms the spectrum and waterfall around the pointer; `Ctrl+scroll` steps the VFO by the selected step size.
+
+The status hint under the display updates to show the active wheel behavior. The choice is saved to `settings.json` and as `WheelMode` in the `[Display]` section of the config file, and restored on the next launch.
+
+### Status bar
+
+Choose **View → Status bar** to choose which status items are shown:
+
+- **Receiver status** (`LIVE` / `STOPPED`), **Sample rate**, **Tuner** name and gain step count, and **FFT size** appear on the left.
+- **Hint** shows the tuning hint centered in the status bar.
+- **Audio output** and **Buffer status** (`Buffer OK` or dropped-byte count) appear on the right.
+- **Show all status items** restores every item at once.
+
+Changes apply immediately, and the View → Status bar menu shows a check mark for each visible item. The selection is saved to `settings.json` and the `ShowStatus*` keys in the `[Window]` section of the config file, and restored on the next launch. The top-bar live pill remains visible even when the status-bar receiver item is hidden.
+
+### Confirmation dialogs
+
+AetherSDR asks before actions that interrupt reception or replace a file:
+
+- **Stop receiver** — stopping from the main Start/Stop button or mini mode asks for confirmation; choose **Stop** to stop or **Cancel** / `Esc` to keep receiving.
+- **Overwrite recording** — starting a recording when a file with the same timestamp already exists asks before replacing it.
+- **Exit** — closing the window or choosing Exit from the tray asks before shutting down; the receiver stops and audio ends.
+
+All confirmations use the active theme and accent color and expose accessible button names and help text.
+
+### Accessibility
+
+Controls have UI Automation names and descriptive help text so screen readers and assistive tools can identify them. This includes the top bar, tuning and mode controls, cards, sliders, switches, combos, band preset buttons (named with band and frequency range, with the tuning step in help text), the spectrum/waterfall display and signal meter (custom automation peers), and confirmation dialog buttons. Dynamic buttons such as Start/Stop, Record, and Scan expose their current action in their accessible name. Keyboard focus remains on Cancel in confirmation dialogs so an accidental `Enter` does not confirm a destructive action.
 
 ### Other SDR receivers (SoapySDR)
 
@@ -196,7 +285,8 @@ Selecting a non-RTL model refreshes the device list through SoapySDR. If `SoapyS
 | `Esc` | Stop scanning |
 | Click / drag spectrum | Tune VFO |
 | Double-click spectrum | Recenter hardware |
-| Mouse wheel over display | Step VFO |
+| Mouse wheel over display | Step VFO, or zoom in Zoom spectrum mode |
+| `Ctrl` + mouse wheel over display | Zoom, or step in Zoom spectrum mode |
 
 Arrow-key stepping is ignored while a text box, combo box, or slider has focus so those controls keep their normal keyboard behavior.
 
@@ -263,9 +353,9 @@ native/win-x64/              x64 librtlsdr runtime DLLs and SoapySDR setup notes
 
 ## Testing
 
-- `dotnet test` runs 120 tests: synthetic-signal DSP tests covering FFT calibration, polyphase decimation, resampling, AM, NFM, WFM stereo, forced mono, and mono stations, USB, LSB, custom SSB offsets, SSB auto-tune estimation, auto mode classification, broadcast-band boundaries, I/Q swap, ring-buffer wrap/overflow, and AGC; receiver-catalog tests covering manufacturers, models, backend selection, and default model IDs; sample-rate policy tests covering custom-rate validation and nearest-preset fallback; device-open policy tests covering retry/timeout clamping, retry decisions, and retry delay; clock-source policy tests covering requested/current/first-source resolution; AGC mode tests covering Off bypass, Fast/Medium/Slow response ordering, and slow-mode normalization; compressor tests covering disabled bypass, above/below-threshold behavior, ratio, attack, and release; de-emphasis tests covering Off/50 µs/75 µs high-frequency attenuation ordering and the 75/50 µs ratio; settings tests covering JSON round-trip and missing/corrupt-file fallback; update-check tests covering semantic version comparison; diagnostics bundle tests covering text and existing-file zip creation; signal-scale tests covering dBFS formatting, 3 dB S-units, S9+60 capping, and meter normalization; and noise-reduction tests covering impulse blanking, ANL peak limiting, manual notch attenuation, auto-notch tone detection/attenuation, and disabled-chain bypass.
+- `dotnet test` runs 129 tests: synthetic-signal DSP tests covering FFT calibration, polyphase decimation, resampling, AM, NFM, WFM stereo, forced mono, and mono stations, USB, LSB, custom SSB offsets, SSB auto-tune estimation, auto mode classification, broadcast-band boundaries, I/Q swap, ring-buffer wrap/overflow, and AGC; receiver-catalog tests covering manufacturers, models, backend selection, and default model IDs; sample-rate policy tests covering custom-rate validation and nearest-preset fallback; device-open policy tests covering retry/timeout clamping, retry decisions, and retry delay; clock-source policy tests covering requested/current/first-source resolution; AGC mode tests covering Off bypass, Fast/Medium/Slow response ordering, and slow-mode normalization; compressor tests covering disabled bypass, above/below-threshold behavior, ratio, attack, and release; de-emphasis tests covering Off/50 µs/75 µs high-frequency attenuation ordering and the 75/50 µs ratio; settings tests covering JSON round-trip (including theme, accent color, mouse-wheel mode, panel visibility, and status-bar visibility) and missing/corrupt-file fallback; config-file tests covering INI and JSON round-trips (including theme, accent color, mouse-wheel mode, panel visibility, and status-bar visibility), INI sections, comments, boolean aliases, quoted strings, undefined enum rejection, numeric enum and null JSON rejection, invalid/missing/corrupt fallback, and format detection; update-check tests covering semantic version comparison; diagnostics bundle tests covering text and existing-file zip creation; signal-scale tests covering dBFS formatting, 3 dB S-units, S9+60 capping, and meter normalization; and noise-reduction tests covering impulse blanking, ANL peak limiting, manual notch attenuation, auto-notch tone detection/attenuation, and disabled-chain bypass.
 - `dotnet run --project tools/AetherSdr.Smoke` opens the attached dongle and exercises WFM at 2.048/2.4/2.56 MS/s, forced WFM mono, I/Q swap, NFM, AM, USB, LSB, custom SSB offsets, SSB auto-tune, auto mode detection, a virtual audio cable output, and WAV recording. It reports signal level, stereo lock, dropped bytes, spectrum frames, CPU usage, and recording RMS.
-- The UI was exercised through Windows UI Automation for frequency entry, mode/bandwidth switching, band presets, spectrum zoom, volume, squelch, mute, gain, PPM, RTL AGC, sample-rate changes, audio-device switching, recording, scanning, stop/start, receiver manufacturer/model selection (39 checks, including all catalog options, the missing-SoapySDR error path, and switching RTL-SDR models while live), display appearance plus signal scale, sensitivity, and noise reduction (58 checks covering all eleven sliders, labels, reset, dBFS/S-points switching, +20/-20/-100 dB readout shifts, S-points offset, NB/ANL/notch/auto-notch switches and labels, and staying live), direct sampling (21 checks covering Off/I/Q/Auto, 10 MHz HF tuning, Auto branch switching, Off-mode clamping to 24 MHz, and staying live), offset tuning (17 checks covering the toggle, 500/800 kHz LO shifts, VFO stability, disabling, and staying live), custom sample rate (23 checks covering the Custom option, 1.800/2.000 MS/s rates, invalid and out-of-range input, automatic fallback from an unsupported 0.900 MS/s rate to 1.024 MS/s, and restoring the preset), device-open retry/timeout (15 checks using a second instance to hold the dongle busy, covering default retries, zero retries, two retries, timeout cutoff, labels, and the primary instance staying live), clock source (9 checks covering the Internal fallback, disabled state on RTL-SDR, stop/start persistence, and staying live), AGC (14 checks covering Off/Fast/Medium/Slow selection, default Medium, staying live, and stop/start persistence), compressor/limiter (23 checks covering the switch, defaults, threshold/ratio/attack/release labels, live updates, stop/start persistence, and restoring defaults), de-emphasis (19 checks covering 50 us/75 us/Off selection, toasts, WFM-only enablement, selection preservation, stop/start persistence, and restoring 50 us), settings persistence (34 checks covering save on exit, JSON contents, restore after relaunch for frequency, volume, squelch, AGC, compressor, offset tuning, custom sample rate, signal scale, sensitivity, display hue, and de-emphasis, plus cleanup), update check (7 checks covering the button, the up-to-date result, re-enablement, and staying live), and diagnostics bundle (21 checks covering the button, toast, zip creation, required entries, app/runtime/OS info, device and tuner info, and the running status snapshot). Non-RTL receiver hardware was not tested because none is attached.
+- The UI was exercised through Windows UI Automation for frequency entry, mode/bandwidth switching, band presets, spectrum zoom, volume, squelch, mute, gain, PPM, RTL AGC, sample-rate changes, audio-device switching, recording, scanning, stop/start, receiver manufacturer/model selection (39 checks, including all catalog options, the missing-SoapySDR error path, and switching RTL-SDR models while live), display appearance plus signal scale, sensitivity, and noise reduction (58 checks covering all eleven sliders, labels, reset, dBFS/S-points switching, +20/-20/-100 dB readout shifts, S-points offset, NB/ANL/notch/auto-notch switches and labels, and staying live), direct sampling (21 checks covering Off/I/Q/Auto, 10 MHz HF tuning, Auto branch switching, Off-mode clamping to 24 MHz, and staying live), offset tuning (17 checks covering the toggle, 500/800 kHz LO shifts, VFO stability, disabling, and staying live), custom sample rate (23 checks covering the Custom option, 1.800/2.000 MS/s rates, invalid and out-of-range input, automatic fallback from an unsupported 0.900 MS/s rate to 1.024 MS/s, and restoring the preset), device-open retry/timeout (15 checks using a second instance to hold the dongle busy, covering default retries, zero retries, two retries, timeout cutoff, labels, and the primary instance staying live), clock source (9 checks covering the Internal fallback, disabled state on RTL-SDR, stop/start persistence, and staying live), AGC (14 checks covering Off/Fast/Medium/Slow selection, default Medium, staying live, and stop/start persistence), compressor/limiter (23 checks covering the switch, defaults, threshold/ratio/attack/release labels, live updates, stop/start persistence, and restoring defaults), de-emphasis (19 checks covering 50 us/75 us/Off selection, toasts, WFM-only enablement, selection preservation, stop/start persistence, and restoring 50 us), settings persistence (34 checks covering save on exit, JSON contents, restore after relaunch for frequency, volume, squelch, AGC, compressor, offset tuning, custom sample rate, signal scale, sensitivity, display hue, and de-emphasis, plus cleanup), update check (7 checks covering the button, the up-to-date result, re-enablement, and staying live), and diagnostics bundle (21 checks covering the button, toast, zip creation, required entries, app/runtime/OS info, device and tuner info, and the running status snapshot), and config file (25 checks covering the Config button, toast, INI creation and sections, INI edit/restore on relaunch, JSON precedence and restore, fallback to INI after JSON removal, and staying live), view modes (60 checks covering the View menu, Always on top, Mini mode sizing/tuning/Start-Stop/Top/Restore, Full screen HUD/caption/restore, tray minimize/restore, and staying live), view persistence (21 checks covering Always on top and Mini mode save/restore, normal window bounds, cleanup, and staying live), themes (24 checks covering the Theme submenu, Dark/Light/High contrast switching, checked states, top-bar color pixels, toast messages, settings/config persistence, relaunch restoration, and staying live), accent color (66 checks covering the Accent color submenu, all eight presets, checked states, toast messages, primary-button accent pixels in Dark/Light/High contrast, theme changes retaining the accent, settings/config persistence, relaunch restoration, cleanup, and staying live), panels (87 checks covering the Panels submenu, all nine cards hiding/restoring, Show all panels, toast messages, menu check states, settings/config persistence, relaunch restoration, and staying live), mouse wheel (35 checks covering the Mouse wheel submenu, all eight modes, fixed and selected-step tuning, wheel zoom, Ctrl+wheel stepping in zoom mode, hint text, settings/config persistence, relaunch restoration, and staying live), confirmation dialogs (37 checks covering stop receiver, record overwrite, and exit confirmations, cancel and confirm paths, dialog text and buttons, deterministic recording paths, and staying live), and accessibility plus status bar (204 checks covering UI Automation names and help text across representative controls, band presets, custom display and signal meter peers, dynamic Start/Stop and Record names, confirmation dialog accessibility, all seven status-bar items hiding/restoring, Show all status items, toast messages, menu check states, settings/config persistence, relaunch restoration, and staying live). Non-RTL receiver hardware was not tested because none is attached.
 
 ## Troubleshooting
 
@@ -276,8 +366,14 @@ native/win-x64/              x64 librtlsdr runtime DLLs and SoapySDR setup notes
 - **Device is busy / could not open** — another SDR program (SDR#, SDR++, rtl_tcp, etc.) is using the dongle. Close it and press Start Receiver. AetherSDR retries automatically using the **Open retries** and **Open timeout** settings in the Hardware card; increase them if the other program takes a moment to release the dongle, or set retries to 0 for an immediate failure.
 - **Audio unavailable** — check the selected output device in the Audio card. AetherSDR uses WASAPI shared mode; if the default endpoint is disconnected, pick another device.
 - **Update check failed** — the app could not reach the GitHub releases API. Check the internet connection or try again later; the receiver keeps running.
-- **Settings not restored** — settings are saved on a normal window close to `%LOCALAPPDATA%\AetherSDR\settings.json`. If the file is missing or corrupt, AetherSDR starts with defaults.
-- **Dropped bytes** — lower the sample rate (2.048 MS/s is the safest default) or reduce USB contention. The status bar shows a dropped-byte count if the ring buffer overflows.
+- **Settings not restored** — settings are saved on a normal window close to `%LOCALAPPDATA%\AetherSDR\settings.json`, and to the active `AetherSDR.ini`/`AetherSDR.json` config file when one exists. If the config file is missing or corrupt, AetherSDR falls back to `settings.json` or defaults. Press **Config** to create the INI file and see its path.
+- **Window disappeared after minimizing** — the app minimized to the system tray and is still running. Click or double-click the AetherSDR tray icon, or open **Show Hidden Icons** and right-click it to choose **Show AetherSDR**. Use **View → Minimize to tray** or `Ctrl+Shift+W` to minimize there deliberately.
+- **Stuck in mini mode or full screen** — press `Esc` to leave either mode, or `Ctrl+Shift+M` for mini mode and `F11` for full screen. Mini mode also has a **Restore** button; full screen has **Exit full screen**.
+- **Window stays above other apps** — turn off **View → Always on top** or press `Ctrl+Shift+T`.
+- **Dropped bytes** — lower the sample rate (2.048 MS/s is the safest default) or reduce USB contention. The status bar shows a dropped-byte count if the ring buffer overflows and **Buffer status** is enabled.
+- **Mouse wheel zooms instead of stepping** — open **View → Mouse wheel** and choose **Selected step** (or a fixed step) instead of **Zoom spectrum**.
+- **A panel or status-bar item disappeared** — open **View → Panels → Show all panels** or **View → Status bar → Show all status items** to restore it.
+- **Stop or Exit asks for confirmation** — choose **Stop** or **Exit** to proceed, or **Cancel** / `Esc` to keep the receiver running.
 - **Sample rate rejected** — some dongles or USB controllers cannot sustain 2.4 or 2.56 MS/s. Use 2.048 MS/s or lower. A rejected custom rate falls back automatically to the nearest preset; the toast and status bar show the rate actually in use.
 - **Bias-T disabled** — the attached dongle does not expose Bias-T control through librtlsdr. It is not a software fault.
 - **No HF reception below 24 MHz** — set **Direct sampling** to **I**, **Q**, or **Auto**. Auto uses the Q branch below 24 MHz. Many RTL-SDR dongles have no HF input path wired to the antenna connector, so direct sampling may receive only noise or broadcast breakthrough; that is a hardware limitation, not a tuning error.

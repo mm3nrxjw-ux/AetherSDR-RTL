@@ -14,6 +14,25 @@ public class SettingsTests
         {
             var settings = new AppSettings
             {
+                Theme = AppTheme.HighContrast,
+                AccentColor = AppAccent.Purple,
+                WheelMode = WheelBehavior.Zoom,
+                ShowFrequencyPanel = false,
+                ShowDemodulationPanel = false,
+                ShowNoiseReductionPanel = false,
+                ShowCompressorPanel = false,
+                ShowAudioPanel = false,
+                ShowHardwarePanel = false,
+                ShowBandPresetsPanel = false,
+                ShowBandScannerPanel = false,
+                ShowDisplayControlsPanel = false,
+                ShowStatusReceiver = false,
+                ShowStatusSampleRate = false,
+                ShowStatusTuner = false,
+                ShowStatusFft = false,
+                ShowStatusHint = false,
+                ShowStatusAudio = false,
+                ShowStatusBuffer = false,
                 SelectedDeviceIndex = 2,
                 SelectedAudioDeviceId = "audio-device",
                 SelectedSampleRate = 1_800_000,
@@ -71,11 +90,32 @@ public class SettingsTests
                 WindowWidth = 1600,
                 WindowHeight = 900,
                 WindowMaximized = true,
+                AlwaysOnTop = true,
+                MiniMode = true,
             };
 
             SettingsStore.Save(settings, path);
             var loaded = SettingsStore.Load(path);
 
+            Assert.Equal(settings.Theme, loaded.Theme);
+            Assert.Equal(settings.AccentColor, loaded.AccentColor);
+            Assert.Equal(settings.WheelMode, loaded.WheelMode);
+            Assert.Equal(settings.ShowFrequencyPanel, loaded.ShowFrequencyPanel);
+            Assert.Equal(settings.ShowDemodulationPanel, loaded.ShowDemodulationPanel);
+            Assert.Equal(settings.ShowNoiseReductionPanel, loaded.ShowNoiseReductionPanel);
+            Assert.Equal(settings.ShowCompressorPanel, loaded.ShowCompressorPanel);
+            Assert.Equal(settings.ShowAudioPanel, loaded.ShowAudioPanel);
+            Assert.Equal(settings.ShowHardwarePanel, loaded.ShowHardwarePanel);
+            Assert.Equal(settings.ShowBandPresetsPanel, loaded.ShowBandPresetsPanel);
+            Assert.Equal(settings.ShowBandScannerPanel, loaded.ShowBandScannerPanel);
+            Assert.Equal(settings.ShowDisplayControlsPanel, loaded.ShowDisplayControlsPanel);
+            Assert.Equal(settings.ShowStatusReceiver, loaded.ShowStatusReceiver);
+            Assert.Equal(settings.ShowStatusSampleRate, loaded.ShowStatusSampleRate);
+            Assert.Equal(settings.ShowStatusTuner, loaded.ShowStatusTuner);
+            Assert.Equal(settings.ShowStatusFft, loaded.ShowStatusFft);
+            Assert.Equal(settings.ShowStatusHint, loaded.ShowStatusHint);
+            Assert.Equal(settings.ShowStatusAudio, loaded.ShowStatusAudio);
+            Assert.Equal(settings.ShowStatusBuffer, loaded.ShowStatusBuffer);
             Assert.Equal(settings.SelectedDeviceIndex, loaded.SelectedDeviceIndex);
             Assert.Equal(settings.SelectedAudioDeviceId, loaded.SelectedAudioDeviceId);
             Assert.Equal(settings.SelectedSampleRate, loaded.SelectedSampleRate);
@@ -92,6 +132,8 @@ public class SettingsTests
             Assert.Equal(settings.SpectrumHue, loaded.SpectrumHue);
             Assert.Equal(settings.WaterfallSensitivity, loaded.WaterfallSensitivity);
             Assert.Equal(settings.WindowMaximized, loaded.WindowMaximized);
+            Assert.Equal(settings.AlwaysOnTop, loaded.AlwaysOnTop);
+            Assert.Equal(settings.MiniMode, loaded.MiniMode);
         }
         finally
         {

@@ -1,5 +1,8 @@
 using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Automation.Peers;
 using System.Windows.Media;
+using AetherSdr.App.Themes;
 using AetherSdr.Core.Engine;
 
 namespace AetherSdr.App.Controls;
@@ -15,10 +18,10 @@ public sealed class SignalMeter : FrameworkElement
 {
     private const int DbfsSegmentCount = 24;
     private const int SPointSegmentCount = 28;
-    private static readonly Brush LitLow = Freeze(new SolidColorBrush(Color.FromRgb(74, 222, 128)));
-    private static readonly Brush LitMid = Freeze(new SolidColorBrush(Color.FromRgb(255, 180, 84)));
-    private static readonly Brush LitHigh = Freeze(new SolidColorBrush(Color.FromRgb(248, 113, 113)));
-    private static readonly Brush Unlit = Freeze(new SolidColorBrush(Color.FromRgb(30, 42, 61)));
+    private Brush _litLow = Brushes.Green;
+    private Brush _litMid = Brushes.Orange;
+    private Brush _litHigh = Brushes.Red;
+    private Brush _unlit = Brushes.Gray;
 
     private double _dbfs = -120;
     private SignalMeterScale _scale = SignalMeterScale.Dbfs;
@@ -27,6 +30,18 @@ public sealed class SignalMeter : FrameworkElement
     {
         Height = 10;
         MinWidth = 80;
+        ApplyTheme();
+    }
+
+    protected override AutomationPeer OnCreateAutomationPeer() => new SignalMeterAutomationPeer(this);
+
+    public void ApplyTheme()
+    {
+        _litLow = ThemeManager.GetBrush("SignalLowBrush");
+        _litMid = ThemeManager.GetBrush("SignalMidBrush");
+        _litHigh = ThemeManager.GetBrush("SignalHighBrush");
+        _unlit = ThemeManager.GetBrush("SignalUnlitBrush");
+        InvalidateVisual();
     }
 
     public void SetDbfs(double dbfs)
@@ -71,17 +86,32 @@ public sealed class SignalMeter : FrameworkElement
         {
             var brush = i < lit
                 ? (_scale == SignalMeterScale.SPoints
-                    ? (i >= 22 ? LitHigh : i >= 8 ? LitMid : LitLow)
-                    : (i >= 21 ? LitHigh : i >= 15 ? LitMid : LitLow))
-                : Unlit;
+                    ? (i >= 22 ? _litHigh : i >= 8 ? _litMid : _litLow)
+                    : (i >= 21 ? _litHigh : i >= 15 ? _litMid : _litLow))
+                : _unlit;
             var x = i * (segmentWidth + gap);
             dc.DrawRoundedRectangle(brush, null, new Rect(x, 0, segmentWidth, height), 2, 2);
         }
     }
 
-    private static Brush Freeze(Brush brush)
+    private sealed class SignalMeterAutomationPeer : FrameworkElementAutomationPeer
     {
-        brush.Freeze();
-        return brush;
+        public SignalMeterAutomationPeer(SignalMeter owner) : base(owner)
+        {
+        }
+
+        protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Pane;
+
+        protected override bool IsContentElementCore() => true;
+
+        protected override bool IsControlElementCore() => true;
+
+        protected override string GetNameCore() =>
+            AutomationProperties.GetName(Owner) is { Length: > 0 } name ? name : "Signal meter";
+
+        protected override string GetHelpTextCore() =>
+            AutomationProperties.GetHelpText(Owner) is { Length: > 0 } help
+                ? help
+                : "Segmented signal strength meter for the current channel.";
     }
 }

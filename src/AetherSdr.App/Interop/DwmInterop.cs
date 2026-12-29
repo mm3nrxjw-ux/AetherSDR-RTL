@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
+using AetherSdr.Core.Settings;
 
 namespace AetherSdr.App.Interop;
 
@@ -13,16 +14,21 @@ internal static class DwmInterop
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
 
-    public static void ApplyDarkTitleBar(Window window)
+    public static void ApplyTheme(Window window, AppTheme theme)
     {
         var handle = new WindowInteropHelper(window).Handle;
         if (handle == IntPtr.Zero) return;
 
-        var enabled = 1;
+        var enabled = theme == AppTheme.Light ? 0 : 1;
         DwmSetWindowAttribute(handle, DwmwaUseImmersiveDarkMode, ref enabled, sizeof(int));
         DwmSetWindowAttribute(handle, DwmwaUseImmersiveDarkModeBefore20H1, ref enabled, sizeof(int));
 
-        var captionColor = 0x00170F0B;
+        var captionColor = theme switch
+        {
+            AppTheme.Light => 0x00FBF6F3,
+            AppTheme.HighContrast => 0x00000000,
+            _ => 0x00170F0B,
+        };
         DwmSetWindowAttribute(handle, DwmwaCaptionColor, ref captionColor, sizeof(int));
     }
 }

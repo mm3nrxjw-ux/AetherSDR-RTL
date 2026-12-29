@@ -3,9 +3,59 @@ using AetherSdr.Core.Receivers;
 
 namespace AetherSdr.Core.Settings;
 
+public enum AppTheme
+{
+    Dark,
+    Light,
+    HighContrast,
+}
+
+public enum AppAccent
+{
+    Cyan,
+    Blue,
+    Purple,
+    Pink,
+    Red,
+    Orange,
+    Yellow,
+    Green,
+}
+
+public enum WheelBehavior
+{
+    SelectedStep,
+    Step1kHz,
+    Step5kHz,
+    Step12_5kHz,
+    Step25kHz,
+    Step100kHz,
+    Step1MHz,
+    Zoom,
+}
+
 public sealed class AppSettings
 {
     public int Version { get; set; } = 1;
+    public AppTheme Theme { get; set; } = AppTheme.Dark;
+    public AppAccent AccentColor { get; set; } = AppAccent.Cyan;
+    public WheelBehavior WheelMode { get; set; } = WheelBehavior.SelectedStep;
+    public bool ShowFrequencyPanel { get; set; } = true;
+    public bool ShowDemodulationPanel { get; set; } = true;
+    public bool ShowNoiseReductionPanel { get; set; } = true;
+    public bool ShowCompressorPanel { get; set; } = true;
+    public bool ShowAudioPanel { get; set; } = true;
+    public bool ShowHardwarePanel { get; set; } = true;
+    public bool ShowBandPresetsPanel { get; set; } = true;
+    public bool ShowBandScannerPanel { get; set; } = true;
+    public bool ShowDisplayControlsPanel { get; set; } = true;
+    public bool ShowStatusReceiver { get; set; } = true;
+    public bool ShowStatusSampleRate { get; set; } = true;
+    public bool ShowStatusTuner { get; set; } = true;
+    public bool ShowStatusFft { get; set; } = true;
+    public bool ShowStatusHint { get; set; } = true;
+    public bool ShowStatusAudio { get; set; } = true;
+    public bool ShowStatusBuffer { get; set; } = true;
     public int SelectedDeviceIndex { get; set; }
     public string? SelectedAudioDeviceId { get; set; }
     public uint SelectedSampleRate { get; set; } = 2_048_000;
@@ -63,4 +113,6 @@ public sealed class AppSettings
     public double WindowWidth { get; set; } = 1480.0;
     public double WindowHeight { get; set; } = 980.0;
     public bool WindowMaximized { get; set; }
+    public bool AlwaysOnTop { get; set; }
+    public bool MiniMode { get; set; }
 }

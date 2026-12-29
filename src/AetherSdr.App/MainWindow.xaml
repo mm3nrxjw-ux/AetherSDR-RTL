@@ -9,30 +9,31 @@
         MinHeight="760"
         WindowStartupLocation="CenterScreen"
         Icon="Assets/aether.ico"
-        Background="{StaticResource BgBrush}"
+        Background="{DynamicResource BgBrush}"
         UseLayoutRounding="True"
         SnapsToDevicePixels="True"
         TextOptions.TextFormattingMode="Display"
         TextOptions.TextRenderingMode="ClearType"
         Loaded="Window_Loaded"
         Closing="Window_Closing"
+        StateChanged="Window_StateChanged"
         PreviewKeyDown="Window_PreviewKeyDown">
     <Grid>
         <Grid.Background>
             <RadialGradientBrush Center="0.12,0.0" GradientOrigin="0.12,0.0" RadiusX="0.95" RadiusY="0.75">
-                <GradientStop Color="#153B4D" Offset="0"/>
-                <GradientStop Color="#0B0F17" Offset="0.62"/>
+                <GradientStop Color="{DynamicResource BackgroundGradientStartColor}" Offset="0"/>
+                <GradientStop Color="{DynamicResource BackgroundGradientEndColor}" Offset="0.62"/>
             </RadialGradientBrush>
         </Grid.Background>
 
         <Grid.RowDefinitions>
-            <RowDefinition Height="64"/>
-            <RowDefinition Height="*"/>
-            <RowDefinition Height="30"/>
+            <RowDefinition x:Name="TopRow" Height="64"/>
+            <RowDefinition x:Name="ContentRow" Height="*"/>
+            <RowDefinition x:Name="StatusRow" Height="30"/>
         </Grid.RowDefinitions>
 
         <!-- Top bar -->
-        <Border Grid.Row="0" Background="#0D131E" BorderBrush="#1C283A" BorderThickness="0,0,0,1" Padding="20,0">
+        <Border x:Name="TopBar" Grid.Row="0" Background="{DynamicResource TopBarBrush}" BorderBrush="{DynamicResource TopBarBorderBrush}" BorderThickness="0,0,0,1" Padding="20,0">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
@@ -44,37 +45,98 @@
                     <Border Width="36" Height="36" CornerRadius="9">
                         <Border.Background>
                             <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                                <GradientStop Color="#143E56" Offset="0"/>
-                                <GradientStop Color="#06101C" Offset="1"/>
+                                <GradientStop Color="{DynamicResource LogoGradientStartColor}" Offset="0"/>
+                                <GradientStop Color="{DynamicResource LogoGradientEndColor}" Offset="1"/>
                             </LinearGradientBrush>
                         </Border.Background>
                         <Path Data="M 5,22 L 10,22 L 13,12 L 17,27 L 21,8 L 25,22 L 28,17 L 31,17"
-                              Stroke="#4DE8FF" StrokeThickness="2.2" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                              Stroke="{DynamicResource AccentBrush}" StrokeThickness="2.2" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
                     </Border>
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="11,0,0,0">
-                        <TextBlock Text="AETHER" FontSize="18" FontWeight="Bold" Foreground="{StaticResource TextBrush}" VerticalAlignment="Center"/>
-                        <TextBlock Text="SDR" FontSize="18" FontWeight="Bold" Foreground="{StaticResource AccentBrush}" Margin="5,0,0,0" VerticalAlignment="Center"/>
+                        <TextBlock Text="AETHER" FontSize="18" FontWeight="Bold" Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center"/>
+                        <TextBlock Text="SDR" FontSize="18" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" Margin="5,0,0,0" VerticalAlignment="Center"/>
                     </StackPanel>
-                    <Border Width="1" Height="20" Background="#243247" Margin="14,0" VerticalAlignment="Center"/>
-                    <TextBlock Text="RTL-SDR RECEIVER" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource DimBrush}" VerticalAlignment="Center"/>
+                    <Border Width="1" Height="20" Background="{DynamicResource DividerBrush}" Margin="14,0" VerticalAlignment="Center"/>
+                    <TextBlock Text="RTL-SDR RECEIVER" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource DimBrush}" VerticalAlignment="Center"/>
                 </StackPanel>
 
                 <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Button x:Name="DiagnosticsButton" Style="{StaticResource SecondaryButton}" Height="30" Padding="10,0" FontSize="11" Margin="0,0,8,0" Click="DiagnosticsButton_Click" ToolTip="Collect logs, versions, and device info into a zip bundle">Diagnostics</Button>
-                    <Button x:Name="UpdateCheckButton" Style="{StaticResource SecondaryButton}" Height="30" Padding="10,0" FontSize="11" Margin="0,0,8,0" Click="UpdateCheckButton_Click" ToolTip="Check GitHub for a newer release">Check updates</Button>
-                    <Border Background="#101A26" BorderBrush="#223047" BorderThickness="1" CornerRadius="12" Padding="10,5" Margin="0,0,8,0" VerticalAlignment="Center">
+                    <Button x:Name="ViewButton" AutomationProperties.Name="View" AutomationProperties.HelpText="Open window view options: mini mode, full screen, themes, accent color, panels, status bar, and mouse wheel." Content="View" Style="{StaticResource SecondaryButton}" Height="30" Padding="10,0" FontSize="11" Margin="0,0,8,0" Click="ViewButton_Click" ToolTip="Window view options">
+                        <Button.ContextMenu>
+                            <ContextMenu Opened="ViewMenu_Opened">
+                                <MenuItem Header="Mini mode" IsCheckable="True" Click="MiniModeMenuItem_Click" InputGestureText="Ctrl+Shift+M"/>
+                                <MenuItem Header="Always on top" IsCheckable="True" Click="AlwaysOnTopMenuItem_Click" InputGestureText="Ctrl+Shift+T"/>
+                                <MenuItem Header="Full screen" IsCheckable="True" Click="FullScreenMenuItem_Click" InputGestureText="F11"/>
+                                <MenuItem Header="Theme">
+                                    <MenuItem Header="Dark" IsCheckable="True" Click="ThemeMenuItem_Click" Tag="Dark"/>
+                                    <MenuItem Header="Light" IsCheckable="True" Click="ThemeMenuItem_Click" Tag="Light"/>
+                                    <MenuItem Header="High contrast" IsCheckable="True" Click="ThemeMenuItem_Click" Tag="HighContrast"/>
+                                </MenuItem>
+                                <MenuItem Header="Accent color">
+                                    <MenuItem Header="Cyan" IsCheckable="True" Click="AccentMenuItem_Click" Tag="Cyan"/>
+                                    <MenuItem Header="Blue" IsCheckable="True" Click="AccentMenuItem_Click" Tag="Blue"/>
+                                    <MenuItem Header="Purple" IsCheckable="True" Click="AccentMenuItem_Click" Tag="Purple"/>
+                                    <MenuItem Header="Pink" IsCheckable="True" Click="AccentMenuItem_Click" Tag="Pink"/>
+                                    <MenuItem Header="Red" IsCheckable="True" Click="AccentMenuItem_Click" Tag="Red"/>
+                                    <MenuItem Header="Orange" IsCheckable="True" Click="AccentMenuItem_Click" Tag="Orange"/>
+                                    <MenuItem Header="Yellow" IsCheckable="True" Click="AccentMenuItem_Click" Tag="Yellow"/>
+                                    <MenuItem Header="Green" IsCheckable="True" Click="AccentMenuItem_Click" Tag="Green"/>
+                                </MenuItem>
+                                <MenuItem Header="Panels">
+                                    <MenuItem Header="Frequency" IsCheckable="True" Click="PanelMenuItem_Click" Tag="Frequency"/>
+                                    <MenuItem Header="Demodulation" IsCheckable="True" Click="PanelMenuItem_Click" Tag="Demodulation"/>
+                                    <MenuItem Header="Noise reduction" IsCheckable="True" Click="PanelMenuItem_Click" Tag="Noise reduction"/>
+                                    <MenuItem Header="Compressor" IsCheckable="True" Click="PanelMenuItem_Click" Tag="Compressor"/>
+                                    <MenuItem Header="Audio" IsCheckable="True" Click="PanelMenuItem_Click" Tag="Audio"/>
+                                    <MenuItem Header="Hardware" IsCheckable="True" Click="PanelMenuItem_Click" Tag="Hardware"/>
+                                    <MenuItem Header="Band presets" IsCheckable="True" Click="PanelMenuItem_Click" Tag="Band presets"/>
+                                    <MenuItem Header="Band scanner" IsCheckable="True" Click="PanelMenuItem_Click" Tag="Band scanner"/>
+                                    <MenuItem Header="Display controls" IsCheckable="True" Click="PanelMenuItem_Click" Tag="Display controls"/>
+                                    <Separator/>
+                                    <MenuItem Header="Show all panels" Click="ShowAllPanelsMenuItem_Click"/>
+                                </MenuItem>
+                                <MenuItem Header="Mouse wheel">
+                                    <MenuItem Header="Selected step" IsCheckable="True" Click="MouseWheelMenuItem_Click" Tag="SelectedStep"/>
+                                    <MenuItem Header="1 kHz" IsCheckable="True" Click="MouseWheelMenuItem_Click" Tag="Step1kHz"/>
+                                    <MenuItem Header="5 kHz" IsCheckable="True" Click="MouseWheelMenuItem_Click" Tag="Step5kHz"/>
+                                    <MenuItem Header="12.5 kHz" IsCheckable="True" Click="MouseWheelMenuItem_Click" Tag="Step12_5kHz"/>
+                                    <MenuItem Header="25 kHz" IsCheckable="True" Click="MouseWheelMenuItem_Click" Tag="Step25kHz"/>
+                                    <MenuItem Header="100 kHz" IsCheckable="True" Click="MouseWheelMenuItem_Click" Tag="Step100kHz"/>
+                                    <MenuItem Header="1 MHz" IsCheckable="True" Click="MouseWheelMenuItem_Click" Tag="Step1MHz"/>
+                                    <MenuItem Header="Zoom spectrum" IsCheckable="True" Click="MouseWheelMenuItem_Click" Tag="Zoom"/>
+                                </MenuItem>
+                                <MenuItem Header="Status bar">
+                                    <MenuItem Header="Receiver status" IsCheckable="True" Click="StatusMenuItem_Click" Tag="Receiver status"/>
+                                    <MenuItem Header="Sample rate" IsCheckable="True" Click="StatusMenuItem_Click" Tag="Sample rate"/>
+                                    <MenuItem Header="Tuner" IsCheckable="True" Click="StatusMenuItem_Click" Tag="Tuner"/>
+                                    <MenuItem Header="FFT size" IsCheckable="True" Click="StatusMenuItem_Click" Tag="FFT size"/>
+                                    <MenuItem Header="Hint" IsCheckable="True" Click="StatusMenuItem_Click" Tag="Hint"/>
+                                    <MenuItem Header="Audio output" IsCheckable="True" Click="StatusMenuItem_Click" Tag="Audio output"/>
+                                    <MenuItem Header="Buffer status" IsCheckable="True" Click="StatusMenuItem_Click" Tag="Buffer status"/>
+                                    <Separator/>
+                                    <MenuItem Header="Show all status items" Click="ShowAllStatusMenuItem_Click"/>
+                                </MenuItem>
+                                <Separator/>
+                                <MenuItem Header="Minimize to tray" Click="MinimizeToTrayMenuItem_Click" InputGestureText="Ctrl+Shift+W"/>
+                            </ContextMenu>
+                        </Button.ContextMenu>
+                    </Button>
+                    <Button x:Name="ConfigButton" AutomationProperties.Name="Config" AutomationProperties.HelpText="Create the INI or JSON config file and show its path." Style="{StaticResource SecondaryButton}" Height="30" Padding="10,0" FontSize="11" Margin="0,0,8,0" Click="ConfigButton_Click" ToolTip="Create the INI/JSON config file and show its path">Config</Button>
+                    <Button x:Name="DiagnosticsButton" AutomationProperties.Name="Diagnostics" AutomationProperties.HelpText="Collect logs, versions, and device information into a zip bundle." Style="{StaticResource SecondaryButton}" Height="30" Padding="10,0" FontSize="11" Margin="0,0,8,0" Click="DiagnosticsButton_Click" ToolTip="Collect logs, versions, and device info into a zip bundle">Diagnostics</Button>
+                    <Button x:Name="UpdateCheckButton" AutomationProperties.Name="Check updates" AutomationProperties.HelpText="Check GitHub for a newer AetherSDR release." Style="{StaticResource SecondaryButton}" Height="30" Padding="10,0" FontSize="11" Margin="0,0,8,0" Click="UpdateCheckButton_Click" ToolTip="Check GitHub for a newer release">Check updates</Button>
+                    <Border Background="{DynamicResource PillBrush}" BorderBrush="{DynamicResource PillBorderBrush}" BorderThickness="1" CornerRadius="12" Padding="10,5" Margin="0,0,8,0" VerticalAlignment="Center">
                         <StackPanel Orientation="Horizontal">
-                            <Ellipse x:Name="StatusDot" Width="7" Height="7" Fill="#5E6D85" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                            <TextBlock x:Name="LiveStatusText" Text="STOPPED" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center"/>
+                            <Ellipse x:Name="StatusDot" Width="7" Height="7" Fill="{DynamicResource DimBrush}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                            <TextBlock x:Name="LiveStatusText" Text="STOPPED" FontSize="10.5" FontWeight="Bold" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"/>
                         </StackPanel>
                     </Border>
-                    <Border Background="#101A26" BorderBrush="#223047" BorderThickness="1" CornerRadius="12" Padding="10,5" Margin="0,0,12,0" VerticalAlignment="Center" MaxWidth="280">
-                        <TextBlock x:Name="DevicePillText" Text="No RTL-SDR detected" FontSize="11" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                    <Border Background="{DynamicResource PillBrush}" BorderBrush="{DynamicResource PillBorderBrush}" BorderThickness="1" CornerRadius="12" Padding="10,5" Margin="0,0,12,0" VerticalAlignment="Center" MaxWidth="280">
+                        <TextBlock x:Name="DevicePillText" Text="No RTL-SDR detected" FontSize="11" Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
                     </Border>
-                    <Button x:Name="StartStopButton" Style="{StaticResource PrimaryButton}" Width="154" Height="36" Click="StartStopButton_Click">
+                    <Button x:Name="StartStopButton" AutomationProperties.Name="Start Receiver" AutomationProperties.HelpText="Start or stop the receiver. Stopping asks for confirmation." Style="{StaticResource PrimaryButton}" Width="154" Height="36" Click="StartStopButton_Click">
                         <StackPanel Orientation="Horizontal">
-                            <Path x:Name="StartStopIcon" Data="M 0,0 L 9,5.5 L 0,11 Z" Fill="#061018" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                            <Path x:Name="StartStopIcon" Data="M 0,0 L 9,5.5 L 0,11 Z" Fill="{DynamicResource PrimaryButtonForegroundBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
                             <TextBlock x:Name="StartStopLabel" Text="Start Receiver" VerticalAlignment="Center"/>
                         </StackPanel>
                     </Button>
@@ -83,28 +145,28 @@
         </Border>
 
         <!-- Main content -->
-        <Grid Grid.Row="1" Margin="16,14,16,10">
+        <Grid x:Name="MainContent" Grid.Row="1" Margin="16,14,16,10">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="320"/>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="312"/>
+                <ColumnDefinition x:Name="LeftColumn" Width="320"/>
+                <ColumnDefinition x:Name="CenterColumn" Width="*"/>
+                <ColumnDefinition x:Name="RightColumn" Width="312"/>
             </Grid.ColumnDefinitions>
 
             <!-- Left column -->
-            <ScrollViewer Grid.Column="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+            <ScrollViewer x:Name="LeftPanel" Grid.Column="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
                 <StackPanel Margin="0,0,6,0">
                     <!-- Frequency -->
-                    <Border Style="{StaticResource Card}">
+                    <Border x:Name="FrequencyCard" Style="{StaticResource Card}">
                         <StackPanel>
                             <Grid Margin="0,0,0,8">
                                 <TextBlock Text="FREQUENCY" Style="{StaticResource SectionTitle}" Margin="0"/>
-                                <Border HorizontalAlignment="Right" VerticalAlignment="Top" Background="#1B3A49" BorderBrush="#2F6E82" BorderThickness="1" CornerRadius="4" Padding="6,1">
-                                    <TextBlock Text="VFO" FontSize="9" FontWeight="Bold" Foreground="{StaticResource AccentBrush}"/>
+                                <Border HorizontalAlignment="Right" VerticalAlignment="Top" Background="{DynamicResource AccentDimBrush}" BorderBrush="{DynamicResource BadgeBorderBrush}" BorderThickness="1" CornerRadius="4" Padding="6,1">
+                                    <TextBlock Text="VFO" FontSize="9" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}"/>
                                 </Border>
                             </Grid>
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Bottom">
-                                <TextBlock x:Name="FrequencyReadout" Text="99.500 000" FontFamily="Consolas" FontSize="31" FontWeight="Bold" Foreground="{StaticResource TextBrush}"/>
-                                <TextBlock Text="MHz" FontSize="12" Foreground="{StaticResource MutedBrush}" Margin="7,0,0,5" VerticalAlignment="Bottom"/>
+                                <TextBlock x:Name="FrequencyReadout" Text="99.500 000" FontFamily="Consolas" FontSize="31" FontWeight="Bold" Foreground="{DynamicResource TextBrush}"/>
+                                <TextBlock Text="MHz" FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="7,0,0,5" VerticalAlignment="Bottom"/>
                             </StackPanel>
                             <TextBlock x:Name="CenterReadout" Text="CENTER 99.500 000 MHz" Style="{StaticResource MutedText}" Margin="0,2,0,0"/>
 
@@ -113,8 +175,8 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBox x:Name="FrequencyEntry" Grid.Column="0" Style="{StaticResource DarkTextBox}" Tag="Go to MHz, e.g. 99.500" KeyDown="FrequencyEntry_KeyDown"/>
-                                <Button x:Name="TuneButton" Grid.Column="1" Content="Tune" Style="{StaticResource SecondaryButton}" Margin="8,0,0,0" Click="TuneButton_Click"/>
+                                <TextBox x:Name="FrequencyEntry" AutomationProperties.Name="Frequency entry" AutomationProperties.HelpText="Enter a frequency in MHz and press Enter or Tune." Grid.Column="0" Style="{StaticResource DarkTextBox}" Tag="Go to MHz, e.g. 99.500" KeyDown="FrequencyEntry_KeyDown"/>
+                                <Button x:Name="TuneButton" AutomationProperties.Name="Tune" AutomationProperties.HelpText="Tune to the frequency entered in MHz." Grid.Column="1" Content="Tune" Style="{StaticResource SecondaryButton}" Margin="8,0,0,0" Click="TuneButton_Click"/>
                             </Grid>
 
                             <Grid Margin="0,10,0,0">
@@ -125,7 +187,7 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <TextBlock Grid.Column="0" Text="STEP" Style="{StaticResource FieldLabel}" Margin="0,0,8,0" VerticalAlignment="Center"/>
-                                <ComboBox x:Name="StepCombo" Grid.Column="1" Style="{StaticResource DarkComboBox}" SelectedIndex="4">
+                                <ComboBox x:Name="StepCombo" AutomationProperties.Name="Tuning step" AutomationProperties.HelpText="Step size used by the step buttons, arrow keys, and mouse wheel." Grid.Column="1" Style="{StaticResource DarkComboBox}" SelectedIndex="4">
                                     <ComboBoxItem Content="1 kHz" Tag="1000"/>
                                     <ComboBoxItem Content="5 kHz" Tag="5000"/>
                                     <ComboBoxItem Content="12.5 kHz" Tag="12500"/>
@@ -133,30 +195,30 @@
                                     <ComboBoxItem Content="100 kHz" Tag="100000"/>
                                     <ComboBoxItem Content="1 MHz" Tag="1000000"/>
                                 </ComboBox>
-                                <Button x:Name="StepDownButton" Grid.Column="2" Content="−" Style="{StaticResource SecondaryButton}" Width="34" Height="32" Padding="0" Margin="8,0,0,0" Click="StepDownButton_Click" ToolTip="Step down (Down arrow)"/>
-                                <Button x:Name="StepUpButton" Grid.Column="3" Content="+" Style="{StaticResource SecondaryButton}" Width="34" Height="32" Padding="0" Margin="6,0,0,0" Click="StepUpButton_Click" ToolTip="Step up (Up arrow)"/>
+                                <Button x:Name="StepDownButton" AutomationProperties.Name="Step frequency down" AutomationProperties.HelpText="Step the VFO down by the selected step size." Grid.Column="2" Content="−" Style="{StaticResource SecondaryButton}" Width="34" Height="32" Padding="0" Margin="8,0,0,0" Click="StepDownButton_Click" ToolTip="Step down (Down arrow)"/>
+                                <Button x:Name="StepUpButton" AutomationProperties.Name="Step frequency up" AutomationProperties.HelpText="Step the VFO up by the selected step size." Grid.Column="3" Content="+" Style="{StaticResource SecondaryButton}" Width="34" Height="32" Padding="0" Margin="6,0,0,0" Click="StepUpButton_Click" ToolTip="Step up (Up arrow)"/>
                             </Grid>
 
                             <Grid Margin="0,10,0,0">
                                 <TextBlock Text="OFFSET TUNING" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
                                 <TextBlock x:Name="OffsetTuningValue" Text="500 kHz" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right" Margin="0,0,46,0"/>
-                                <CheckBox x:Name="OffsetTuningSwitch" Style="{StaticResource ToggleSwitch}" HorizontalAlignment="Right" Checked="OffsetTuningSwitch_Changed" Unchecked="OffsetTuningSwitch_Changed" ToolTip="Shift the hardware LO away from the tuned frequency to avoid the DC spike"/>
+                                <CheckBox x:Name="OffsetTuningSwitch" AutomationProperties.Name="Offset tuning" AutomationProperties.HelpText="Shift the hardware local oscillator away from the tuned frequency to avoid the DC spike." Style="{StaticResource ToggleSwitch}" HorizontalAlignment="Right" Checked="OffsetTuningSwitch_Changed" Unchecked="OffsetTuningSwitch_Changed" ToolTip="Shift the hardware LO away from the tuned frequency to avoid the DC spike"/>
                             </Grid>
-                            <Slider x:Name="OffsetTuningSlider" Style="{StaticResource DarkSlider}" Minimum="100" Maximum="1000" Value="500" SmallChange="10" LargeChange="100" ValueChanged="OffsetTuningSlider_ValueChanged"/>
+                            <Slider x:Name="OffsetTuningSlider" AutomationProperties.Name="Offset tuning" AutomationProperties.HelpText="Hardware local oscillator offset from 100 to 1000 kHz." Style="{StaticResource DarkSlider}" Minimum="100" Maximum="1000" Value="500" SmallChange="10" LargeChange="100" ValueChanged="OffsetTuningSlider_ValueChanged"/>
                         </StackPanel>
                     </Border>
 
                     <!-- Demodulation -->
-                    <Border Style="{StaticResource Card}">
+                    <Border x:Name="DemodulationCard" Style="{StaticResource Card}">
                         <StackPanel>
                             <TextBlock Text="DEMODULATION" Style="{StaticResource SectionTitle}"/>
-                            <Border Background="#0C121C" BorderBrush="#1F2B3E" BorderThickness="1" CornerRadius="9" Padding="3" Margin="0,0,0,14">
+                            <Border Background="{DynamicResource DisplayControlsBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="9" Padding="3" Margin="0,0,0,14">
                                 <UniformGrid Columns="5">
-                                    <RadioButton x:Name="ModeWfm" Content="WFM" Style="{StaticResource SegmentedRadio}" GroupName="Mode" IsChecked="True" Checked="ModeRadio_Checked" Tag="WFM"/>
-                                    <RadioButton x:Name="ModeNfm" Content="NFM" Style="{StaticResource SegmentedRadio}" GroupName="Mode" Checked="ModeRadio_Checked" Tag="NFM"/>
-                                    <RadioButton x:Name="ModeAm" Content="AM" Style="{StaticResource SegmentedRadio}" GroupName="Mode" Checked="ModeRadio_Checked" Tag="AM"/>
-                                    <RadioButton x:Name="ModeUsb" Content="USB" Style="{StaticResource SegmentedRadio}" GroupName="Mode" Checked="ModeRadio_Checked" Tag="USB"/>
-                                    <RadioButton x:Name="ModeLsb" Content="LSB" Style="{StaticResource SegmentedRadio}" GroupName="Mode" Checked="ModeRadio_Checked" Tag="LSB"/>
+                                    <RadioButton x:Name="ModeWfm" AutomationProperties.Name="WFM" AutomationProperties.HelpText="Select wideband FM demodulation." Content="WFM" Style="{StaticResource SegmentedRadio}" GroupName="Mode" IsChecked="True" Checked="ModeRadio_Checked" Tag="WFM"/>
+                                    <RadioButton x:Name="ModeNfm" AutomationProperties.Name="NFM" AutomationProperties.HelpText="Select narrowband FM demodulation." Content="NFM" Style="{StaticResource SegmentedRadio}" GroupName="Mode" Checked="ModeRadio_Checked" Tag="NFM"/>
+                                    <RadioButton x:Name="ModeAm" AutomationProperties.Name="AM" AutomationProperties.HelpText="Select amplitude modulation demodulation." Content="AM" Style="{StaticResource SegmentedRadio}" GroupName="Mode" Checked="ModeRadio_Checked" Tag="AM"/>
+                                    <RadioButton x:Name="ModeUsb" AutomationProperties.Name="USB" AutomationProperties.HelpText="Select upper sideband demodulation." Content="USB" Style="{StaticResource SegmentedRadio}" GroupName="Mode" Checked="ModeRadio_Checked" Tag="USB"/>
+                                    <RadioButton x:Name="ModeLsb" AutomationProperties.Name="LSB" AutomationProperties.HelpText="Select lower sideband demodulation." Content="LSB" Style="{StaticResource SegmentedRadio}" GroupName="Mode" Checked="ModeRadio_Checked" Tag="LSB"/>
                                 </UniformGrid>
                             </Border>
 
@@ -169,14 +231,14 @@
                                     <TextBlock Text="AUTO MODE" Style="{StaticResource FieldLabel}" Margin="0"/>
                                     <TextBlock x:Name="AutoModeHint" Text="Detect waveform automatically" Style="{StaticResource MutedText}" FontSize="10" Margin="0,2,0,0"/>
                                 </StackPanel>
-                                <CheckBox x:Name="AutoModeSwitch" Grid.Column="1" Style="{StaticResource ToggleSwitch}" VerticalAlignment="Center" Checked="AutoModeSwitch_Changed" Unchecked="AutoModeSwitch_Changed" ToolTip="Automatically detect the received waveform and select WFM, NFM, AM, USB, or LSB"/>
+                                <CheckBox x:Name="AutoModeSwitch" AutomationProperties.Name="Auto mode" AutomationProperties.HelpText="Automatically detect the received waveform and select WFM, NFM, AM, USB, or LSB." Grid.Column="1" Style="{StaticResource ToggleSwitch}" VerticalAlignment="Center" Checked="AutoModeSwitch_Changed" Unchecked="AutoModeSwitch_Changed" ToolTip="Automatically detect the received waveform and select WFM, NFM, AM, USB, or LSB"/>
                             </Grid>
 
                             <Grid>
                                 <TextBlock Text="BANDWIDTH" Style="{StaticResource FieldLabel}" Margin="0"/>
                                 <TextBlock x:Name="BandwidthValue" Text="200 kHz" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right"/>
                             </Grid>
-                            <Slider x:Name="BandwidthSlider" Style="{StaticResource DarkSlider}" Minimum="100" Maximum="250" Value="200" SmallChange="1" LargeChange="10" ValueChanged="BandwidthSlider_ValueChanged"/>
+                            <Slider x:Name="BandwidthSlider" AutomationProperties.Name="Bandwidth" AutomationProperties.HelpText="Demodulation bandwidth in kHz." Style="{StaticResource DarkSlider}" Minimum="100" Maximum="250" Value="200" SmallChange="1" LargeChange="10" ValueChanged="BandwidthSlider_ValueChanged"/>
 
                             <StackPanel x:Name="SsbOffsetPanel" Visibility="Collapsed" Margin="0,12,0,0">
                                 <Grid>
@@ -187,9 +249,9 @@
                                     </Grid.ColumnDefinitions>
                                     <TextBlock Grid.Column="0" Text="SSB OFFSET" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
                                     <TextBlock x:Name="SsbOffsetValue" Grid.Column="1" Text="1.5 kHz" Style="{StaticResource ValueLabel}" Margin="0,0,8,0"/>
-                                    <Button x:Name="AutoTuneButton" Grid.Column="2" Content="auto-Tune" Style="{StaticResource SecondaryButton}" Height="26" Padding="8,0" FontSize="11" Click="AutoTuneButton_Click" ToolTip="Estimate the SSB signal offset and center the passband on it"/>
+                                    <Button x:Name="AutoTuneButton" AutomationProperties.Name="Auto-tune SSB offset" AutomationProperties.HelpText="Estimate the SSB signal offset and center the passband on it." Grid.Column="2" Content="auto-Tune" Style="{StaticResource SecondaryButton}" Height="26" Padding="8,0" FontSize="11" Click="AutoTuneButton_Click" ToolTip="Estimate the SSB signal offset and center the passband on it"/>
                                 </Grid>
-                                <Slider x:Name="SsbOffsetSlider" Style="{StaticResource DarkSlider}" Minimum="0.5" Maximum="5" Value="1.5" SmallChange="0.1" LargeChange="0.5" ValueChanged="SsbOffsetSlider_ValueChanged"/>
+                                <Slider x:Name="SsbOffsetSlider" AutomationProperties.Name="SSB offset" AutomationProperties.HelpText="SSB passband offset in kHz." Style="{StaticResource DarkSlider}" Minimum="0.5" Maximum="5" Value="1.5" SmallChange="0.1" LargeChange="0.5" ValueChanged="SsbOffsetSlider_ValueChanged"/>
                             </StackPanel>
 
                             <Grid x:Name="FmStereoPanel" Margin="0,12,0,0">
@@ -201,12 +263,12 @@
                                     <TextBlock x:Name="FmStereoLabel" Text="FM STEREO" Style="{StaticResource FieldLabel}" Margin="0"/>
                                     <TextBlock x:Name="FmStereoHint" Text="WFM · 87.5–108 MHz only" Style="{StaticResource MutedText}" FontSize="10" Margin="0,2,0,0"/>
                                 </StackPanel>
-                                <CheckBox x:Name="FmStereoSwitch" Grid.Column="1" Style="{StaticResource ToggleSwitch}" VerticalAlignment="Center" Checked="FmStereoSwitch_Changed" Unchecked="FmStereoSwitch_Changed" ToolTip="Enable stereo decoding for WFM in the 87.5–108 MHz broadcast band"/>
+                                <CheckBox x:Name="FmStereoSwitch" AutomationProperties.Name="FM stereo" AutomationProperties.HelpText="Enable stereo decoding for WFM in the 87.5 to 108 MHz broadcast band." Grid.Column="1" Style="{StaticResource ToggleSwitch}" VerticalAlignment="Center" Checked="FmStereoSwitch_Changed" Unchecked="FmStereoSwitch_Changed" ToolTip="Enable stereo decoding for WFM in the 87.5–108 MHz broadcast band"/>
                             </Grid>
 
                             <Grid Margin="0,10,0,0">
                                 <TextBlock x:Name="DeEmphasisLabel" Text="DE-EMPHASIS" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
-                                <ComboBox x:Name="DeEmphasisCombo" Style="{StaticResource DarkComboBox}" Width="112" HorizontalAlignment="Right" SelectedIndex="0" SelectionChanged="DeEmphasisCombo_SelectionChanged" ToolTip="FM de-emphasis: 50 us, 75 us, or Off (WFM only)">
+                                <ComboBox x:Name="DeEmphasisCombo" AutomationProperties.Name="FM de-emphasis" AutomationProperties.HelpText="FM de-emphasis: 50 microseconds, 75 microseconds, or Off. WFM only." Style="{StaticResource DarkComboBox}" Width="112" HorizontalAlignment="Right" SelectedIndex="0" SelectionChanged="DeEmphasisCombo_SelectionChanged" ToolTip="FM de-emphasis: 50 us, 75 us, or Off (WFM only)">
                                     <ComboBoxItem Content="50 us" Tag="50"/>
                                     <ComboBoxItem Content="75 us" Tag="75"/>
                                     <ComboBoxItem Content="Off" Tag="off"/>
@@ -215,7 +277,7 @@
 
                             <Grid Margin="0,12,0,0">
                                 <TextBlock Text="AGC" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
-                                <ComboBox x:Name="AgcCombo" Style="{StaticResource DarkComboBox}" Width="112" HorizontalAlignment="Right" SelectedIndex="2" SelectionChanged="AgcCombo_SelectionChanged" ToolTip="Audio AGC speed: Off, Fast, Medium, or Slow">
+                                <ComboBox x:Name="AgcCombo" AutomationProperties.Name="Audio AGC" AutomationProperties.HelpText="Audio AGC speed: Off, Fast, Medium, or Slow." Style="{StaticResource DarkComboBox}" Width="112" HorizontalAlignment="Right" SelectedIndex="2" SelectionChanged="AgcCombo_SelectionChanged" ToolTip="Audio AGC speed: Off, Fast, Medium, or Slow">
                                     <ComboBoxItem Content="Off" Tag="off"/>
                                     <ComboBoxItem Content="Fast" Tag="fast"/>
                                     <ComboBoxItem Content="Medium" Tag="medium"/>
@@ -227,7 +289,7 @@
                                 <TextBlock Text="SQUELCH" Style="{StaticResource FieldLabel}" Margin="0"/>
                                 <TextBlock x:Name="SquelchValue" Text="OFF" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right"/>
                             </Grid>
-                            <Slider x:Name="SquelchSlider" Style="{StaticResource DarkSlider}" Minimum="-100" Maximum="0" Value="-100" SmallChange="1" LargeChange="5" IsSnapToTickEnabled="True" TickFrequency="1" ValueChanged="SquelchSlider_ValueChanged"/>
+                            <Slider x:Name="SquelchSlider" AutomationProperties.Name="Squelch" AutomationProperties.HelpText="Squelch threshold from -100 to 0 dBFS." Style="{StaticResource DarkSlider}" Minimum="-100" Maximum="0" Value="-100" SmallChange="1" LargeChange="5" IsSnapToTickEnabled="True" TickFrequency="1" ValueChanged="SquelchSlider_ValueChanged"/>
 
                             <Grid Margin="0,10,0,0">
                                 <Grid.ColumnDefinitions>
@@ -236,7 +298,7 @@
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,8,0">
                                     <TextBlock Text="SIGNAL SCALE" Style="{StaticResource FieldLabel}" Margin="0,0,0,3"/>
-                                    <ComboBox x:Name="SignalScaleCombo" Style="{StaticResource DarkComboBox}" SelectedIndex="0" SelectionChanged="SignalScaleCombo_SelectionChanged">
+                                    <ComboBox x:Name="SignalScaleCombo" AutomationProperties.Name="Signal scale" AutomationProperties.HelpText="Signal readout and meter scale: dBFS or S points." Style="{StaticResource DarkComboBox}" SelectedIndex="0" SelectionChanged="SignalScaleCombo_SelectionChanged">
                                         <ComboBoxItem Content="dBFS" Tag="dbfs"/>
                                         <ComboBoxItem Content="S Points" Tag="spoints"/>
                                     </ComboBox>
@@ -246,7 +308,7 @@
                                         <TextBlock Text="SENSITIVITY" Style="{StaticResource FieldLabel}" Margin="0,0,0,3"/>
                                         <TextBlock x:Name="SignalSensitivityValue" Text="+0 dB" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right"/>
                                     </Grid>
-                                    <Slider x:Name="SignalSensitivitySlider" Style="{StaticResource DarkSlider}" Minimum="-100" Maximum="30" Value="0" IsSnapToTickEnabled="True" TickFrequency="1" SmallChange="1" LargeChange="5" Margin="0,4,0,0" ValueChanged="SignalSensitivitySlider_ValueChanged"/>
+                                    <Slider x:Name="SignalSensitivitySlider" AutomationProperties.Name="Signal sensitivity" AutomationProperties.HelpText="Signal meter sensitivity offset from -100 to +30 dB." Style="{StaticResource DarkSlider}" Minimum="-100" Maximum="30" Value="0" IsSnapToTickEnabled="True" TickFrequency="1" SmallChange="1" LargeChange="5" Margin="0,4,0,0" ValueChanged="SignalSensitivitySlider_ValueChanged"/>
                                 </StackPanel>
                             </Grid>
                             <TextBlock x:Name="SignalScaleHint" Text="Meter: -100 to 0 dBFS" Style="{StaticResource MutedText}" FontSize="10" Margin="0,4,0,0"/>
@@ -258,92 +320,92 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <TextBlock Grid.Column="0" Text="SIGNAL" Style="{StaticResource FieldLabel}" Margin="0"/>
-                                <Border x:Name="StereoPill" Grid.Column="1" Width="54" Height="18" Background="#1B3A49" BorderBrush="#2F6E82" BorderThickness="1" CornerRadius="4" Padding="0" Margin="0,0,6,0" Visibility="Hidden" VerticalAlignment="Center">
-                                    <TextBlock x:Name="StereoPillText" Text="STEREO" FontSize="9" FontWeight="Bold" Foreground="{StaticResource AccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                <Border x:Name="StereoPill" Grid.Column="1" Width="54" Height="18" Background="{DynamicResource AccentDimBrush}" BorderBrush="{DynamicResource BadgeBorderBrush}" BorderThickness="1" CornerRadius="4" Padding="0" Margin="0,0,6,0" Visibility="Hidden" VerticalAlignment="Center">
+                                    <TextBlock x:Name="StereoPillText" Text="STEREO" FontSize="9" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                 </Border>
                                 <TextBlock x:Name="SignalValue" Grid.Column="2" Width="74" Text="-120.0 dBFS" Style="{StaticResource ValueLabel}" TextAlignment="Right"/>
                             </Grid>
-                            <controls:SignalMeter x:Name="SignalMeter" Margin="0,3,0,0"/>
+                            <controls:SignalMeter x:Name="SignalMeter" AutomationProperties.Name="Signal meter" AutomationProperties.HelpText="Segmented signal strength meter for the current channel." Margin="0,3,0,0"/>
                         </StackPanel>
                     </Border>
 
                     <!-- Noise reduction -->
-                    <Border Style="{StaticResource Card}" Padding="12,8">
+                    <Border x:Name="NoiseReductionCard" Style="{StaticResource Card}" Padding="12,8">
                         <StackPanel>
                             <TextBlock Text="NOISE REDUCTION" Style="{StaticResource SectionTitle}" Margin="0,0,0,6"/>
                             <Grid>
                                 <TextBlock Text="NB" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
                                 <TextBlock x:Name="NbValue" Text="50%" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right" Margin="0,0,46,0"/>
-                                <CheckBox x:Name="NbSwitch" Style="{StaticResource ToggleSwitch}" HorizontalAlignment="Right" Checked="NoiseReductionSwitch_Changed" Unchecked="NoiseReductionSwitch_Changed" ToolTip="Noise blanker"/>
+                                <CheckBox x:Name="NbSwitch" AutomationProperties.Name="Noise blanker" AutomationProperties.HelpText="Enable or disable the noise blanker." Style="{StaticResource ToggleSwitch}" HorizontalAlignment="Right" Checked="NoiseReductionSwitch_Changed" Unchecked="NoiseReductionSwitch_Changed" ToolTip="Noise blanker"/>
                             </Grid>
-                            <Slider x:Name="NbSlider" Style="{StaticResource DarkSlider}" Height="18" Minimum="0" Maximum="100" Value="50" SmallChange="1" LargeChange="10" ValueChanged="NoiseReductionSlider_ValueChanged"/>
+                            <Slider x:Name="NbSlider" AutomationProperties.Name="Noise blanker level" AutomationProperties.HelpText="Noise blanker strength from 0 to 100 percent." Style="{StaticResource DarkSlider}" Height="18" Minimum="0" Maximum="100" Value="50" SmallChange="1" LargeChange="10" ValueChanged="NoiseReductionSlider_ValueChanged"/>
 
                             <Grid Margin="0,4,0,0">
                                 <TextBlock Text="ANL" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
                                 <TextBlock x:Name="AnlValue" Text="50%" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right" Margin="0,0,46,0"/>
-                                <CheckBox x:Name="AnlSwitch" Style="{StaticResource ToggleSwitch}" HorizontalAlignment="Right" Checked="NoiseReductionSwitch_Changed" Unchecked="NoiseReductionSwitch_Changed" ToolTip="Automatic noise limiter"/>
+                                <CheckBox x:Name="AnlSwitch" AutomationProperties.Name="Automatic noise limiter" AutomationProperties.HelpText="Enable or disable the automatic noise limiter." Style="{StaticResource ToggleSwitch}" HorizontalAlignment="Right" Checked="NoiseReductionSwitch_Changed" Unchecked="NoiseReductionSwitch_Changed" ToolTip="Automatic noise limiter"/>
                             </Grid>
-                            <Slider x:Name="AnlSlider" Style="{StaticResource DarkSlider}" Height="18" Minimum="0" Maximum="100" Value="50" SmallChange="1" LargeChange="10" ValueChanged="NoiseReductionSlider_ValueChanged"/>
+                            <Slider x:Name="AnlSlider" AutomationProperties.Name="Automatic noise limiter level" AutomationProperties.HelpText="Automatic noise limiter strength from 0 to 100 percent." Style="{StaticResource DarkSlider}" Height="18" Minimum="0" Maximum="100" Value="50" SmallChange="1" LargeChange="10" ValueChanged="NoiseReductionSlider_ValueChanged"/>
 
                             <Grid Margin="0,4,0,0">
                                 <TextBlock Text="NOTCH" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
                                 <TextBlock x:Name="NotchValue" Text="1.00 kHz" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right" Margin="0,0,46,0"/>
-                                <CheckBox x:Name="NotchSwitch" Style="{StaticResource ToggleSwitch}" HorizontalAlignment="Right" Checked="NoiseReductionSwitch_Changed" Unchecked="NoiseReductionSwitch_Changed" ToolTip="Manual notch filter"/>
+                                <CheckBox x:Name="NotchSwitch" AutomationProperties.Name="Manual notch" AutomationProperties.HelpText="Enable or disable the manual notch filter." Style="{StaticResource ToggleSwitch}" HorizontalAlignment="Right" Checked="NoiseReductionSwitch_Changed" Unchecked="NoiseReductionSwitch_Changed" ToolTip="Manual notch filter"/>
                             </Grid>
-                            <Slider x:Name="NotchSlider" Style="{StaticResource DarkSlider}" Height="18" Minimum="50" Maximum="5000" Value="1000" SmallChange="10" LargeChange="100" ValueChanged="NoiseReductionSlider_ValueChanged"/>
+                            <Slider x:Name="NotchSlider" AutomationProperties.Name="Notch frequency" AutomationProperties.HelpText="Manual notch frequency from 50 Hz to 5 kHz." Style="{StaticResource DarkSlider}" Height="18" Minimum="50" Maximum="5000" Value="1000" SmallChange="10" LargeChange="100" ValueChanged="NoiseReductionSlider_ValueChanged"/>
 
                             <Grid Margin="0,4,0,0">
                                 <TextBlock Text="AUTO NOTCH" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
                                 <TextBlock x:Name="AutoNotchValue" Text="50%" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right" Margin="0,0,46,0"/>
-                                <CheckBox x:Name="AutoNotchSwitch" Style="{StaticResource ToggleSwitch}" HorizontalAlignment="Right" Checked="NoiseReductionSwitch_Changed" Unchecked="NoiseReductionSwitch_Changed" ToolTip="Automatic notch filter"/>
+                                <CheckBox x:Name="AutoNotchSwitch" AutomationProperties.Name="Auto notch" AutomationProperties.HelpText="Enable or disable the automatic notch filter." Style="{StaticResource ToggleSwitch}" HorizontalAlignment="Right" Checked="NoiseReductionSwitch_Changed" Unchecked="NoiseReductionSwitch_Changed" ToolTip="Automatic notch filter"/>
                             </Grid>
-                            <Slider x:Name="AutoNotchSlider" Style="{StaticResource DarkSlider}" Height="18" Minimum="0" Maximum="100" Value="50" SmallChange="1" LargeChange="10" ValueChanged="NoiseReductionSlider_ValueChanged"/>
+                            <Slider x:Name="AutoNotchSlider" AutomationProperties.Name="Auto notch level" AutomationProperties.HelpText="Automatic notch strength from 0 to 100 percent." Style="{StaticResource DarkSlider}" Height="18" Minimum="0" Maximum="100" Value="50" SmallChange="1" LargeChange="10" ValueChanged="NoiseReductionSlider_ValueChanged"/>
                         </StackPanel>
                     </Border>
 
                     <!-- Compressor -->
-                    <Border Style="{StaticResource Card}" Padding="12,8">
+                    <Border x:Name="CompressorCard" Style="{StaticResource Card}" Padding="12,8">
                         <StackPanel>
                             <Grid>
                                 <TextBlock Text="COMPRESSOR" Style="{StaticResource SectionTitle}" Margin="0" VerticalAlignment="Center"/>
-                                <CheckBox x:Name="CompressorSwitch" Style="{StaticResource ToggleSwitch}" HorizontalAlignment="Right" Checked="CompressorSwitch_Changed" Unchecked="CompressorSwitch_Changed" ToolTip="Enable the audio compressor/limiter"/>
+                                <CheckBox x:Name="CompressorSwitch" AutomationProperties.Name="Compressor" AutomationProperties.HelpText="Enable the audio compressor and limiter." Style="{StaticResource ToggleSwitch}" HorizontalAlignment="Right" Checked="CompressorSwitch_Changed" Unchecked="CompressorSwitch_Changed" ToolTip="Enable the audio compressor/limiter"/>
                             </Grid>
 
                             <Grid Margin="0,6,0,0">
                                 <TextBlock Text="THRESHOLD" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
                                 <TextBlock x:Name="CompressorThresholdValue" Text="-18 dB" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right"/>
                             </Grid>
-                            <Slider x:Name="CompressorThresholdSlider" Style="{StaticResource DarkSlider}" Height="18" Minimum="-60" Maximum="0" Value="-18" IsSnapToTickEnabled="True" TickFrequency="1" SmallChange="1" LargeChange="5" ValueChanged="CompressorSlider_ValueChanged" ToolTip="Compression threshold in dBFS"/>
+                            <Slider x:Name="CompressorThresholdSlider" AutomationProperties.Name="Compressor threshold" AutomationProperties.HelpText="Compressor threshold from -60 to 0 dBFS." Style="{StaticResource DarkSlider}" Height="18" Minimum="-60" Maximum="0" Value="-18" IsSnapToTickEnabled="True" TickFrequency="1" SmallChange="1" LargeChange="5" ValueChanged="CompressorSlider_ValueChanged" ToolTip="Compression threshold in dBFS"/>
 
                             <Grid Margin="0,4,0,0">
                                 <TextBlock Text="RATIO" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
                                 <TextBlock x:Name="CompressorRatioValue" Text="4.0:1" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right"/>
                             </Grid>
-                            <Slider x:Name="CompressorRatioSlider" Style="{StaticResource DarkSlider}" Height="18" Minimum="1" Maximum="20" Value="4" IsSnapToTickEnabled="True" TickFrequency="0.5" SmallChange="0.5" LargeChange="1" ValueChanged="CompressorSlider_ValueChanged" ToolTip="Compression ratio (20:1 acts as a limiter)"/>
+                            <Slider x:Name="CompressorRatioSlider" AutomationProperties.Name="Compressor ratio" AutomationProperties.HelpText="Compressor ratio from 1:1 to 20:1." Style="{StaticResource DarkSlider}" Height="18" Minimum="1" Maximum="20" Value="4" IsSnapToTickEnabled="True" TickFrequency="0.5" SmallChange="0.5" LargeChange="1" ValueChanged="CompressorSlider_ValueChanged" ToolTip="Compression ratio (20:1 acts as a limiter)"/>
 
                             <Grid Margin="0,4,0,0">
                                 <TextBlock Text="ATTACK" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
                                 <TextBlock x:Name="CompressorAttackValue" Text="10.0 ms" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right"/>
                             </Grid>
-                            <Slider x:Name="CompressorAttackSlider" Style="{StaticResource DarkSlider}" Height="18" Minimum="0.1" Maximum="100" Value="10" SmallChange="0.1" LargeChange="1" ValueChanged="CompressorSlider_ValueChanged" ToolTip="Compressor attack time in milliseconds"/>
+                            <Slider x:Name="CompressorAttackSlider" AutomationProperties.Name="Compressor attack" AutomationProperties.HelpText="Compressor attack time from 0.1 to 100 milliseconds." Style="{StaticResource DarkSlider}" Height="18" Minimum="0.1" Maximum="100" Value="10" SmallChange="0.1" LargeChange="1" ValueChanged="CompressorSlider_ValueChanged" ToolTip="Compressor attack time in milliseconds"/>
 
                             <Grid Margin="0,4,0,0">
                                 <TextBlock Text="RELEASE" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
                                 <TextBlock x:Name="CompressorReleaseValue" Text="150 ms" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right"/>
                             </Grid>
-                            <Slider x:Name="CompressorReleaseSlider" Style="{StaticResource DarkSlider}" Height="18" Minimum="10" Maximum="1000" Value="150" IsSnapToTickEnabled="True" TickFrequency="10" SmallChange="10" LargeChange="50" ValueChanged="CompressorSlider_ValueChanged" ToolTip="Compressor release time in milliseconds"/>
+                            <Slider x:Name="CompressorReleaseSlider" AutomationProperties.Name="Compressor release" AutomationProperties.HelpText="Compressor release time from 10 to 1000 milliseconds." Style="{StaticResource DarkSlider}" Height="18" Minimum="10" Maximum="1000" Value="150" IsSnapToTickEnabled="True" TickFrequency="10" SmallChange="10" LargeChange="50" ValueChanged="CompressorSlider_ValueChanged" ToolTip="Compressor release time in milliseconds"/>
                         </StackPanel>
                     </Border>
 
                     <!-- Audio -->
-                    <Border Style="{StaticResource Card}">
+                    <Border x:Name="AudioCard" Style="{StaticResource Card}">
                         <StackPanel>
                             <TextBlock Text="AUDIO" Style="{StaticResource SectionTitle}"/>
                             <Grid>
                                 <TextBlock Text="VOLUME" Style="{StaticResource FieldLabel}" Margin="0"/>
                                 <TextBlock x:Name="VolumeValue" Text="70%" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right"/>
                             </Grid>
-                            <Slider x:Name="VolumeSlider" Style="{StaticResource DarkSlider}" Minimum="0" Maximum="100" Value="70" SmallChange="1" LargeChange="10" ValueChanged="VolumeSlider_ValueChanged"/>
+                            <Slider x:Name="VolumeSlider" AutomationProperties.Name="Volume" AutomationProperties.HelpText="Audio output volume from 0 to 100 percent." Style="{StaticResource DarkSlider}" Minimum="0" Maximum="100" Value="70" SmallChange="1" LargeChange="10" ValueChanged="VolumeSlider_ValueChanged"/>
 
                             <Grid Margin="0,12,0,0">
                                 <Grid.ColumnDefinitions>
@@ -351,52 +413,52 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <ToggleButton x:Name="MuteToggle" Grid.Column="0" Style="{StaticResource SecondaryToggle}" Content="Mute" Margin="0,0,6,0" Checked="MuteToggle_Changed" Unchecked="MuteToggle_Changed" ToolTip="Mute audio (Ctrl+M)"/>
-                                <ToggleButton x:Name="RecordToggle" Grid.Column="1" Style="{StaticResource RecordToggle}" Margin="0,0,6,0" Checked="RecordToggle_Changed" Unchecked="RecordToggle_Changed" ToolTip="Record demodulated audio to WAV (Ctrl+R)">
+                                <ToggleButton x:Name="MuteToggle" AutomationProperties.Name="Mute" AutomationProperties.HelpText="Mute or unmute audio output." Grid.Column="0" Style="{StaticResource SecondaryToggle}" Content="Mute" Margin="0,0,6,0" Checked="MuteToggle_Changed" Unchecked="MuteToggle_Changed" ToolTip="Mute audio (Ctrl+M)"/>
+                                <ToggleButton x:Name="RecordToggle" AutomationProperties.Name="Record" AutomationProperties.HelpText="Start or stop WAV recording of demodulated audio. Ctrl+R." Grid.Column="1" Style="{StaticResource RecordToggle}" Margin="0,0,6,0" Checked="RecordToggle_Changed" Unchecked="RecordToggle_Changed" ToolTip="Record demodulated audio to WAV (Ctrl+R)">
                                     <StackPanel Orientation="Horizontal">
-                                        <Ellipse x:Name="RecordDot" Width="8" Height="8" Fill="#F87171" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                        <Ellipse x:Name="RecordDot" Width="8" Height="8" Fill="{DynamicResource RedBrush}" VerticalAlignment="Center" Margin="0,0,6,0"/>
                                         <TextBlock x:Name="RecordLabel" Text="Record" VerticalAlignment="Center"/>
                                     </StackPanel>
                                 </ToggleButton>
-                                <Button x:Name="OpenRecordingsButton" Grid.Column="2" Style="{StaticResource IconButton}" Content="↗" FontSize="15" Click="OpenRecordingsButton_Click" ToolTip="Open recordings folder"/>
+                                <Button x:Name="OpenRecordingsButton" AutomationProperties.Name="Open recordings folder" AutomationProperties.HelpText="Open the AetherSDR recordings folder in File Explorer." Grid.Column="2" Style="{StaticResource IconButton}" Content="↗" FontSize="15" Click="OpenRecordingsButton_Click" ToolTip="Open recordings folder"/>
                             </Grid>
                             <TextBlock x:Name="RecordStatusText" Text="Ready to record" Style="{StaticResource MutedText}" Margin="0,8,0,0"/>
 
                             <TextBlock Text="OUTPUT DEVICE" Style="{StaticResource FieldLabel}" Margin="0,12,0,5"/>
-                            <ComboBox x:Name="AudioDeviceCombo" Style="{StaticResource DarkComboBox}" SelectionChanged="AudioDeviceCombo_SelectionChanged"/>
+                            <ComboBox x:Name="AudioDeviceCombo" AutomationProperties.Name="Audio output device" AutomationProperties.HelpText="Select the audio output device." Style="{StaticResource DarkComboBox}" SelectionChanged="AudioDeviceCombo_SelectionChanged"/>
                         </StackPanel>
                     </Border>
                 </StackPanel>
             </ScrollViewer>
 
             <!-- Center display -->
-            <Border Grid.Column="1" Margin="14,0" Background="#0D131D" BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="1" CornerRadius="12" ClipToBounds="True">
+            <Border x:Name="CenterPanel" Grid.Column="1" Margin="14,0" Background="{DynamicResource CenterPanelBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="12" ClipToBounds="True">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="*"/>
                         <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
-                    <Grid Grid.Row="0" Margin="16,12,16,0">
+                    <Grid x:Name="DisplayHeader" Grid.Row="0" Margin="16,12,16,0">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0">
                             <TextBlock Text="SPECTRUM &amp; WATERFALL" Style="{StaticResource SectionTitle}" Margin="0"/>
-                            <TextBlock Text="Click to tune · Scroll to step · Ctrl+scroll zoom · Double-click recenter" Style="{StaticResource MutedText}" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock x:Name="DisplayHintText" Text="Click to tune · Scroll to step · Ctrl+scroll zoom · Double-click recenter" Style="{StaticResource MutedText}" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
                         </StackPanel>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                             <TextBlock x:Name="SpectrumInfoText" Text="CENTER 99.500 MHz  ·  SPAN 2.048 MHz" Style="{StaticResource MutedText}" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                            <Button x:Name="ZoomOutButton" Content="−" Style="{StaticResource IconButton}" Width="26" Height="26" FontSize="16" Click="ZoomOutButton_Click" ToolTip="Zoom out (Ctrl+-)"/>
+                            <Button x:Name="ZoomOutButton" AutomationProperties.Name="Zoom out" AutomationProperties.HelpText="Zoom out of the spectrum and waterfall." Content="−" Style="{StaticResource IconButton}" Width="26" Height="26" FontSize="16" Click="ZoomOutButton_Click" ToolTip="Zoom out (Ctrl+-)"/>
                             <TextBlock x:Name="ZoomLevelText" Text="1×" Style="{StaticResource MutedText}" FontWeight="SemiBold" Width="34" TextAlignment="Center" VerticalAlignment="Center"/>
-                            <Button x:Name="ZoomInButton" Content="+" Style="{StaticResource IconButton}" Width="26" Height="26" FontSize="16" Click="ZoomInButton_Click" ToolTip="Zoom in (Ctrl++)"/>
-                            <Button x:Name="ZoomResetButton" Content="Reset" Style="{StaticResource SecondaryButton}" Height="26" Padding="8,0" FontSize="11" Margin="4,0,0,0" Click="ZoomResetButton_Click" ToolTip="Reset zoom (Ctrl+0)"/>
+                            <Button x:Name="ZoomInButton" AutomationProperties.Name="Zoom in" AutomationProperties.HelpText="Zoom in on the spectrum and waterfall." Content="+" Style="{StaticResource IconButton}" Width="26" Height="26" FontSize="16" Click="ZoomInButton_Click" ToolTip="Zoom in (Ctrl++)"/>
+                            <Button x:Name="ZoomResetButton" AutomationProperties.Name="Reset zoom" AutomationProperties.HelpText="Reset spectrum and waterfall zoom to full span." Content="Reset" Style="{StaticResource SecondaryButton}" Height="26" Padding="8,0" FontSize="11" Margin="4,0,0,0" Click="ZoomResetButton_Click" ToolTip="Reset zoom (Ctrl+0)"/>
                         </StackPanel>
                     </Grid>
-                    <controls:SdrDisplay x:Name="Display" Grid.Row="1" Margin="0,10,0,0"/>
+                    <controls:SdrDisplay x:Name="Display" AutomationProperties.Name="Spectrum and waterfall display" AutomationProperties.HelpText="Live RF spectrum and waterfall. Click or drag to tune, scroll to step or zoom, double-click to recenter." Grid.Row="1" Margin="0,10,0,0"/>
 
-                    <Border Grid.Row="2" Margin="16,0,16,12" Background="#0C121C" BorderBrush="#1F2B3E" BorderThickness="1" CornerRadius="9" Padding="10,8">
+                    <Border x:Name="DisplayControlsPanel" Grid.Row="2" Margin="16,0,16,12" Background="{DynamicResource DisplayControlsBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="9" Padding="10,8">
                         <Grid>
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto"/>
@@ -417,28 +479,28 @@
                                     <TextBlock Text="COLOR" Style="{StaticResource FieldLabel}" Margin="0"/>
                                     <TextBlock x:Name="SpectrumHueValue" Text="188°" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right"/>
                                 </Grid>
-                                <Slider x:Name="SpectrumHueSlider" Style="{StaticResource DarkSlider}" Minimum="0" Maximum="360" Value="188" SmallChange="1" LargeChange="15" ValueChanged="DisplayAppearanceSlider_ValueChanged"/>
+                                <Slider x:Name="SpectrumHueSlider" AutomationProperties.Name="Spectrum color hue" AutomationProperties.HelpText="Spectrum trace hue from 0 to 360 degrees." Style="{StaticResource DarkSlider}" Minimum="0" Maximum="360" Value="188" SmallChange="1" LargeChange="15" ValueChanged="DisplayAppearanceSlider_ValueChanged"/>
                             </StackPanel>
                             <StackPanel Grid.Row="0" Grid.Column="2" Margin="0,0,10,0">
                                 <Grid>
                                     <TextBlock Text="CONTRAST" Style="{StaticResource FieldLabel}" Margin="0"/>
                                     <TextBlock x:Name="SpectrumContrastValue" Text="1.00×" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right"/>
                                 </Grid>
-                                <Slider x:Name="SpectrumContrastSlider" Style="{StaticResource DarkSlider}" Minimum="0.5" Maximum="2" Value="1" SmallChange="0.05" LargeChange="0.25" ValueChanged="DisplayAppearanceSlider_ValueChanged"/>
+                                <Slider x:Name="SpectrumContrastSlider" AutomationProperties.Name="Spectrum contrast" AutomationProperties.HelpText="Spectrum contrast from 0.5 to 2." Style="{StaticResource DarkSlider}" Minimum="0.5" Maximum="2" Value="1" SmallChange="0.05" LargeChange="0.25" ValueChanged="DisplayAppearanceSlider_ValueChanged"/>
                             </StackPanel>
                             <StackPanel Grid.Row="0" Grid.Column="3" Margin="0,0,10,0">
                                 <Grid>
                                     <TextBlock Text="BRIGHTNESS" Style="{StaticResource FieldLabel}" Margin="0"/>
                                     <TextBlock x:Name="SpectrumBrightnessValue" Text="0%" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right"/>
                                 </Grid>
-                                <Slider x:Name="SpectrumBrightnessSlider" Style="{StaticResource DarkSlider}" Minimum="-100" Maximum="100" Value="0" SmallChange="1" LargeChange="10" ValueChanged="DisplayAppearanceSlider_ValueChanged"/>
+                                <Slider x:Name="SpectrumBrightnessSlider" AutomationProperties.Name="Spectrum brightness" AutomationProperties.HelpText="Spectrum brightness from -100 to 100." Style="{StaticResource DarkSlider}" Minimum="-100" Maximum="100" Value="0" SmallChange="1" LargeChange="10" ValueChanged="DisplayAppearanceSlider_ValueChanged"/>
                             </StackPanel>
                             <StackPanel Grid.Row="0" Grid.Column="4" Margin="0,0,10,0">
                                 <Grid>
                                     <TextBlock Text="SENSITIVITY" Style="{StaticResource FieldLabel}" Margin="0"/>
                                     <TextBlock x:Name="SpectrumSensitivityValue" Text="-100 dB" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right"/>
                                 </Grid>
-                                <Slider x:Name="SpectrumSensitivitySlider" Style="{StaticResource DarkSlider}" Minimum="-100" Maximum="-10" Value="-100" SmallChange="1" LargeChange="10" ValueChanged="DisplayAppearanceSlider_ValueChanged"/>
+                                <Slider x:Name="SpectrumSensitivitySlider" AutomationProperties.Name="Spectrum sensitivity" AutomationProperties.HelpText="Spectrum sensitivity from -100 to -10 dB." Style="{StaticResource DarkSlider}" Minimum="-100" Maximum="-10" Value="-100" SmallChange="1" LargeChange="10" ValueChanged="DisplayAppearanceSlider_ValueChanged"/>
                             </StackPanel>
 
                             <TextBlock Grid.Row="1" Grid.Column="0" Text="WATERFALL" Style="{StaticResource FieldLabel}" Margin="0,8,0,0" VerticalAlignment="Center"/>
@@ -447,46 +509,46 @@
                                     <TextBlock Text="COLOR SHIFT" Style="{StaticResource FieldLabel}" Margin="0"/>
                                     <TextBlock x:Name="WaterfallHueValue" Text="0°" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right"/>
                                 </Grid>
-                                <Slider x:Name="WaterfallHueSlider" Style="{StaticResource DarkSlider}" Minimum="0" Maximum="360" Value="0" SmallChange="1" LargeChange="15" ValueChanged="DisplayAppearanceSlider_ValueChanged"/>
+                                <Slider x:Name="WaterfallHueSlider" AutomationProperties.Name="Waterfall color hue" AutomationProperties.HelpText="Waterfall color hue from 0 to 360 degrees." Style="{StaticResource DarkSlider}" Minimum="0" Maximum="360" Value="0" SmallChange="1" LargeChange="15" ValueChanged="DisplayAppearanceSlider_ValueChanged"/>
                             </StackPanel>
                             <StackPanel Grid.Row="1" Grid.Column="2" Margin="0,8,10,0">
                                 <Grid>
                                     <TextBlock Text="CONTRAST" Style="{StaticResource FieldLabel}" Margin="0"/>
                                     <TextBlock x:Name="WaterfallContrastValue" Text="1.00×" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right"/>
                                 </Grid>
-                                <Slider x:Name="WaterfallContrastSlider" Style="{StaticResource DarkSlider}" Minimum="0.5" Maximum="2" Value="1" SmallChange="0.05" LargeChange="0.25" ValueChanged="DisplayAppearanceSlider_ValueChanged"/>
+                                <Slider x:Name="WaterfallContrastSlider" AutomationProperties.Name="Waterfall contrast" AutomationProperties.HelpText="Waterfall contrast from 0.5 to 2." Style="{StaticResource DarkSlider}" Minimum="0.5" Maximum="2" Value="1" SmallChange="0.05" LargeChange="0.25" ValueChanged="DisplayAppearanceSlider_ValueChanged"/>
                             </StackPanel>
                             <StackPanel Grid.Row="1" Grid.Column="3" Margin="0,8,10,0">
                                 <Grid>
                                     <TextBlock Text="BRIGHTNESS" Style="{StaticResource FieldLabel}" Margin="0"/>
                                     <TextBlock x:Name="WaterfallBrightnessValue" Text="0%" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right"/>
                                 </Grid>
-                                <Slider x:Name="WaterfallBrightnessSlider" Style="{StaticResource DarkSlider}" Minimum="-100" Maximum="100" Value="0" SmallChange="1" LargeChange="10" ValueChanged="DisplayAppearanceSlider_ValueChanged"/>
+                                <Slider x:Name="WaterfallBrightnessSlider" AutomationProperties.Name="Waterfall brightness" AutomationProperties.HelpText="Waterfall brightness from -100 to 100." Style="{StaticResource DarkSlider}" Minimum="-100" Maximum="100" Value="0" SmallChange="1" LargeChange="10" ValueChanged="DisplayAppearanceSlider_ValueChanged"/>
                             </StackPanel>
                             <StackPanel Grid.Row="1" Grid.Column="4" Margin="0,8,10,0">
                                 <Grid>
                                     <TextBlock Text="SENSITIVITY" Style="{StaticResource FieldLabel}" Margin="0"/>
                                     <TextBlock x:Name="WaterfallSensitivityValue" Text="-100 dB" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right"/>
                                 </Grid>
-                                <Slider x:Name="WaterfallSensitivitySlider" Style="{StaticResource DarkSlider}" Minimum="-100" Maximum="-10" Value="-100" SmallChange="1" LargeChange="10" ValueChanged="DisplayAppearanceSlider_ValueChanged"/>
+                                <Slider x:Name="WaterfallSensitivitySlider" AutomationProperties.Name="Waterfall sensitivity" AutomationProperties.HelpText="Waterfall sensitivity from -100 to -10 dB." Style="{StaticResource DarkSlider}" Minimum="-100" Maximum="-10" Value="-100" SmallChange="1" LargeChange="10" ValueChanged="DisplayAppearanceSlider_ValueChanged"/>
                             </StackPanel>
 
-                            <Button x:Name="ResetDisplayButton" Grid.Row="0" Grid.RowSpan="2" Grid.Column="5" Content="↺" Style="{StaticResource IconButton}" Width="30" Height="30" FontSize="16" VerticalAlignment="Center" Click="ResetDisplayButton_Click" ToolTip="Reset spectrum and waterfall appearance"/>
+                            <Button x:Name="ResetDisplayButton" AutomationProperties.Name="Reset display appearance" AutomationProperties.HelpText="Reset spectrum and waterfall color, contrast, brightness, and sensitivity." Grid.Row="0" Grid.RowSpan="2" Grid.Column="5" Content="↺" Style="{StaticResource IconButton}" Width="30" Height="30" FontSize="16" VerticalAlignment="Center" Click="ResetDisplayButton_Click" ToolTip="Reset spectrum and waterfall appearance"/>
                         </Grid>
                     </Border>
                 </Grid>
             </Border>
 
             <!-- Right column -->
-            <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+            <ScrollViewer x:Name="RightPanel" Grid.Column="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
                 <StackPanel Margin="6,0,0,0">
                     <!-- Hardware -->
-                    <Border Style="{StaticResource Card}" Padding="12,6">
+                    <Border x:Name="HardwareCard" Style="{StaticResource Card}" Padding="12,6">
                         <StackPanel>
                             <Grid Margin="0,0,0,6">
                                 <TextBlock Text="HARDWARE" Style="{StaticResource SectionTitle}" Margin="0"/>
-                                <Border HorizontalAlignment="Right" VerticalAlignment="Top" Background="#1B3A49" BorderBrush="#2F6E82" BorderThickness="1" CornerRadius="4" Padding="6,1">
-                                    <TextBlock x:Name="TunerBadgeText" Text="R820T" FontSize="9" FontWeight="Bold" Foreground="{StaticResource AccentBrush}"/>
+                                <Border HorizontalAlignment="Right" VerticalAlignment="Top" Background="{DynamicResource AccentDimBrush}" BorderBrush="{DynamicResource BadgeBorderBrush}" BorderThickness="1" CornerRadius="4" Padding="6,1">
+                                    <TextBlock x:Name="TunerBadgeText" Text="R820T" FontSize="9" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}"/>
                                 </Border>
                             </Grid>
 
@@ -498,11 +560,11 @@
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0">
                                     <TextBlock Text="MANUFACTURER" Style="{StaticResource FieldLabel}" Margin="0,0,0,3"/>
-                                    <ComboBox x:Name="ManufacturerCombo" Style="{StaticResource DarkComboBox}" SelectionChanged="ManufacturerCombo_SelectionChanged"/>
+                                    <ComboBox x:Name="ManufacturerCombo" AutomationProperties.Name="Receiver manufacturer" AutomationProperties.HelpText="Select the SDR manufacturer." Style="{StaticResource DarkComboBox}" SelectionChanged="ManufacturerCombo_SelectionChanged"/>
                                 </StackPanel>
                                 <StackPanel Grid.Column="2">
                                     <TextBlock Text="MODEL" Style="{StaticResource FieldLabel}" Margin="0,0,0,3"/>
-                                    <ComboBox x:Name="ModelCombo" Style="{StaticResource DarkComboBox}" DisplayMemberPath="Model" SelectionChanged="ModelCombo_SelectionChanged"/>
+                                    <ComboBox x:Name="ModelCombo" AutomationProperties.Name="Receiver model" AutomationProperties.HelpText="Select the SDR model." Style="{StaticResource DarkComboBox}" DisplayMemberPath="Model" SelectionChanged="ModelCombo_SelectionChanged"/>
                                 </StackPanel>
                             </Grid>
 
@@ -512,8 +574,8 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <ComboBox x:Name="DeviceCombo" Grid.Column="0" Style="{StaticResource DarkComboBox}" SelectionChanged="DeviceCombo_SelectionChanged"/>
-                                <Button x:Name="RefreshDevicesButton" Grid.Column="1" Style="{StaticResource IconButton}" Content="↻" FontSize="16" Margin="6,0,0,0" Click="RefreshDevicesButton_Click" ToolTip="Refresh device list (F5)"/>
+                                <ComboBox x:Name="DeviceCombo" AutomationProperties.Name="SDR device" AutomationProperties.HelpText="Select the connected SDR device." Grid.Column="0" Style="{StaticResource DarkComboBox}" SelectionChanged="DeviceCombo_SelectionChanged"/>
+                                <Button x:Name="RefreshDevicesButton" AutomationProperties.Name="Refresh devices" AutomationProperties.HelpText="Refresh the SDR device list. F5." Grid.Column="1" Style="{StaticResource IconButton}" Content="↻" FontSize="16" Margin="6,0,0,0" Click="RefreshDevicesButton_Click" ToolTip="Refresh device list (F5)"/>
                             </Grid>
 
                             <Grid Margin="0,6,0,0">
@@ -527,20 +589,20 @@
                                         <TextBlock Text="OPEN RETRIES" Style="{StaticResource FieldLabel}" Margin="0"/>
                                         <TextBlock x:Name="OpenRetriesValue" Text="3" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right"/>
                                     </Grid>
-                                    <Slider x:Name="OpenRetriesSlider" Style="{StaticResource DarkSlider}" Minimum="0" Maximum="10" Value="3" IsSnapToTickEnabled="True" TickFrequency="1" SmallChange="1" LargeChange="1" Margin="0,2,0,0" ValueChanged="OpenRetriesSlider_ValueChanged" ToolTip="Number of retries when the dongle is busy (0-10); applied when the receiver starts"/>
+                                    <Slider x:Name="OpenRetriesSlider" AutomationProperties.Name="Device open retries" AutomationProperties.HelpText="Number of retries when the device is busy, from 0 to 10." Style="{StaticResource DarkSlider}" Minimum="0" Maximum="10" Value="3" IsSnapToTickEnabled="True" TickFrequency="1" SmallChange="1" LargeChange="1" Margin="0,2,0,0" ValueChanged="OpenRetriesSlider_ValueChanged" ToolTip="Number of retries when the dongle is busy (0-10); applied when the receiver starts"/>
                                 </StackPanel>
                                 <StackPanel Grid.Column="2">
                                     <Grid>
                                         <TextBlock Text="OPEN TIMEOUT" Style="{StaticResource FieldLabel}" Margin="0"/>
                                         <TextBlock x:Name="OpenTimeoutValue" Text="2.0 s" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right"/>
                                     </Grid>
-                                    <Slider x:Name="OpenTimeoutSlider" Style="{StaticResource DarkSlider}" Minimum="0.5" Maximum="10" Value="2" IsSnapToTickEnabled="True" TickFrequency="0.5" SmallChange="0.5" LargeChange="0.5" Margin="0,2,0,0" ValueChanged="OpenTimeoutSlider_ValueChanged" ToolTip="Total retry window when the dongle is busy (0.5-10 s); applied when the receiver starts"/>
+                                    <Slider x:Name="OpenTimeoutSlider" AutomationProperties.Name="Device open timeout" AutomationProperties.HelpText="Total retry timeout when the device is busy, from 0.5 to 10 seconds." Style="{StaticResource DarkSlider}" Minimum="0.5" Maximum="10" Value="2" IsSnapToTickEnabled="True" TickFrequency="0.5" SmallChange="0.5" LargeChange="0.5" Margin="0,2,0,0" ValueChanged="OpenTimeoutSlider_ValueChanged" ToolTip="Total retry window when the dongle is busy (0.5-10 s); applied when the receiver starts"/>
                                 </StackPanel>
                             </Grid>
 
                             <Grid Margin="0,4,0,0">
                                 <TextBlock Text="DIRECT SAMPLING" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
-                                <ComboBox x:Name="DirectSamplingCombo" Style="{StaticResource DarkComboBox}" Width="112" HorizontalAlignment="Right" SelectedIndex="0" SelectionChanged="DirectSamplingCombo_SelectionChanged" ToolTip="RTL-SDR direct sampling: Off, I, Q, or Auto (Q branch below 24 MHz)">
+                                <ComboBox x:Name="DirectSamplingCombo" AutomationProperties.Name="Direct sampling" AutomationProperties.HelpText="RTL-SDR direct sampling: Off, I, Q, or Auto." Style="{StaticResource DarkComboBox}" Width="112" HorizontalAlignment="Right" SelectedIndex="0" SelectionChanged="DirectSamplingCombo_SelectionChanged" ToolTip="RTL-SDR direct sampling: Off, I, Q, or Auto (Q branch below 24 MHz)">
                                     <ComboBoxItem Content="Off" Tag="off"/>
                                     <ComboBoxItem Content="I" Tag="i"/>
                                     <ComboBoxItem Content="Q" Tag="q"/>
@@ -550,13 +612,13 @@
 
                             <Grid Margin="0,4,0,0">
                                 <TextBlock Text="CLOCK SOURCE" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
-                                <ComboBox x:Name="ClockSourceCombo" Style="{StaticResource DarkComboBox}" Width="112" HorizontalAlignment="Right" SelectedIndex="0" IsEnabled="False" SelectionChanged="ClockSourceCombo_SelectionChanged" ToolTip="Reference clock source reported by the receiver">
+                                <ComboBox x:Name="ClockSourceCombo" AutomationProperties.Name="Clock source" AutomationProperties.HelpText="Reference clock source reported by the receiver." Style="{StaticResource DarkComboBox}" Width="112" HorizontalAlignment="Right" SelectedIndex="0" IsEnabled="False" SelectionChanged="ClockSourceCombo_SelectionChanged" ToolTip="Reference clock source reported by the receiver">
                                     <ComboBoxItem Content="Internal" Tag="Internal"/>
                                 </ComboBox>
                             </Grid>
 
                             <TextBlock Text="SAMPLE RATE" Style="{StaticResource FieldLabel}" Margin="0,4,0,3"/>
-                            <ComboBox x:Name="SampleRateCombo" Style="{StaticResource DarkComboBox}" SelectionChanged="SampleRateCombo_SelectionChanged" ToolTip="Sample rate: presets or Custom (0.900–3.200 MS/s)">
+                            <ComboBox x:Name="SampleRateCombo" AutomationProperties.Name="Sample rate" AutomationProperties.HelpText="Sample rate presets or Custom, from 0.900 to 3.200 MS/s." Style="{StaticResource DarkComboBox}" SelectionChanged="SampleRateCombo_SelectionChanged" ToolTip="Sample rate: presets or Custom (0.900–3.200 MS/s)">
                                 <ComboBoxItem Content="1.024 MS/s" Tag="1024000"/>
                                 <ComboBoxItem Content="1.536 MS/s" Tag="1536000"/>
                                 <ComboBoxItem Content="2.048 MS/s" Tag="2048000"/>
@@ -569,8 +631,8 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBox x:Name="CustomSampleRateBox" Grid.Column="0" Style="{StaticResource DarkTextBox}" Tag="Custom MS/s, e.g. 1.800" KeyDown="CustomSampleRateBox_KeyDown"/>
-                                <Button x:Name="CustomSampleRateButton" Grid.Column="1" Content="Apply" Style="{StaticResource SecondaryButton}" Margin="8,0,0,0" Click="CustomSampleRateButton_Click" ToolTip="Apply custom sample rate (0.900–3.200 MS/s)"/>
+                                <TextBox x:Name="CustomSampleRateBox" AutomationProperties.Name="Custom sample rate" AutomationProperties.HelpText="Enter a custom sample rate in MS/s between 0.900 and 3.200, then press Enter or Apply." Grid.Column="0" Style="{StaticResource DarkTextBox}" Tag="Custom MS/s, e.g. 1.800" KeyDown="CustomSampleRateBox_KeyDown"/>
+                                <Button x:Name="CustomSampleRateButton" AutomationProperties.Name="Apply custom sample rate" AutomationProperties.HelpText="Apply the custom sample rate in MS/s." Grid.Column="1" Content="Apply" Style="{StaticResource SecondaryButton}" Margin="8,0,0,0" Click="CustomSampleRateButton_Click" ToolTip="Apply custom sample rate (0.900–3.200 MS/s)"/>
                             </Grid>
 
                             <Grid Margin="0,4,0,0">
@@ -578,16 +640,16 @@
                                 <TextBlock x:Name="GainValue" Text="Auto" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right"/>
                             </Grid>
                             <Grid Margin="0,2,0,0">
-                                <TextBlock Text="Auto gain" FontSize="12" Foreground="{StaticResource TextBrush}" VerticalAlignment="Center"/>
-                                <CheckBox x:Name="AutoGainSwitch" Style="{StaticResource ToggleSwitch}" HorizontalAlignment="Right" IsChecked="True" Checked="AutoGainSwitch_Changed" Unchecked="AutoGainSwitch_Changed"/>
+                                <TextBlock Text="Auto gain" FontSize="12" Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center"/>
+                                <CheckBox x:Name="AutoGainSwitch" AutomationProperties.Name="Auto gain" AutomationProperties.HelpText="Automatically control tuner gain." Style="{StaticResource ToggleSwitch}" HorizontalAlignment="Right" IsChecked="True" Checked="AutoGainSwitch_Changed" Unchecked="AutoGainSwitch_Changed"/>
                             </Grid>
-                            <Slider x:Name="GainSlider" Style="{StaticResource DarkSlider}" Minimum="0" Maximum="28" Value="14" IsSnapToTickEnabled="True" TickFrequency="1" IsEnabled="False" Margin="0,4,0,0" ValueChanged="GainSlider_ValueChanged"/>
+                            <Slider x:Name="GainSlider" AutomationProperties.Name="Tuner gain" AutomationProperties.HelpText="Manual tuner gain from 0 to 28." Style="{StaticResource DarkSlider}" Minimum="0" Maximum="28" Value="14" IsSnapToTickEnabled="True" TickFrequency="1" IsEnabled="False" Margin="0,4,0,0" ValueChanged="GainSlider_ValueChanged"/>
 
                             <Grid Margin="0,4,0,0">
                                 <TextBlock Text="PPM CORRECTION" Style="{StaticResource FieldLabel}" Margin="0"/>
                                 <TextBlock x:Name="PpmValue" Text="0 ppm" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right"/>
                             </Grid>
-                            <Slider x:Name="PpmSlider" Style="{StaticResource DarkSlider}" Minimum="-100" Maximum="100" Value="0" IsSnapToTickEnabled="True" TickFrequency="1" SmallChange="1" LargeChange="5" ValueChanged="PpmSlider_ValueChanged"/>
+                            <Slider x:Name="PpmSlider" AutomationProperties.Name="PPM correction" AutomationProperties.HelpText="Frequency correction from -100 to +100 parts per million." Style="{StaticResource DarkSlider}" Minimum="-100" Maximum="100" Value="0" IsSnapToTickEnabled="True" TickFrequency="1" SmallChange="1" LargeChange="5" ValueChanged="PpmSlider_ValueChanged"/>
 
                             <Grid Margin="0,2,0,0">
                                 <Grid.RowDefinitions>
@@ -599,12 +661,12 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Row="0" Grid.Column="0" Text="RTL AGC" FontSize="12" Foreground="{StaticResource TextBrush}" VerticalAlignment="Center" Margin="0,0,0,8"/>
-                                <CheckBox x:Name="RtlAgcSwitch" Grid.Row="0" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,8" Checked="RtlAgcSwitch_Changed" Unchecked="RtlAgcSwitch_Changed" ToolTip="Enable the RTL2832U digital AGC"/>
-                                <TextBlock Grid.Row="1" Grid.Column="0" Text="Bias-T" FontSize="12" Foreground="{StaticResource TextBrush}" VerticalAlignment="Center" Margin="0,0,0,8"/>
-                                <CheckBox x:Name="BiasTeeSwitch" Grid.Row="1" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,8" IsEnabled="False" Checked="BiasTeeSwitch_Changed" Unchecked="BiasTeeSwitch_Changed" ToolTip="Not supported by this dongle"/>
-                                <TextBlock Grid.Row="2" Grid.Column="0" Text="Swap I/Q" FontSize="12" Foreground="{StaticResource TextBrush}" VerticalAlignment="Center"/>
-                                <CheckBox x:Name="SwapIqSwitch" Grid.Row="2" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Checked="SwapIqSwitch_Changed" Unchecked="SwapIqSwitch_Changed" ToolTip="Swap I and Q to correct a mirrored spectrum (conjugate)"/>
+                                <TextBlock Grid.Row="0" Grid.Column="0" Text="RTL AGC" FontSize="12" Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" Margin="0,0,0,8"/>
+                                <CheckBox x:Name="RtlAgcSwitch" AutomationProperties.Name="RTL AGC" AutomationProperties.HelpText="Enable the RTL2832U digital automatic gain control." Grid.Row="0" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,8" Checked="RtlAgcSwitch_Changed" Unchecked="RtlAgcSwitch_Changed" ToolTip="Enable the RTL2832U digital AGC"/>
+                                <TextBlock Grid.Row="1" Grid.Column="0" Text="Bias-T" FontSize="12" Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" Margin="0,0,0,8"/>
+                                <CheckBox x:Name="BiasTeeSwitch" AutomationProperties.Name="Bias-T" AutomationProperties.HelpText="Supply 5 volts on the antenna port for an external LNA on supported dongles." Grid.Row="1" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,8" IsEnabled="False" Checked="BiasTeeSwitch_Changed" Unchecked="BiasTeeSwitch_Changed" ToolTip="Not supported by this dongle"/>
+                                <TextBlock Grid.Row="2" Grid.Column="0" Text="Swap I/Q" FontSize="12" Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center"/>
+                                <CheckBox x:Name="SwapIqSwitch" AutomationProperties.Name="Swap I/Q" AutomationProperties.HelpText="Swap I and Q to correct a mirrored spectrum." Grid.Row="2" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Checked="SwapIqSwitch_Changed" Unchecked="SwapIqSwitch_Changed" ToolTip="Swap I and Q to correct a mirrored spectrum (conjugate)"/>
                             </Grid>
 
                             <TextBlock x:Name="TunerInfoText" Text="Tuner: Rafael Micro R820T · 29 gain steps" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,2,0,0"/>
@@ -612,7 +674,7 @@
                     </Border>
 
                     <!-- Bands -->
-                    <Border Style="{StaticResource Card}" Padding="12,8">
+                    <Border x:Name="BandPresetsCard" Style="{StaticResource Card}" Padding="12,8">
                         <StackPanel>
                             <TextBlock Text="BAND PRESETS" Style="{StaticResource SectionTitle}" Margin="0,0,0,8"/>
                             <UniformGrid x:Name="BandsPanel" Columns="2" Margin="0,0,-6,-4"/>
@@ -620,7 +682,7 @@
                     </Border>
 
                     <!-- Scanner -->
-                    <Border Style="{StaticResource Card}" Padding="12,8">
+                    <Border x:Name="BandScannerCard" Style="{StaticResource Card}" Padding="12,8">
                         <StackPanel>
                             <TextBlock Text="BAND SCANNER" Style="{StaticResource SectionTitle}"/>
                             <TextBlock x:Name="ScanInfoText" Text="FM Broadcast · 87.5 – 108.0 MHz · 100 kHz step" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,8"/>
@@ -629,7 +691,7 @@
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
-                                <ToggleButton x:Name="ScanToggle" Grid.Column="0" Style="{StaticResource ScanToggle}" Content="Start Scan" MinWidth="104" Checked="ScanToggle_Changed" Unchecked="ScanToggle_Changed"/>
+                                <ToggleButton x:Name="ScanToggle" AutomationProperties.HelpText="Start or stop scanning the selected band for signals above squelch." Grid.Column="0" Style="{StaticResource ScanToggle}" Content="Start Scan" MinWidth="104" Checked="ScanToggle_Changed" Unchecked="ScanToggle_Changed"/>
                                 <TextBlock x:Name="ScanStatusText" Grid.Column="1" Text="Idle" Style="{StaticResource MutedText}" Margin="10,0,0,0" VerticalAlignment="Center"/>
                             </Grid>
                             <TextBlock Text="Stops on signals above squelch, or above -55 dBFS when squelch is off." Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,8,0,0"/>
@@ -640,7 +702,7 @@
         </Grid>
 
         <!-- Status bar -->
-        <Border Grid.Row="2" Background="#0A0E15" BorderBrush="#1A2434" BorderThickness="0,1,0,0" Padding="18,0">
+        <Border x:Name="StatusBar" Grid.Row="2" Background="{DynamicResource StatusBarBrush}" BorderBrush="{DynamicResource StatusBarBorderBrush}" BorderThickness="0,1,0,0" Padding="18,0">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
@@ -653,9 +715,78 @@
             </Grid>
         </Border>
 
+        <!-- Mini mode -->
+        <Grid x:Name="MiniView" Grid.RowSpan="3" Background="{DynamicResource MiniViewBackgroundBrush}" Visibility="Collapsed" Panel.ZIndex="5">
+            <Border Margin="12" Background="{DynamicResource CenterPanelBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="12" Padding="14">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <Grid Grid.Row="0">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="AETHER" FontSize="15" FontWeight="Bold" Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center"/>
+                            <TextBlock Text="SDR" FontSize="15" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" Margin="4,0,0,0" VerticalAlignment="Center"/>
+                            <Border Background="{DynamicResource PillBrush}" BorderBrush="{DynamicResource PillBorderBrush}" BorderThickness="1" CornerRadius="10" Padding="8,3" Margin="10,0,0,0" VerticalAlignment="Center">
+                                <TextBlock x:Name="MiniLiveStatusText" Text="STOPPED" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource MutedBrush}"/>
+                            </Border>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                            <Button x:Name="MiniAlwaysOnTopButton" AutomationProperties.HelpText="Toggle always on top in mini mode." Content="Top" Style="{StaticResource SecondaryButton}" Height="26" Padding="8,0" FontSize="10.5" Margin="0,0,6,0" Click="MiniAlwaysOnTopButton_Click" ToolTip="Toggle always on top"/>
+                            <Button x:Name="MiniRestoreButton" AutomationProperties.HelpText="Exit mini mode and restore the full window. Escape." Content="Restore" Style="{StaticResource SecondaryButton}" Height="26" Padding="8,0" FontSize="10.5" Click="MiniRestoreButton_Click" ToolTip="Exit mini mode (Esc)"/>
+                        </StackPanel>
+                    </Grid>
+                    <StackPanel Grid.Row="1" Orientation="Horizontal" VerticalAlignment="Bottom" Margin="0,8,0,0">
+                        <TextBlock x:Name="MiniFrequencyReadout" Text="99.500 000" FontFamily="Consolas" FontSize="30" FontWeight="Bold" Foreground="{DynamicResource TextBrush}"/>
+                        <TextBlock Text="MHz" FontSize="11" Foreground="{DynamicResource MutedBrush}" Margin="6,0,0,6" VerticalAlignment="Bottom"/>
+                        <TextBlock x:Name="MiniModeText" Text="WFM · 200 kHz" Style="{StaticResource MutedText}" Margin="12,0,0,6" VerticalAlignment="Bottom"/>
+                    </StackPanel>
+                    <Grid Grid.Row="2" Margin="0,10,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBox x:Name="MiniFrequencyEntry" AutomationProperties.Name="Mini frequency entry" AutomationProperties.HelpText="Enter a frequency in MHz for mini mode." Grid.Column="0" Style="{StaticResource DarkTextBox}" Tag="Go to MHz, e.g. 99.500" KeyDown="MiniFrequencyEntry_KeyDown"/>
+                        <Button x:Name="MiniTuneButton" AutomationProperties.HelpText="Tune mini mode to the frequency entered in MHz." Grid.Column="1" Content="Tune" Style="{StaticResource SecondaryButton}" Margin="8,0,0,0" Click="MiniTuneButton_Click"/>
+                        <Button x:Name="MiniStartStopButton" AutomationProperties.HelpText="Start or stop the receiver from mini mode." Grid.Column="2" Content="Stop" Style="{StaticResource DangerButton}" Margin="8,0,0,0" Click="MiniStartStopButton_Click"/>
+                    </Grid>
+                    <Grid Grid.Row="3" Margin="0,10,0,0">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button x:Name="MiniStepDownButton" AutomationProperties.Name="Step frequency down" AutomationProperties.HelpText="Step the VFO down in mini mode." Content="−" Style="{StaticResource IconButton}" Width="28" Height="28" FontSize="15" Click="MiniStepDownButton_Click" ToolTip="Step down"/>
+                            <Button x:Name="MiniStepUpButton" AutomationProperties.Name="Step frequency up" AutomationProperties.HelpText="Step the VFO up in mini mode." Content="+" Style="{StaticResource IconButton}" Width="28" Height="28" FontSize="15" Margin="6,0,0,0" Click="MiniStepUpButton_Click" ToolTip="Step up"/>
+                            <TextBlock x:Name="MiniSignalText" Text="-100.0 dBFS" Style="{StaticResource ValueLabel}" Margin="12,0,0,0" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="MiniStatusText" Text="2.048 MS/s" Style="{StaticResource MutedText}" Margin="12,0,0,0" VerticalAlignment="Center"/>
+                        </StackPanel>
+                        <TextBlock Text="F11 full screen · Esc restore" Style="{StaticResource MutedText}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                    </Grid>
+                </Grid>
+            </Border>
+        </Grid>
+
+        <!-- Full-screen HUD -->
+        <Grid x:Name="FullScreenOverlay" Grid.RowSpan="3" Visibility="Collapsed" Panel.ZIndex="20">
+            <Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="18" Background="{DynamicResource FullScreenHudBackgroundBrush}" BorderBrush="{DynamicResource FullScreenHudBorderBrush}" BorderThickness="1" CornerRadius="10" Padding="14,10">
+                <StackPanel>
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock x:Name="FullScreenFrequencyText" Text="99.500 000" FontFamily="Consolas" FontSize="26" FontWeight="Bold" Foreground="{DynamicResource TextBrush}"/>
+                        <TextBlock Text="MHz" FontSize="11" Foreground="{DynamicResource MutedBrush}" Margin="6,0,0,5" VerticalAlignment="Bottom"/>
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                        <TextBlock x:Name="FullScreenModeText" Text="WFM · 200 kHz" Style="{StaticResource MutedText}"/>
+                        <TextBlock x:Name="FullScreenSignalText" Text="-100.0 dBFS" Style="{StaticResource ValueLabel}" Margin="12,0,0,0"/>
+                        <TextBlock x:Name="FullScreenStatusText" Text="STOPPED" Style="{StaticResource MutedText}" Margin="12,0,0,0"/>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+            <Button x:Name="ExitFullScreenButton" AutomationProperties.Name="Exit full screen" AutomationProperties.HelpText="Exit full screen and restore the normal window. F11 or Escape." Content="Exit full screen (F11)" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="18" Height="30" Padding="10,0" FontSize="11" Click="ExitFullScreenButton_Click" ToolTip="Exit full screen (F11 or Esc)"/>
+        </Grid>
+
         <!-- Toast -->
-        <Border x:Name="ToastBorder" Grid.RowSpan="3" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,44" Background="#1A2434" BorderBrush="#2A3A52" BorderThickness="1" CornerRadius="10" Padding="14,9" Opacity="0" IsHitTestVisible="False">
-            <TextBlock x:Name="ToastText" Text="" FontSize="12" Foreground="{StaticResource TextBrush}"/>
+        <Border x:Name="ToastBorder" Grid.RowSpan="3" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,44" Background="{DynamicResource ToastBackgroundBrush}" BorderBrush="{DynamicResource ToastBorderBrush}" BorderThickness="1" CornerRadius="10" Padding="14,9" Opacity="0" IsHitTestVisible="False">
+            <TextBlock x:Name="ToastText" Text="" FontSize="12" Foreground="{DynamicResource TextBrush}"/>
         </Border>
     </Grid>
 </Window>

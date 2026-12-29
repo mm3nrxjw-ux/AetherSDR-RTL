@@ -1,11 +1,15 @@
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Automation.Peers;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using AetherSdr.App.Rendering;
+using AetherSdr.App.Themes;
 using AetherSdr.Core.Engine;
+using AetherSdr.Core.Settings;
 
 namespace AetherSdr.App.Controls;
 
@@ -27,29 +31,28 @@ public sealed class SdrDisplay : FrameworkElement
     public const double MinZoom = 1.0;
     public const double MaxZoom = 32.0;
 
-    private static readonly Brush BackgroundBrush = Freeze(new SolidColorBrush(Color.FromRgb(10, 16, 25)));
-    private static readonly Brush SpectrumBackgroundBrush = Freeze(new LinearGradientBrush(
-        Color.FromRgb(14, 23, 37), Color.FromRgb(9, 15, 24), new Point(0, 0), new Point(0, 1)));
-    private static readonly Brush AmberBrush = Freeze(new SolidColorBrush(Color.FromRgb(255, 180, 84)));
-    private static readonly Brush AmberTextBrush = Freeze(new SolidColorBrush(Color.FromRgb(255, 217, 168)));
-    private static readonly Brush AmberPillBrush = Freeze(new SolidColorBrush(Color.FromRgb(26, 20, 8)));
-    private static readonly Brush MutedBrush = Freeze(new SolidColorBrush(Color.FromRgb(94, 109, 133)));
-    private static readonly Brush AxisBrush = Freeze(new SolidColorBrush(Color.FromRgb(132, 148, 173)));
-    private static readonly Brush TooltipBrush = Freeze(new SolidColorBrush(Color.FromRgb(14, 22, 36)));
-    private static readonly Brush TooltipTextBrush = Freeze(new SolidColorBrush(Color.FromRgb(232, 239, 249)));
-    private static readonly Brush StoppedOverlayBrush = Freeze(new SolidColorBrush(Color.FromArgb(165, 6, 10, 16)));
-    private static readonly Brush StoppedTitleBrush = Freeze(new SolidColorBrush(Color.FromRgb(232, 239, 249)));
-    private static readonly Brush StoppedSubtitleBrush = Freeze(new SolidColorBrush(Color.FromRgb(132, 148, 173)));
-    private static readonly Pen GridPen = Freeze(new Pen(new SolidColorBrush(Color.FromArgb(16, 255, 255, 255)), 1));
-    private static readonly Pen VerticalGridPen = Freeze(new Pen(new SolidColorBrush(Color.FromArgb(12, 255, 255, 255)), 1));
-    private static readonly Pen CenterPen = Freeze(new Pen(new SolidColorBrush(Color.FromArgb(34, 255, 255, 255)), 1) { DashStyle = DashStyles.Dash });
-    private static readonly Pen VfoPen = Freeze(new Pen(AmberBrush, 1.5));
-    private static readonly Pen VfoBandPen = Freeze(new Pen(new SolidColorBrush(Color.FromArgb(70, 255, 180, 84)), 1));
-    private static readonly Brush VfoBandBrush = Freeze(new SolidColorBrush(Color.FromArgb(20, 255, 180, 84)));
-    private static readonly Pen WaterfallBorderPen = Freeze(new Pen(new SolidColorBrush(Color.FromArgb(18, 255, 255, 255)), 1));
-    private static readonly Pen HoverPen = Freeze(new Pen(new SolidColorBrush(Color.FromArgb(70, 255, 255, 255)), 1) { DashStyle = DashStyles.Dash });
-    private static readonly Pen TooltipBorderPen = Freeze(new Pen(new SolidColorBrush(Color.FromRgb(42, 58, 82)), 1));
-    private static readonly Pen PillBorderPen = Freeze(new Pen(new SolidColorBrush(Color.FromArgb(150, 255, 180, 84)), 1));
+    private Brush _backgroundBrush = Brushes.Black;
+    private Brush _spectrumBackgroundBrush = Brushes.Black;
+    private Brush _amberBrush = Brushes.Orange;
+    private Brush _amberTextBrush = Brushes.Orange;
+    private Brush _amberPillBrush = Brushes.Black;
+    private Brush _mutedBrush = Brushes.Gray;
+    private Brush _axisBrush = Brushes.Gray;
+    private Brush _tooltipBrush = Brushes.Black;
+    private Brush _tooltipTextBrush = Brushes.White;
+    private Brush _stoppedOverlayBrush = Brushes.Black;
+    private Brush _stoppedTitleBrush = Brushes.White;
+    private Brush _stoppedSubtitleBrush = Brushes.Gray;
+    private Pen _gridPen = new(Brushes.Transparent, 1);
+    private Pen _verticalGridPen = new(Brushes.Transparent, 1);
+    private Pen _centerPen = new(Brushes.Transparent, 1);
+    private Pen _vfoPen = new(Brushes.Orange, 1.5);
+    private Pen _vfoBandPen = new(Brushes.Transparent, 1);
+    private Brush _vfoBandBrush = Brushes.Transparent;
+    private Pen _waterfallBorderPen = new(Brushes.Transparent, 1);
+    private Pen _hoverPen = new(Brushes.Transparent, 1);
+    private Pen _tooltipBorderPen = new(Brushes.Transparent, 1);
+    private Pen _pillBorderPen = new(Brushes.Transparent, 1);
     private static readonly Typeface UiTypeface = new(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
     private static readonly Typeface UiBoldTypeface = new(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
     private static readonly Typeface MonoTypeface = new(new FontFamily("Consolas"), FontStyles.Normal, FontWeights.Bold, FontStretches.Normal);
@@ -104,11 +107,46 @@ public sealed class SdrDisplay : FrameworkElement
         Cursor = Cursors.Cross;
         RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.Linear);
         _waterfallBitmap = new WriteableBitmap(WaterfallWidth, WaterfallHeight, 96, 96, PixelFormats.Bgra32, null);
+        ApplyTheme();
+        ClearWaterfall();
+    }
+
+    public void ApplyTheme()
+    {
+        _backgroundBrush = ThemeManager.GetBrush("DisplayBackgroundBrush");
+        _spectrumBackgroundBrush = Freeze(new LinearGradientBrush(
+            ThemeManager.GetColor("DisplaySpectrumTopColor"),
+            ThemeManager.GetColor("DisplaySpectrumBottomColor"),
+            new Point(0, 0),
+            new Point(0, 1)));
+        _amberBrush = ThemeManager.GetBrush("AmberBrush");
+        _amberTextBrush = ThemeManager.GetBrush("DisplayAmberTextBrush");
+        _amberPillBrush = ThemeManager.GetBrush("DisplayAmberPillBrush");
+        _mutedBrush = ThemeManager.GetBrush("MutedBrush");
+        _axisBrush = ThemeManager.GetBrush("DisplayAxisBrush");
+        _tooltipBrush = ThemeManager.GetBrush("DisplayTooltipBackgroundBrush");
+        _tooltipTextBrush = ThemeManager.GetBrush("DisplayTooltipTextBrush");
+        _stoppedOverlayBrush = ThemeManager.GetBrush("DisplayStoppedOverlayBrush");
+        _stoppedTitleBrush = ThemeManager.GetBrush("DisplayStoppedTitleBrush");
+        _stoppedSubtitleBrush = ThemeManager.GetBrush("DisplayStoppedSubtitleBrush");
+        _gridPen = Freeze(new Pen(ThemeManager.GetBrush("DisplayGridBrush"), 1));
+        _verticalGridPen = Freeze(new Pen(ThemeManager.GetBrush("DisplayVerticalGridBrush"), 1));
+        _centerPen = Freeze(new Pen(ThemeManager.GetBrush("DisplayCenterBrush"), 1) { DashStyle = DashStyles.Dash });
+        _vfoPen = Freeze(new Pen(_amberBrush, 1.5));
+        _vfoBandPen = Freeze(new Pen(ThemeManager.GetBrush("DisplayVfoBandBrush"), 1));
+        _vfoBandBrush = ThemeManager.GetBrush("DisplayVfoBandBrush");
+        _waterfallBorderPen = Freeze(new Pen(ThemeManager.GetBrush("DisplayWaterfallBorderBrush"), 1));
+        _hoverPen = Freeze(new Pen(ThemeManager.GetBrush("DisplayHoverBrush"), 1) { DashStyle = DashStyles.Dash });
+        _tooltipBorderPen = Freeze(new Pen(ThemeManager.GetBrush("DisplayTooltipBorderBrush"), 1));
+        _pillBorderPen = Freeze(new Pen(ThemeManager.GetBrush("DisplayPillBorderBrush"), 1));
+        _stoppedTitle = null;
+        _stoppedSubtitle = null;
+        _hoverLabel = null;
         RebuildSpectrumBrushes();
         RebuildDbLabels();
         RebuildFrequencyLabels();
         RebuildVfoLabel();
-        ClearWaterfall();
+        InvalidateVisual();
     }
 
     public event Action<double>? TuneRequested;
@@ -122,6 +160,10 @@ public sealed class SdrDisplay : FrameworkElement
     public double MinFrequencyHz { get; set; } = 24_000_000;
 
     public double ZoomFactor => _zoom;
+
+    public WheelBehavior MouseWheelMode { get; set; } = WheelBehavior.SelectedStep;
+
+    protected override AutomationPeer OnCreateAutomationPeer() => new SdrDisplayAutomationPeer(this);
 
     public double ViewSpanHz => _viewSpanHz;
 
@@ -370,7 +412,7 @@ public sealed class SdrDisplay : FrameworkElement
         }
 
         dc.PushClip(new RectangleGeometry(new Rect(0, 0, width, height), 12, 12));
-        dc.DrawRectangle(BackgroundBrush, null, new Rect(0, 0, width, height));
+        dc.DrawRectangle(_backgroundBrush, null, new Rect(0, 0, width, height));
 
         var plotWidth = Math.Max(10, width - LeftMargin - RightMargin);
         var plotHeight = Math.Max(10, height - TopMargin - BottomMargin);
@@ -380,7 +422,7 @@ public sealed class SdrDisplay : FrameworkElement
         _spectrumRect = new Rect(LeftMargin, TopMargin, plotWidth, spectrumHeight);
         _waterfallRect = new Rect(LeftMargin, TopMargin + spectrumHeight + Gap, plotWidth, waterfallHeight);
 
-        dc.DrawRectangle(SpectrumBackgroundBrush, null, _spectrumRect);
+        dc.DrawRectangle(_spectrumBackgroundBrush, null, _spectrumRect);
 
         DrawGrid(dc);
         DrawWaterfall(dc);
@@ -402,7 +444,7 @@ public sealed class SdrDisplay : FrameworkElement
         for (var i = 0; i < _gridDbValues.Length; i++)
         {
             var y = MapDbToY(_gridDbValues[i]);
-            dc.DrawLine(GridPen, new Point(_spectrumRect.Left, y), new Point(_spectrumRect.Right, y));
+            dc.DrawLine(_gridPen, new Point(_spectrumRect.Left, y), new Point(_spectrumRect.Right, y));
             var label = _dbLabels[i];
             dc.DrawText(label, new Point(_spectrumRect.Left - 8 - label.Width, y - label.Height / 2));
         }
@@ -410,14 +452,14 @@ public sealed class SdrDisplay : FrameworkElement
         for (var i = 0; i < 7; i++)
         {
             var x = _spectrumRect.Left + _spectrumRect.Width * i / 6.0;
-            dc.DrawLine(VerticalGridPen, new Point(x, _spectrumRect.Top), new Point(x, _spectrumRect.Bottom));
-            dc.DrawLine(VerticalGridPen, new Point(x, _waterfallRect.Top), new Point(x, _waterfallRect.Bottom));
+            dc.DrawLine(_verticalGridPen, new Point(x, _spectrumRect.Top), new Point(x, _spectrumRect.Bottom));
+            dc.DrawLine(_verticalGridPen, new Point(x, _waterfallRect.Top), new Point(x, _waterfallRect.Bottom));
         }
 
         var centerX = XFromFrequency(_centerFrequency);
         if (centerX >= _spectrumRect.Left && centerX <= _spectrumRect.Right)
         {
-            dc.DrawLine(CenterPen, new Point(centerX, _spectrumRect.Top), new Point(centerX, _spectrumRect.Bottom));
+            dc.DrawLine(_centerPen, new Point(centerX, _spectrumRect.Top), new Point(centerX, _spectrumRect.Bottom));
         }
     }
 
@@ -426,7 +468,7 @@ public sealed class SdrDisplay : FrameworkElement
         dc.PushClip(new RectangleGeometry(_waterfallRect));
         dc.DrawImage(_waterfallBitmap, _waterfallRect);
         dc.Pop();
-        dc.DrawRectangle(null, WaterfallBorderPen, _waterfallRect);
+        dc.DrawRectangle(null, _waterfallBorderPen, _waterfallRect);
     }
 
     private void DrawSpectrum(DrawingContext dc)
@@ -525,9 +567,9 @@ public sealed class SdrDisplay : FrameworkElement
         var bandLeft = Math.Clamp(x - bandWidth / 2.0, _spectrumRect.Left, _spectrumRect.Right);
         var bandRight = Math.Clamp(x + bandWidth / 2.0, _spectrumRect.Left, _spectrumRect.Right);
 
-        dc.DrawRectangle(VfoBandBrush, VfoBandPen, new Rect(bandLeft, _spectrumRect.Top, Math.Max(1, bandRight - bandLeft), _spectrumRect.Height));
-        dc.DrawRectangle(VfoBandBrush, VfoBandPen, new Rect(bandLeft, _waterfallRect.Top, Math.Max(1, bandRight - bandLeft), _waterfallRect.Height));
-        dc.DrawLine(VfoPen, new Point(x, _spectrumRect.Top), new Point(x, _waterfallRect.Bottom));
+        dc.DrawRectangle(_vfoBandBrush, _vfoBandPen, new Rect(bandLeft, _spectrumRect.Top, Math.Max(1, bandRight - bandLeft), _spectrumRect.Height));
+        dc.DrawRectangle(_vfoBandBrush, _vfoBandPen, new Rect(bandLeft, _waterfallRect.Top, Math.Max(1, bandRight - bandLeft), _waterfallRect.Height));
+        dc.DrawLine(_vfoPen, new Point(x, _spectrumRect.Top), new Point(x, _waterfallRect.Bottom));
 
         var handle = new StreamGeometry();
         using (var ctx = handle.Open())
@@ -538,7 +580,7 @@ public sealed class SdrDisplay : FrameworkElement
         }
 
         handle.Freeze();
-        dc.DrawGeometry(AmberBrush, null, handle);
+        dc.DrawGeometry(_amberBrush, null, handle);
 
         if (_vfoLabel != null)
         {
@@ -547,7 +589,7 @@ public sealed class SdrDisplay : FrameworkElement
             var pillX = Math.Clamp(x - pillWidth / 2.0, _spectrumRect.Left + 2, _spectrumRect.Right - pillWidth - 2);
             var pillY = _spectrumRect.Top + 8;
             var pillRect = new Rect(pillX, pillY, pillWidth, pillHeight);
-            dc.DrawRoundedRectangle(AmberPillBrush, PillBorderPen, pillRect, 6, 6);
+            dc.DrawRoundedRectangle(_amberPillBrush, _pillBorderPen, pillRect, 6, 6);
             dc.DrawText(_vfoLabel, new Point(pillX + 7, pillY + 3));
         }
     }
@@ -557,10 +599,10 @@ public sealed class SdrDisplay : FrameworkElement
         if (!_hoverActive || _hoverLabel == null) return;
         if (_hoverX < _plotRect.Left || _hoverX > _plotRect.Right) return;
 
-        dc.DrawLine(HoverPen, new Point(_hoverX, _spectrumRect.Top), new Point(_hoverX, _waterfallRect.Bottom));
+        dc.DrawLine(_hoverPen, new Point(_hoverX, _spectrumRect.Top), new Point(_hoverX, _waterfallRect.Bottom));
         if (_hoverY >= _spectrumRect.Top && _hoverY <= _spectrumRect.Bottom)
         {
-            dc.DrawLine(HoverPen, new Point(_spectrumRect.Left, _hoverY), new Point(_spectrumRect.Right, _hoverY));
+            dc.DrawLine(_hoverPen, new Point(_spectrumRect.Left, _hoverY), new Point(_spectrumRect.Right, _hoverY));
         }
 
         var boxWidth = _hoverLabel.Width + 14;
@@ -573,7 +615,7 @@ public sealed class SdrDisplay : FrameworkElement
         boxY = Math.Clamp(boxY, 8, Math.Max(8, ActualHeight - boxHeight - 8));
 
         var rect = new Rect(boxX, boxY, boxWidth, boxHeight);
-        dc.DrawRoundedRectangle(TooltipBrush, TooltipBorderPen, rect, 6, 6);
+        dc.DrawRoundedRectangle(_tooltipBrush, _tooltipBorderPen, rect, 6, 6);
         dc.DrawText(_hoverLabel, new Point(boxX + 7, boxY + 4));
     }
 
@@ -595,9 +637,9 @@ public sealed class SdrDisplay : FrameworkElement
 
     private void DrawStoppedOverlay(DrawingContext dc)
     {
-        dc.DrawRectangle(StoppedOverlayBrush, null, _plotRect);
-        _stoppedTitle ??= MakeText("RECEIVER STOPPED", 18, StoppedTitleBrush, UiBoldTypeface);
-        _stoppedSubtitle ??= MakeText("Press Start Receiver to resume", 11.5, StoppedSubtitleBrush, UiTypeface);
+        dc.DrawRectangle(_stoppedOverlayBrush, null, _plotRect);
+        _stoppedTitle ??= MakeText("RECEIVER STOPPED", 18, _stoppedTitleBrush, UiBoldTypeface);
+        _stoppedSubtitle ??= MakeText("Press Start Receiver to resume", 11.5, _stoppedSubtitleBrush, UiTypeface);
         var centerX = _plotRect.Left + _plotRect.Width / 2.0;
         var centerY = _plotRect.Top + _plotRect.Height / 2.0;
         dc.DrawText(_stoppedTitle, new Point(centerX - _stoppedTitle.Width / 2.0, centerY - _stoppedTitle.Height - 4));
@@ -665,6 +707,11 @@ public sealed class SdrDisplay : FrameworkElement
         var brightness = _spectrumBrightness / 100.0;
         var value = Math.Clamp(1.0 + brightness * 0.8, 0.15, 1.0);
         var saturation = Math.Clamp(0.70 * contrast, 0.10, 1.0);
+        if (ThemeManager.Current == AppTheme.Light)
+        {
+            value = Math.Clamp(value * 0.55, 0.15, 0.55);
+            saturation = Math.Clamp(0.85 * contrast, 0.20, 1.0);
+        }
         var trace = ColorMath.HsvToRgb(hue, saturation, value);
         var peak = ColorMath.HsvToRgb(hue + 20.0, Math.Clamp(saturation * 0.65, 0.05, 1.0), Math.Clamp(value, 0.2, 1.0));
         var fillTopAlpha = (byte)Math.Clamp(78.0 * contrast * (0.55 + 0.45 * value), 8.0, 200.0);
@@ -712,7 +759,7 @@ public sealed class SdrDisplay : FrameworkElement
             var text = _sPointsScale
                 ? SignalScale.FormatSPoints(db)
                 : i == 5 ? "0 dBFS" : $"{db:0}";
-            labels[i] = MakeText(text, 10, MutedBrush, UiTypeface);
+            labels[i] = MakeText(text, 10, _mutedBrush, UiTypeface);
         }
 
         _gridDbValues = values;
@@ -727,7 +774,7 @@ public sealed class SdrDisplay : FrameworkElement
         {
             var offset = (i / 6.0 - 0.5) * _viewSpanHz;
             var frequencyMHz = (_viewCenterFrequency + offset) / 1e6;
-            labels[i] = MakeText(frequencyMHz.ToString($"F{decimals}", CultureInfo.InvariantCulture), 10.5, AxisBrush, UiTypeface);
+            labels[i] = MakeText(frequencyMHz.ToString($"F{decimals}", CultureInfo.InvariantCulture), 10.5, _axisBrush, UiTypeface);
         }
 
         _frequencyLabels = labels;
@@ -735,7 +782,7 @@ public sealed class SdrDisplay : FrameworkElement
 
     private void RebuildVfoLabel()
     {
-        _vfoLabel = MakeText($"{_vfoFrequency / 1e6:F3} MHz", 11.5, AmberTextBrush, MonoTypeface);
+        _vfoLabel = MakeText($"{_vfoFrequency / 1e6:F3} MHz", 11.5, _amberTextBrush, MonoTypeface);
     }
 
     private FormattedText MakeText(string text, double size, Brush brush, Typeface typeface)
@@ -792,7 +839,7 @@ public sealed class SdrDisplay : FrameworkElement
         var text = inSpectrum
             ? $"{frequency / 1e6:F3} MHz   {levelText}"
             : $"{frequency / 1e6:F3} MHz";
-        _hoverLabel = MakeText(text, 11, TooltipTextBrush, UiTypeface);
+        _hoverLabel = MakeText(text, 11, _tooltipTextBrush, UiTypeface);
     }
 
     protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
@@ -855,7 +902,24 @@ public sealed class SdrDisplay : FrameworkElement
     {
         base.OnMouseWheel(e);
         if (!_isLive) return;
-        if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control))
+        var ctrl = Keyboard.Modifiers.HasFlag(ModifierKeys.Control);
+        if (MouseWheelMode == WheelBehavior.Zoom)
+        {
+            if (ctrl)
+            {
+                StepRequested?.Invoke(e.Delta > 0 ? 1 : -1);
+            }
+            else
+            {
+                var anchor = FrequencyFromX(e.GetPosition(this).X);
+                SetZoom(e.Delta > 0 ? _zoom * 2.0 : _zoom / 2.0, anchor, centerAnchor: false);
+            }
+
+            e.Handled = true;
+            return;
+        }
+
+        if (ctrl)
         {
             var anchor = FrequencyFromX(e.GetPosition(this).X);
             SetZoom(e.Delta > 0 ? _zoom * 2.0 : _zoom / 2.0, anchor, centerAnchor: false);
@@ -871,5 +935,26 @@ public sealed class SdrDisplay : FrameworkElement
     {
         freezable.Freeze();
         return freezable;
+    }
+
+    private sealed class SdrDisplayAutomationPeer : FrameworkElementAutomationPeer
+    {
+        public SdrDisplayAutomationPeer(SdrDisplay owner) : base(owner)
+        {
+        }
+
+        protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Pane;
+
+        protected override bool IsContentElementCore() => true;
+
+        protected override bool IsControlElementCore() => true;
+
+        protected override string GetNameCore() =>
+            AutomationProperties.GetName(Owner) is { Length: > 0 } name ? name : "Spectrum and waterfall display";
+
+        protected override string GetHelpTextCore() =>
+            AutomationProperties.GetHelpText(Owner) is { Length: > 0 } help
+                ? help
+                : "Live RF spectrum and waterfall. Click or drag to tune, scroll to step or zoom, double-click to recenter.";
     }
 }

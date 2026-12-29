@@ -8,7 +8,7 @@ public static class SettingsStore
     private static readonly JsonSerializerOptions SerializerOptions = new()
     {
         WriteIndented = true,
-        Converters = { new JsonStringEnumConverter() },
+        Converters = { new JsonStringEnumConverter(namingPolicy: null, allowIntegerValues: false) },
     };
 
     public static string DefaultPath => Path.Combine(
@@ -22,14 +22,39 @@ public static class SettingsStore
         try
         {
             if (!File.Exists(target)) return new AppSettings();
-            var json = File.ReadAllText(target);
-            return JsonSerializer.Deserialize<AppSettings>(json, SerializerOptions) ?? new AppSettings();
+            return FromJson(File.ReadAllText(target));
         }
         catch
         {
             return new AppSettings();
         }
     }
+
+    public static string ToJson(AppSettings settings) => JsonSerializer.Serialize(settings, SerializerOptions);
+
+    public static bool TryFromJson(string json, out AppSettings settings)
+    {
+        try
+        {
+            var parsed = JsonSerializer.Deserialize<AppSettings>(json, SerializerOptions);
+            if (parsed == null)
+            {
+                settings = new AppSettings();
+                return false;
+            }
+
+            settings = parsed;
+            return true;
+        }
+        catch
+        {
+            settings = new AppSettings();
+            return false;
+        }
+    }
+
+    public static AppSettings FromJson(string json) =>
+        TryFromJson(json, out var settings) ? settings : new AppSettings();
 
     public static void Save(AppSettings settings, string? path = null)
     {

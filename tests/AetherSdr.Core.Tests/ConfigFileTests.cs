@@ -1,0 +1,359 @@
+using AetherSdr.Core.Dsp;
+using AetherSdr.Core.Receivers;
+using AetherSdr.Core.Settings;
+
+namespace AetherSdr.Core.Tests;
+
+public class ConfigFileTests
+{
+    private static AppSettings SampleSettings() => new()
+    {
+        Theme = AppTheme.HighContrast,
+        AccentColor = AppAccent.Purple,
+        WheelMode = WheelBehavior.Step5kHz,
+        ShowFrequencyPanel = false,
+        ShowAudioPanel = false,
+        ShowStatusReceiver = false,
+        ShowStatusTuner = false,
+        ShowStatusHint = false,
+        ShowStatusBuffer = false,
+        SelectedDeviceIndex = 2,
+        SelectedAudioDeviceId = "audio-device",
+        SelectedSampleRate = 1_800_000,
+        CustomSampleRateHz = 1_800_000,
+        VfoFrequencyHz = 145_500_000,
+        BandwidthHz = 12_500,
+        Mode = DemodMode.NFM,
+        SquelchDb = -55,
+        Volume = 0.42,
+        Muted = true,
+        Ppm = 12,
+        GainAuto = false,
+        GainTenthDb = 197,
+        RtlAgc = true,
+        DirectSampling = DirectSamplingMode.Q,
+        DeviceOpenRetries = 5,
+        DeviceOpenTimeoutMs = 3500,
+        ClockSource = "external",
+        OffsetTuningEnabled = true,
+        OffsetTuningHz = 750_000,
+        BiasTee = true,
+        SelectedManufacturer = "Airspy",
+        SelectedModelId = "airspy-r2",
+        SwapIq = true,
+        FmStereoEnabled = false,
+        FmDeEmphasis = FmDeEmphasisMode.Us75,
+        SsbOffsetHz = 1800,
+        AutoModeEnabled = true,
+        AgcMode = AgcMode.Slow,
+        CompressorEnabled = true,
+        CompressorThresholdDb = -24,
+        CompressorRatio = 8,
+        CompressorAttackMs = 5,
+        CompressorReleaseMs = 250,
+        SignalScaleSPoints = true,
+        SignalMeterOffsetDb = 6,
+        NbEnabled = true,
+        NbLevel = 70,
+        AnlEnabled = true,
+        AnlLevel = 60,
+        NotchEnabled = true,
+        NotchFrequencyHz = 1200,
+        AutoNotchEnabled = true,
+        AutoNotchLevel = 80,
+        BandIndex = 4,
+        StepHz = 12_500,
+        SpectrumHue = 210,
+        SpectrumContrast = 1.4,
+        SpectrumBrightness = 12,
+        SpectrumSensitivity = -80,
+        WaterfallHue = 45,
+        WaterfallContrast = 0.8,
+        WaterfallBrightness = -10,
+        WaterfallSensitivity = -70,
+        WindowWidth = 1600,
+        WindowHeight = 900,
+        WindowMaximized = true,
+        AlwaysOnTop = true,
+        MiniMode = true,
+    };
+
+    [Fact]
+    public void Ini_RoundTripsSettings()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"aethersdr-config-{Guid.NewGuid():N}.ini");
+        try
+        {
+            var settings = SampleSettings();
+            ConfigFile.Save(settings, path);
+
+            var text = File.ReadAllText(path);
+            Assert.Contains("[Receiver]", text);
+            Assert.Contains("[Audio]", text);
+            Assert.Contains("[NoiseReduction]", text);
+            Assert.Contains("[Display]", text);
+            Assert.Contains("[Window]", text);
+            Assert.Contains("VfoFrequencyHz=145500000", text);
+            Assert.Contains("Mode=NFM", text);
+            Assert.Contains("AgcMode=Slow", text);
+            Assert.Contains("FmDeEmphasis=Us75", text);
+            Assert.Contains("DirectSampling=Q", text);
+            Assert.Contains("Theme=HighContrast", text);
+            Assert.Contains("AccentColor=Purple", text);
+            Assert.Contains("WheelMode=Step5kHz", text);
+            Assert.Contains("ShowFrequencyPanel=false", text);
+            Assert.Contains("ShowStatusReceiver=false", text);
+            Assert.Contains("ShowStatusBuffer=false", text);
+            Assert.Contains("WindowMaximized=true", text);
+            Assert.Contains("AlwaysOnTop=true", text);
+            Assert.Contains("MiniMode=true", text);
+
+            var loaded = ConfigFile.Load(path);
+            Assert.Equal(settings.Theme, loaded.Theme);
+            Assert.Equal(settings.AccentColor, loaded.AccentColor);
+            Assert.Equal(settings.WheelMode, loaded.WheelMode);
+            Assert.Equal(settings.ShowFrequencyPanel, loaded.ShowFrequencyPanel);
+            Assert.Equal(settings.ShowAudioPanel, loaded.ShowAudioPanel);
+            Assert.Equal(settings.ShowStatusReceiver, loaded.ShowStatusReceiver);
+            Assert.Equal(settings.ShowStatusTuner, loaded.ShowStatusTuner);
+            Assert.Equal(settings.ShowStatusHint, loaded.ShowStatusHint);
+            Assert.Equal(settings.ShowStatusBuffer, loaded.ShowStatusBuffer);
+            Assert.Equal(settings.SelectedDeviceIndex, loaded.SelectedDeviceIndex);
+            Assert.Equal(settings.SelectedAudioDeviceId, loaded.SelectedAudioDeviceId);
+            Assert.Equal(settings.SelectedSampleRate, loaded.SelectedSampleRate);
+            Assert.Equal(settings.CustomSampleRateHz, loaded.CustomSampleRateHz);
+            Assert.Equal(settings.VfoFrequencyHz, loaded.VfoFrequencyHz);
+            Assert.Equal(settings.BandwidthHz, loaded.BandwidthHz);
+            Assert.Equal(settings.Mode, loaded.Mode);
+            Assert.Equal(settings.SquelchDb, loaded.SquelchDb);
+            Assert.Equal(settings.Volume, loaded.Volume);
+            Assert.Equal(settings.Muted, loaded.Muted);
+            Assert.Equal(settings.Ppm, loaded.Ppm);
+            Assert.Equal(settings.GainAuto, loaded.GainAuto);
+            Assert.Equal(settings.GainTenthDb, loaded.GainTenthDb);
+            Assert.Equal(settings.RtlAgc, loaded.RtlAgc);
+            Assert.Equal(settings.DirectSampling, loaded.DirectSampling);
+            Assert.Equal(settings.DeviceOpenRetries, loaded.DeviceOpenRetries);
+            Assert.Equal(settings.DeviceOpenTimeoutMs, loaded.DeviceOpenTimeoutMs);
+            Assert.Equal(settings.ClockSource, loaded.ClockSource);
+            Assert.Equal(settings.OffsetTuningEnabled, loaded.OffsetTuningEnabled);
+            Assert.Equal(settings.OffsetTuningHz, loaded.OffsetTuningHz);
+            Assert.Equal(settings.BiasTee, loaded.BiasTee);
+            Assert.Equal(settings.SelectedManufacturer, loaded.SelectedManufacturer);
+            Assert.Equal(settings.SelectedModelId, loaded.SelectedModelId);
+            Assert.Equal(settings.SwapIq, loaded.SwapIq);
+            Assert.Equal(settings.FmStereoEnabled, loaded.FmStereoEnabled);
+            Assert.Equal(settings.FmDeEmphasis, loaded.FmDeEmphasis);
+            Assert.Equal(settings.SsbOffsetHz, loaded.SsbOffsetHz);
+            Assert.Equal(settings.AutoModeEnabled, loaded.AutoModeEnabled);
+            Assert.Equal(settings.AgcMode, loaded.AgcMode);
+            Assert.Equal(settings.CompressorEnabled, loaded.CompressorEnabled);
+            Assert.Equal(settings.CompressorThresholdDb, loaded.CompressorThresholdDb);
+            Assert.Equal(settings.CompressorRatio, loaded.CompressorRatio);
+            Assert.Equal(settings.CompressorAttackMs, loaded.CompressorAttackMs);
+            Assert.Equal(settings.CompressorReleaseMs, loaded.CompressorReleaseMs);
+            Assert.Equal(settings.SignalScaleSPoints, loaded.SignalScaleSPoints);
+            Assert.Equal(settings.SignalMeterOffsetDb, loaded.SignalMeterOffsetDb);
+            Assert.Equal(settings.NbEnabled, loaded.NbEnabled);
+            Assert.Equal(settings.NbLevel, loaded.NbLevel);
+            Assert.Equal(settings.AnlEnabled, loaded.AnlEnabled);
+            Assert.Equal(settings.AnlLevel, loaded.AnlLevel);
+            Assert.Equal(settings.NotchEnabled, loaded.NotchEnabled);
+            Assert.Equal(settings.NotchFrequencyHz, loaded.NotchFrequencyHz);
+            Assert.Equal(settings.AutoNotchEnabled, loaded.AutoNotchEnabled);
+            Assert.Equal(settings.AutoNotchLevel, loaded.AutoNotchLevel);
+            Assert.Equal(settings.BandIndex, loaded.BandIndex);
+            Assert.Equal(settings.StepHz, loaded.StepHz);
+            Assert.Equal(settings.SpectrumHue, loaded.SpectrumHue);
+            Assert.Equal(settings.SpectrumContrast, loaded.SpectrumContrast);
+            Assert.Equal(settings.SpectrumBrightness, loaded.SpectrumBrightness);
+            Assert.Equal(settings.SpectrumSensitivity, loaded.SpectrumSensitivity);
+            Assert.Equal(settings.WaterfallHue, loaded.WaterfallHue);
+            Assert.Equal(settings.WaterfallContrast, loaded.WaterfallContrast);
+            Assert.Equal(settings.WaterfallBrightness, loaded.WaterfallBrightness);
+            Assert.Equal(settings.WaterfallSensitivity, loaded.WaterfallSensitivity);
+            Assert.Equal(settings.WindowWidth, loaded.WindowWidth);
+            Assert.Equal(settings.WindowHeight, loaded.WindowHeight);
+            Assert.Equal(settings.WindowMaximized, loaded.WindowMaximized);
+            Assert.Equal(settings.AlwaysOnTop, loaded.AlwaysOnTop);
+            Assert.Equal(settings.MiniMode, loaded.MiniMode);
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void Json_RoundTripsSettings()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"aethersdr-config-{Guid.NewGuid():N}.json");
+        try
+        {
+            var settings = SampleSettings();
+            ConfigFile.Save(settings, path);
+
+            var text = File.ReadAllText(path);
+            Assert.Contains("\"VfoFrequencyHz\": 145500000", text);
+            Assert.Contains("\"Mode\": \"NFM\"", text);
+            Assert.Contains("\"AgcMode\": \"Slow\"", text);
+            Assert.Contains("\"AccentColor\": \"Purple\"", text);
+            Assert.Contains("\"WheelMode\": \"Step5kHz\"", text);
+
+            var loaded = ConfigFile.Load(path);
+            Assert.Equal(settings.VfoFrequencyHz, loaded.VfoFrequencyHz);
+            Assert.Equal(settings.Mode, loaded.Mode);
+            Assert.Equal(settings.AgcMode, loaded.AgcMode);
+            Assert.Equal(settings.FmDeEmphasis, loaded.FmDeEmphasis);
+            Assert.Equal(settings.AccentColor, loaded.AccentColor);
+            Assert.Equal(settings.WheelMode, loaded.WheelMode);
+            Assert.Equal(settings.ShowFrequencyPanel, loaded.ShowFrequencyPanel);
+            Assert.Equal(settings.ShowStatusReceiver, loaded.ShowStatusReceiver);
+            Assert.Equal(settings.ShowStatusBuffer, loaded.ShowStatusBuffer);
+            Assert.Equal(settings.WindowMaximized, loaded.WindowMaximized);
+            Assert.Equal(settings.AlwaysOnTop, loaded.AlwaysOnTop);
+            Assert.Equal(settings.MiniMode, loaded.MiniMode);
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void Ini_ParsesCommentsUnknownKeysAndInvalidValues()
+    {
+        var text = """
+            ; comment
+            # another comment
+            [Receiver]
+            VfoFrequencyHz=100100000
+            Mode=USB
+            GainAuto=not-a-bool
+            UnknownKey=ignored
+
+            [Audio]
+            Volume=0.25
+            Muted=yes
+            SelectedAudioDeviceId="speaker-1"
+            """;
+
+        var settings = IniSettings.Parse(text);
+
+        Assert.Equal(100_100_000, settings.VfoFrequencyHz);
+        Assert.Equal(DemodMode.USB, settings.Mode);
+        Assert.True(settings.GainAuto);
+        Assert.Equal(0.25, settings.Volume);
+        Assert.True(settings.Muted);
+        Assert.Equal("speaker-1", settings.SelectedAudioDeviceId);
+    }
+
+    [Fact]
+    public void Ini_AcceptsBooleanAliasesAndQuotedStrings()
+    {
+        var text = """
+            [Audio]
+            Muted=on
+            [Receiver]
+            GainAuto=0
+            ClockSource='external'
+            """;
+
+        var settings = IniSettings.Parse(text);
+
+        Assert.True(settings.Muted);
+        Assert.False(settings.GainAuto);
+        Assert.Equal("external", settings.ClockSource);
+    }
+
+    [Fact]
+    public void Ini_WriteIncludesEverySettingProperty()
+    {
+        var text = IniSettings.Write(new AppSettings());
+        var properties = typeof(AppSettings).GetProperties()
+            .Where(p => p.CanRead && p.CanWrite)
+            .Select(p => p.Name);
+
+        foreach (var property in properties)
+        {
+            Assert.Contains($"{property}=", text);
+        }
+    }
+
+    [Fact]
+    public void Load_MissingOrCorruptConfig_ReturnsDefaults()
+    {
+        var missing = Path.Combine(Path.GetTempPath(), $"aethersdr-missing-{Guid.NewGuid():N}.ini");
+        var defaults = ConfigFile.Load(missing);
+        Assert.Equal(2_048_000u, defaults.SelectedSampleRate);
+        Assert.Equal(DemodMode.WFM, defaults.Mode);
+
+        var corruptIni = Path.Combine(Path.GetTempPath(), $"aethersdr-corrupt-{Guid.NewGuid():N}.ini");
+        var corruptJson = Path.Combine(Path.GetTempPath(), $"aethersdr-corrupt-{Guid.NewGuid():N}.json");
+        try
+        {
+            File.WriteAllText(corruptIni, "[Receiver\nVfoFrequencyHz=not-a-number\nMode=NotAMode\n");
+            File.WriteAllText(corruptJson, "{ not valid json");
+            Assert.Equal(2_048_000u, ConfigFile.Load(corruptIni).SelectedSampleRate);
+            Assert.Equal(2_048_000u, ConfigFile.Load(corruptJson).SelectedSampleRate);
+            Assert.False(ConfigFile.TryLoad(new ConfigFileInfo(corruptIni, ConfigFormat.Ini), out _));
+            Assert.False(ConfigFile.TryLoad(new ConfigFileInfo(corruptJson, ConfigFormat.Json), out _));
+            Assert.False(ConfigFile.TryLoad(new ConfigFileInfo(missing, ConfigFormat.Ini), out _));
+        }
+        finally
+        {
+            if (File.Exists(corruptIni)) File.Delete(corruptIni);
+            if (File.Exists(corruptJson)) File.Delete(corruptJson);
+        }
+    }
+
+    [Fact]
+    public void Ini_RejectsUndefinedEnumValues()
+    {
+        var text = """
+            [General]
+            Theme=99
+            AccentColor=NotAnAccent
+            [Receiver]
+            Mode=42
+            [Display]
+            WheelMode=NotAWheelMode
+            """;
+
+        var settings = IniSettings.Parse(text);
+
+        Assert.Equal(AppTheme.Dark, settings.Theme);
+        Assert.Equal(AppAccent.Cyan, settings.AccentColor);
+        Assert.Equal(DemodMode.WFM, settings.Mode);
+        Assert.Equal(WheelBehavior.SelectedStep, settings.WheelMode);
+    }
+
+    [Fact]
+    public void Json_RejectsNumericEnumValuesAndNullConfig()
+    {
+        var numeric = Path.Combine(Path.GetTempPath(), $"aethersdr-numeric-{Guid.NewGuid():N}.json");
+        var nullConfig = Path.Combine(Path.GetTempPath(), $"aethersdr-null-{Guid.NewGuid():N}.json");
+        try
+        {
+            File.WriteAllText(numeric, "{\"Theme\": 1}");
+            File.WriteAllText(nullConfig, "null");
+            Assert.False(ConfigFile.TryLoad(new ConfigFileInfo(numeric, ConfigFormat.Json), out _));
+            Assert.False(ConfigFile.TryLoad(new ConfigFileInfo(nullConfig, ConfigFormat.Json), out _));
+            Assert.False(SettingsStore.TryFromJson("null", out _));
+        }
+        finally
+        {
+            if (File.Exists(numeric)) File.Delete(numeric);
+            if (File.Exists(nullConfig)) File.Delete(nullConfig);
+        }
+    }
+
+    [Fact]
+    public void FormatForPath_DetectsJsonAndIni()
+    {
+        Assert.Equal(ConfigFormat.Json, ConfigFile.FormatForPath("AetherSDR.json"));
+        Assert.Equal(ConfigFormat.Json, ConfigFile.FormatForPath("C:\\temp\\AetherSDR.JSON"));
+        Assert.Equal(ConfigFormat.Ini, ConfigFile.FormatForPath("AetherSDR.ini"));
+        Assert.Equal(ConfigFormat.Ini, ConfigFile.FormatForPath("AetherSDR.cfg"));
+    }
+}
