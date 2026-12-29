@@ -1,0 +1,66 @@
+using AetherSdr.Core.Dsp;
+using AetherSdr.Core.Receivers;
+
+namespace AetherSdr.Core.Settings;
+
+public sealed class AppSettings
+{
+    public int Version { get; set; } = 1;
+    public int SelectedDeviceIndex { get; set; }
+    public string? SelectedAudioDeviceId { get; set; }
+    public uint SelectedSampleRate { get; set; } = 2_048_000;
+    public uint CustomSampleRateHz { get; set; } = 2_000_000;
+    public double VfoFrequencyHz { get; set; } = 99_500_000;
+    public double BandwidthHz { get; set; } = 200_000;
+    public DemodMode Mode { get; set; } = DemodMode.WFM;
+    public double SquelchDb { get; set; } = -100;
+    public double Volume { get; set; } = 0.7;
+    public bool Muted { get; set; }
+    public int Ppm { get; set; }
+    public bool GainAuto { get; set; } = true;
+    public int GainTenthDb { get; set; } = 300;
+    public bool RtlAgc { get; set; }
+    public DirectSamplingMode DirectSampling { get; set; } = DirectSamplingMode.Off;
+    public int DeviceOpenRetries { get; set; } = DeviceOpenPolicy.DefaultRetries;
+    public int DeviceOpenTimeoutMs { get; set; } = DeviceOpenPolicy.DefaultTimeoutMs;
+    public string ClockSource { get; set; } = "Internal";
+    public bool OffsetTuningEnabled { get; set; }
+    public double OffsetTuningHz { get; set; } = 500_000.0;
+    public bool BiasTee { get; set; }
+    public string SelectedManufacturer { get; set; } = SdrReceiverCatalog.Default.Manufacturer;
+    public string SelectedModelId { get; set; } = SdrReceiverCatalog.Default.Id;
+    public bool SwapIq { get; set; }
+    public bool FmStereoEnabled { get; set; } = true;
+    public FmDeEmphasisMode FmDeEmphasis { get; set; } = FmDeEmphasisMode.Us50;
+    public double SsbOffsetHz { get; set; } = 1500.0;
+    public bool AutoModeEnabled { get; set; }
+    public AgcMode AgcMode { get; set; } = AgcMode.Medium;
+    public bool CompressorEnabled { get; set; }
+    public double CompressorThresholdDb { get; set; } = -18.0;
+    public double CompressorRatio { get; set; } = 4.0;
+    public double CompressorAttackMs { get; set; } = 10.0;
+    public double CompressorReleaseMs { get; set; } = 150.0;
+    public bool SignalScaleSPoints { get; set; }
+    public double SignalMeterOffsetDb { get; set; }
+    public bool NbEnabled { get; set; }
+    public double NbLevel { get; set; } = 50.0;
+    public bool AnlEnabled { get; set; }
+    public double AnlLevel { get; set; } = 50.0;
+    public bool NotchEnabled { get; set; }
+    public double NotchFrequencyHz { get; set; } = 1000.0;
+    public bool AutoNotchEnabled { get; set; }
+    public double AutoNotchLevel { get; set; } = 50.0;
+    public int BandIndex { get; set; }
+    public double StepHz { get; set; } = 100_000.0;
+    public double SpectrumHue { get; set; } = 188.0;
+    public double SpectrumContrast { get; set; } = 1.0;
+    public double SpectrumBrightness { get; set; }
+    public double SpectrumSensitivity { get; set; } = -100.0;
+    public double WaterfallHue { get; set; }
+    public double WaterfallContrast { get; set; } = 1.0;
+    public double WaterfallBrightness { get; set; }
+    public double WaterfallSensitivity { get; set; } = -100.0;
+    public double WindowWidth { get; set; } = 1480.0;
+    public double WindowHeight { get; set; } = 980.0;
+    public bool WindowMaximized { get; set; }
+}

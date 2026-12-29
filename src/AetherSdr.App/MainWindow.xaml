@@ -61,6 +61,8 @@
                 </StackPanel>
 
                 <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="DiagnosticsButton" Style="{StaticResource SecondaryButton}" Height="30" Padding="10,0" FontSize="11" Margin="0,0,8,0" Click="DiagnosticsButton_Click" ToolTip="Collect logs, versions, and device info into a zip bundle">Diagnostics</Button>
+                    <Button x:Name="UpdateCheckButton" Style="{StaticResource SecondaryButton}" Height="30" Padding="10,0" FontSize="11" Margin="0,0,8,0" Click="UpdateCheckButton_Click" ToolTip="Check GitHub for a newer release">Check updates</Button>
                     <Border Background="#101A26" BorderBrush="#223047" BorderThickness="1" CornerRadius="12" Padding="10,5" Margin="0,0,8,0" VerticalAlignment="Center">
                         <StackPanel Orientation="Horizontal">
                             <Ellipse x:Name="StatusDot" Width="7" Height="7" Fill="#5E6D85" VerticalAlignment="Center" Margin="0,0,6,0"/>

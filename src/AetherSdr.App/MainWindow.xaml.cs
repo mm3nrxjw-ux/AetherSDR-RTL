@@ -1,6 +1,9 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -11,9 +14,12 @@ using System.Windows.Threading;
 using AetherSdr.App.Controls;
 using AetherSdr.App.Interop;
 using AetherSdr.App.Models;
+using AetherSdr.Core.Diagnostics;
 using AetherSdr.Core.Dsp;
 using AetherSdr.Core.Engine;
 using AetherSdr.Core.Receivers;
+using AetherSdr.Core.Settings;
+using AetherSdr.Core.Updates;
 
 namespace AetherSdr.App;
 
@@ -308,6 +314,7 @@ public partial class MainWindow : Window
     private void Window_Loaded(object sender, RoutedEventArgs e)
     {
         DwmInterop.ApplyDarkTitleBar(this);
+        LoadSettings();
         RefreshAudioDevices();
         RefreshDevices(showToast: true);
         if (_devices.Count > 0)
@@ -322,10 +329,520 @@ public partial class MainWindow : Window
 
     private void Window_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
+        SaveSettings();
         _uiTimer.Stop();
         _ppmTimer.Stop();
         _toastTimer.Stop();
         _engine.Dispose();
+    }
+
+    private static string CurrentVersion
+    {
+        get
+        {
+            var version = typeof(MainWindow).Assembly.GetName().Version;
+            return version == null ? "1.0.0" : $"{version.Major}.{version.Minor}.{Math.Max(0, version.Build)}";
+        }
+    }
+
+    private async void UpdateCheckButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (!UpdateCheckButton.IsEnabled) return;
+        UpdateCheckButton.IsEnabled = false;
+        var original = UpdateCheckButton.Content;
+        UpdateCheckButton.Content = "Checking...";
+        try
+        {
+            var result = await UpdateChecker.CheckAsync(CurrentVersion);
+            if (result.UpdateAvailable)
+            {
+                var answer = MessageBox.Show(
+                    this,
+                    $"AetherSDR {result.LatestVersion} is available (you have {result.CurrentVersion}).{Environment.NewLine}{Environment.NewLine}Open the release page?",
+                    "Update available",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Information);
+                if (answer == MessageBoxResult.Yes && !string.IsNullOrWhiteSpace(result.ReleaseUrl))
+                {
+                    Process.Start(new ProcessStartInfo(result.ReleaseUrl) { UseShellExecute = true });
+                }
+            }
+            else
+            {
+                ShowToast($"AetherSDR is up to date (v{result.CurrentVersion})");
+            }
+        }
+        catch (Exception ex)
+        {
+            ShowToast($"Update check failed: {ex.Message}", error: true);
+        }
+        finally
+        {
+            UpdateCheckButton.Content = original;
+            UpdateCheckButton.IsEnabled = true;
+        }
+    }
+
+    private void DiagnosticsButton_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var path = CreateDiagnosticsBundle();
+            ShowToast($"Diagnostics saved: {Path.GetFileName(path)}");
+        }
+        catch (Exception ex)
+        {
+            ShowToast($"Diagnostics failed: {ex.Message}", error: true);
+        }
+    }
+
+    private string CreateDiagnosticsBundle()
+    {
+        var documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        if (string.IsNullOrWhiteSpace(documents)) documents = AppContext.BaseDirectory;
+        var outputDirectory = Path.Combine(documents, "AetherSDR", "Diagnostics");
+        var textFiles = new Dictionary<string, string>
+        {
+            ["README.txt"] = BuildDiagnosticsReadme(),
+            ["app-info.txt"] = BuildAppInfo(),
+            ["receiver-status.json"] = JsonSerializer.Serialize(_engine.GetStatus(), new JsonSerializerOptions { WriteIndented = true }),
+            ["device-info.txt"] = BuildDeviceInfo(),
+            ["audio-devices.txt"] = BuildAudioDeviceInfo(),
+            ["receiver-catalog.txt"] = BuildReceiverCatalogInfo(),
+        };
+
+        var existingFiles = new List<string>();
+        var settingsPath = SettingsStore.DefaultPath;
+        if (File.Exists(settingsPath)) existingFiles.Add(settingsPath);
+        var appData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AetherSDR");
+        if (Directory.Exists(appData))
+        {
+            foreach (var log in Directory.GetFiles(appData, "*.log"))
+            {
+                if (!existingFiles.Contains(log)) existingFiles.Add(log);
+            }
+        }
+
+        return DiagnosticsBundle.Create(outputDirectory, textFiles, existingFiles);
+    }
+
+    private string BuildDiagnosticsReadme()
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("AetherSDR diagnostics bundle");
+        sb.AppendLine($"Generated by AetherSDR {CurrentVersion} at {DateTimeOffset.Now:O}");
+        sb.AppendLine();
+        sb.AppendLine("Contents:");
+        sb.AppendLine("- app-info.txt: versions, runtime, OS, and current receiver settings");
+        sb.AppendLine("- receiver-status.json: full engine status snapshot");
+        sb.AppendLine("- device-info.txt: selected receiver, detected devices, tuner, and capabilities");
+        sb.AppendLine("- audio-devices.txt: audio output devices");
+        sb.AppendLine("- receiver-catalog.txt: supported receiver catalog");
+        sb.AppendLine("- settings.json: saved settings (if present)");
+        sb.AppendLine("- crash.log: crash log (if present)");
+        return sb.ToString();
+    }
+
+    private string BuildAppInfo()
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("AetherSDR diagnostics");
+        sb.AppendLine($"Generated: {DateTimeOffset.Now:O}");
+        sb.AppendLine($"App version: {CurrentVersion}");
+        sb.AppendLine($"Assembly version: {typeof(MainWindow).Assembly.GetName().Version}");
+        sb.AppendLine($"Runtime: {RuntimeInformation.FrameworkDescription}");
+        sb.AppendLine($"OS: {RuntimeInformation.OSDescription}");
+        sb.AppendLine($"Process architecture: {RuntimeInformation.ProcessArchitecture}");
+        sb.AppendLine($"64-bit process: {Environment.Is64BitProcess}");
+        sb.AppendLine($"Processor count: {Environment.ProcessorCount}");
+        sb.AppendLine($"Machine: {Environment.MachineName}");
+        sb.AppendLine($"Culture: {CultureInfo.CurrentCulture.Name}");
+        sb.AppendLine($"Executable: {Environment.ProcessPath}");
+        sb.AppendLine($"Base directory: {AppContext.BaseDirectory}");
+        sb.AppendLine($"Settings path: {SettingsStore.DefaultPath}");
+        sb.AppendLine($"Running: {_running}");
+        sb.AppendLine($"Receiver: {_selectedManufacturer} / {SdrReceiverCatalog.Get(_selectedModelId).Model}");
+        sb.AppendLine($"VFO: {_currentVfo / 1e6:F6} MHz");
+        sb.AppendLine($"Center: {_currentCenter / 1e6:F6} MHz");
+        sb.AppendLine($"Mode: {_currentMode}");
+        sb.AppendLine($"Bandwidth: {_currentBandwidth:0} Hz");
+        sb.AppendLine($"Sample rate requested: {GetRequestedSampleRate()} Hz, actual: {_actualSampleRate} Hz");
+        sb.AppendLine($"Direct sampling: {_directSamplingMode}");
+        sb.AppendLine($"Offset tuning: {_offsetTuningEnabled} ({_offsetTuningHz:0} Hz)");
+        sb.AppendLine($"Clock source: {_clockSource}");
+        sb.AppendLine($"AGC: {_agcMode}");
+        sb.AppendLine($"Compressor: {_compressorEnabled} threshold={_compressorThresholdDb:0.0} dB ratio={_compressorRatio:0.0}:1 attack={_compressorAttackMs:0.0} ms release={_compressorReleaseMs:0} ms");
+        sb.AppendLine($"De-emphasis: {_fmDeEmphasis}");
+        sb.AppendLine($"Audio device: {_selectedAudioDeviceId ?? "system default"}");
+        sb.AppendLine($"Volume: {_volume:0.00}, muted: {_muted}");
+        sb.AppendLine($"Squelch: {_squelch:0.0} dBFS");
+        sb.AppendLine($"PPM: {_ppm}");
+        sb.AppendLine($"Gain: auto={_gainAuto}, tenthDb={_gainTenthDb}");
+        sb.AppendLine($"RTL AGC: {_rtlAgc}, Bias-T: {_biasTee}, Swap I/Q: {_swapIq}");
+        sb.AppendLine($"FM stereo: {_fmStereoEnabled}, SSB offset: {_ssbOffsetHz:0} Hz");
+        sb.AppendLine($"Noise reduction: NB={_nbEnabled}/{_nbLevel:0} ANL={_anlEnabled}/{_anlLevel:0} Notch={_notchEnabled}/{_notchFrequencyHz:0} AutoNotch={_autoNotchEnabled}/{_autoNotchLevel:0}");
+        sb.AppendLine($"Signal scale: {(_signalScaleSPoints ? "S Points" : "dBFS")}, sensitivity offset: {_signalMeterOffsetDb:0} dB");
+        sb.AppendLine($"Device open retries: {_deviceOpenRetries}, timeout: {_deviceOpenTimeoutMs} ms");
+        return sb.ToString();
+    }
+
+    private string BuildDeviceInfo()
+    {
+        var sb = new StringBuilder();
+        var model = SdrReceiverCatalog.Get(_selectedModelId);
+        sb.AppendLine($"Selected manufacturer: {_selectedManufacturer}");
+        sb.AppendLine($"Selected model: {model.Model} ({model.Id})");
+        sb.AppendLine($"Selected device index: {_selectedDeviceIndex}");
+        var selectedDevice = _devices.Count > 0 && _selectedDeviceIndex >= 0 && _selectedDeviceIndex < _devices.Count
+            ? _devices[_selectedDeviceIndex].DisplayName
+            : "none";
+        sb.AppendLine($"Selected device: {selectedDevice}");
+        sb.AppendLine();
+        sb.AppendLine("Detected devices for selected model:");
+        try
+        {
+            var devices = SdrReceiverFactory.GetDevices(model);
+            if (devices.Count == 0) sb.AppendLine("  (none)");
+            foreach (var device in devices)
+            {
+                sb.AppendLine($"  [{device.Index}] {device.DisplayName} | manufacturer={device.Manufacturer} | product={device.Product} | serial={device.Serial} | driver={device.DriverKey}");
+            }
+        }
+        catch (Exception ex)
+        {
+            sb.AppendLine($"  Error: {ex.Message}");
+        }
+
+        sb.AppendLine();
+        sb.AppendLine("Tuner info:");
+        var status = _engine.GetStatus();
+        sb.AppendLine($"  Tuner: {status.TunerName}");
+        sb.AppendLine($"  Gain steps: {string.Join(", ", status.TunerGainsTenthDb.Select(g => (g / 10.0).ToString("0.0", CultureInfo.InvariantCulture)))}");
+        sb.AppendLine($"  RTL AGC supported: {status.RtlAgcSupported}");
+        sb.AppendLine($"  Bias-T supported: {status.BiasTeeSupported}");
+        sb.AppendLine($"  Direct sampling supported: {status.DirectSamplingSupported}");
+        sb.AppendLine($"  Clock source supported: {status.ClockSourceSupported} ({string.Join(", ", status.ClockSources)})");
+        return sb.ToString();
+    }
+
+    private string BuildAudioDeviceInfo()
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("Audio output devices:");
+        try
+        {
+            var devices = SdrEngine.GetAudioOutputDevices();
+            foreach (var device in devices)
+            {
+                sb.AppendLine($"  {(device.IsDefault ? "* " : "  ")}{device.Name} | id={device.DeviceId ?? "default"}");
+            }
+        }
+        catch (Exception ex)
+        {
+            sb.AppendLine($"  Error: {ex.Message}");
+        }
+
+        sb.AppendLine($"Selected audio device id: {_selectedAudioDeviceId ?? "system default"}");
+        return sb.ToString();
+    }
+
+    private static string BuildReceiverCatalogInfo()
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("Receiver catalog:");
+        foreach (var model in SdrReceiverCatalog.All)
+        {
+            sb.AppendLine($"  {model.Manufacturer} | {model.Model} | id={model.Id} | backend={model.Backend} | driver={model.DriverKey} | tuner={model.TunerName}");
+        }
+
+        return sb.ToString();
+    }
+
+    private void LoadSettings()
+    {
+        var settings = SettingsStore.Load();
+        _initializing = true;
+        try
+        {
+            _selectedManufacturer = SdrReceiverCatalog.Manufacturers.Contains(settings.SelectedManufacturer)
+                ? settings.SelectedManufacturer
+                : SdrReceiverCatalog.Default.Manufacturer;
+            var models = SdrReceiverCatalog.ForManufacturer(_selectedManufacturer);
+            var model = models.FirstOrDefault(m => m.Id == settings.SelectedModelId) ?? models[0];
+            _selectedModelId = model.Id;
+            ManufacturerCombo.ItemsSource = SdrReceiverCatalog.Manufacturers;
+            ManufacturerCombo.SelectedItem = _selectedManufacturer;
+            ModelCombo.ItemsSource = models;
+            ModelCombo.DisplayMemberPath = "Model";
+            ModelCombo.SelectedItem = model;
+
+            _selectedDeviceIndex = Math.Max(0, settings.SelectedDeviceIndex);
+            _selectedAudioDeviceId = settings.SelectedAudioDeviceId;
+
+            _directSamplingMode = settings.DirectSampling;
+            DirectSamplingCombo.SelectedIndex = _directSamplingMode switch
+            {
+                DirectSamplingMode.I => 1,
+                DirectSamplingMode.Q => 2,
+                DirectSamplingMode.Auto => 3,
+                _ => 0,
+            };
+            Display.MinFrequencyHz = MinFrequency;
+
+            _currentVfo = Math.Clamp(settings.VfoFrequencyHz, MinFrequency, MaxFrequency);
+            _currentCenter = _currentVfo;
+            _currentMode = settings.Mode;
+            _currentBandwidth = Math.Clamp(settings.BandwidthHz, 500.0, 300000.0);
+            _currentBand = BandPresets.All[Math.Clamp(settings.BandIndex, 0, BandPresets.All.Count - 1)];
+            SetModeRadio(_currentMode);
+            var targetKHz = SetBandwidthUiForMode(_currentMode, _currentBandwidth);
+            _currentBandwidth = targetKHz * 1000.0;
+            SetStepCombo(settings.StepHz);
+            UpdateScanInfo();
+
+            _squelch = Math.Clamp(settings.SquelchDb, -100.0, 0.0);
+            SquelchSlider.Value = _squelch;
+            UpdateSquelchLabel();
+
+            _volume = Math.Clamp(settings.Volume, 0.0, 1.0);
+            VolumeSlider.Value = _volume * 100.0;
+            UpdateVolumeLabel();
+
+            _muted = settings.Muted;
+            MuteToggle.IsChecked = _muted;
+
+            _ppm = Math.Clamp(settings.Ppm, -100, 100);
+            PpmSlider.Value = _ppm;
+            UpdatePpmLabel();
+
+            _gainAuto = settings.GainAuto;
+            _gainTenthDb = settings.GainTenthDb;
+            AutoGainSwitch.IsChecked = _gainAuto;
+            UpdateGainUi();
+
+            _rtlAgc = settings.RtlAgc;
+            RtlAgcSwitch.IsChecked = _rtlAgc;
+
+            _biasTee = settings.BiasTee;
+            BiasTeeSwitch.IsChecked = _biasTee;
+
+            _swapIq = settings.SwapIq;
+            SwapIqSwitch.IsChecked = _swapIq;
+
+            _fmStereoEnabled = settings.FmStereoEnabled;
+            FmStereoSwitch.IsChecked = _fmStereoEnabled;
+
+            _fmDeEmphasis = settings.FmDeEmphasis;
+            DeEmphasisCombo.SelectedIndex = _fmDeEmphasis switch
+            {
+                FmDeEmphasisMode.Us75 => 1,
+                FmDeEmphasisMode.Off => 2,
+                _ => 0,
+            };
+
+            _ssbOffsetHz = Math.Clamp(settings.SsbOffsetHz, 100.0, 10000.0);
+            SsbOffsetSlider.Value = Math.Clamp(_ssbOffsetHz / 1000.0, SsbOffsetSlider.Minimum, SsbOffsetSlider.Maximum);
+
+            _autoModeEnabled = settings.AutoModeEnabled;
+            AutoModeSwitch.IsChecked = _autoModeEnabled;
+            UpdateAutoModeUi();
+
+            _agcMode = settings.AgcMode;
+            AgcCombo.SelectedIndex = _agcMode switch
+            {
+                AgcMode.Off => 0,
+                AgcMode.Fast => 1,
+                AgcMode.Slow => 3,
+                _ => 2,
+            };
+
+            _compressorEnabled = settings.CompressorEnabled;
+            _compressorThresholdDb = Math.Clamp(settings.CompressorThresholdDb, -60.0, 0.0);
+            _compressorRatio = Math.Clamp(settings.CompressorRatio, 1.0, 20.0);
+            _compressorAttackMs = Math.Clamp(settings.CompressorAttackMs, 0.1, 100.0);
+            _compressorReleaseMs = Math.Clamp(settings.CompressorReleaseMs, 10.0, 1000.0);
+            CompressorSwitch.IsChecked = _compressorEnabled;
+            CompressorThresholdSlider.Value = _compressorThresholdDb;
+            CompressorRatioSlider.Value = _compressorRatio;
+            CompressorAttackSlider.Value = _compressorAttackMs;
+            CompressorReleaseSlider.Value = _compressorReleaseMs;
+            UpdateCompressorUi();
+
+            _signalScaleSPoints = settings.SignalScaleSPoints;
+            SignalScaleCombo.SelectedIndex = _signalScaleSPoints ? 1 : 0;
+            _signalMeterOffsetDb = Math.Clamp(settings.SignalMeterOffsetDb, -100.0, 30.0);
+            SignalSensitivitySlider.Value = _signalMeterOffsetDb;
+            UpdateSignalScaleUi();
+            UpdateSignalSensitivityLabel();
+
+            _nbEnabled = settings.NbEnabled;
+            _nbLevel = Math.Clamp(settings.NbLevel, 0.0, 100.0);
+            _anlEnabled = settings.AnlEnabled;
+            _anlLevel = Math.Clamp(settings.AnlLevel, 0.0, 100.0);
+            _notchEnabled = settings.NotchEnabled;
+            _notchFrequencyHz = Math.Clamp(settings.NotchFrequencyHz, 50.0, 5000.0);
+            _autoNotchEnabled = settings.AutoNotchEnabled;
+            _autoNotchLevel = Math.Clamp(settings.AutoNotchLevel, 0.0, 100.0);
+            NbSwitch.IsChecked = _nbEnabled;
+            NbSlider.Value = _nbLevel;
+            AnlSwitch.IsChecked = _anlEnabled;
+            AnlSlider.Value = _anlLevel;
+            NotchSwitch.IsChecked = _notchEnabled;
+            NotchSlider.Value = _notchFrequencyHz;
+            AutoNotchSwitch.IsChecked = _autoNotchEnabled;
+            AutoNotchSlider.Value = _autoNotchLevel;
+            UpdateNoiseReductionLabels();
+
+            _offsetTuningEnabled = settings.OffsetTuningEnabled;
+            _offsetTuningHz = Math.Clamp(settings.OffsetTuningHz, 50_000.0, 1_000_000.0);
+            OffsetTuningSwitch.IsChecked = _offsetTuningEnabled;
+            OffsetTuningSlider.Value = _offsetTuningHz / 1000.0;
+            UpdateOffsetTuningLabel();
+
+            _deviceOpenRetries = DeviceOpenPolicy.NormalizeRetries(settings.DeviceOpenRetries);
+            _deviceOpenTimeoutMs = DeviceOpenPolicy.NormalizeTimeoutMs(settings.DeviceOpenTimeoutMs);
+            OpenRetriesSlider.Value = _deviceOpenRetries;
+            OpenTimeoutSlider.Value = _deviceOpenTimeoutMs / 1000.0;
+            UpdateDeviceOpenUi();
+
+            _clockSource = string.IsNullOrWhiteSpace(settings.ClockSource) ? "Internal" : settings.ClockSource;
+
+            _customSampleRateHz = SampleRatePolicy.IsValidCustomRate(settings.CustomSampleRateHz)
+                ? settings.CustomSampleRateHz
+                : 2_000_000;
+            var requestedRate = settings.SelectedSampleRate;
+            if (SampleRatePolicy.Presets.Contains(requestedRate))
+            {
+                _selectedSampleRate = requestedRate;
+                SelectSampleRatePreset(requestedRate);
+                CustomSampleRatePanel.Visibility = Visibility.Collapsed;
+            }
+            else if (SampleRatePolicy.IsValidCustomRate(requestedRate))
+            {
+                _selectedSampleRate = requestedRate;
+                _customSampleRateHz = requestedRate;
+                SampleRateCombo.SelectedIndex = 5;
+                CustomSampleRateBox.Text = FormatMsps(_customSampleRateHz);
+                CustomSampleRatePanel.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                _selectedSampleRate = 2_048_000;
+                SelectSampleRatePreset(_selectedSampleRate);
+                CustomSampleRatePanel.Visibility = Visibility.Collapsed;
+            }
+
+            SpectrumHueSlider.Value = Math.Clamp(settings.SpectrumHue, 0.0, 360.0);
+            SpectrumContrastSlider.Value = Math.Clamp(settings.SpectrumContrast, 0.5, 2.0);
+            SpectrumBrightnessSlider.Value = Math.Clamp(settings.SpectrumBrightness, -100.0, 100.0);
+            SpectrumSensitivitySlider.Value = Math.Clamp(settings.SpectrumSensitivity, -100.0, -10.0);
+            WaterfallHueSlider.Value = Math.Clamp(settings.WaterfallHue, 0.0, 360.0);
+            WaterfallContrastSlider.Value = Math.Clamp(settings.WaterfallContrast, 0.5, 2.0);
+            WaterfallBrightnessSlider.Value = Math.Clamp(settings.WaterfallBrightness, -100.0, 100.0);
+            WaterfallSensitivitySlider.Value = Math.Clamp(settings.WaterfallSensitivity, -100.0, -10.0);
+            ApplyDisplayAppearance();
+
+            var workArea = SystemParameters.WorkArea;
+            Width = Math.Clamp(settings.WindowWidth, 1100.0, Math.Max(1100.0, workArea.Width));
+            Height = Math.Clamp(settings.WindowHeight, 700.0, Math.Max(700.0, workArea.Height));
+            if (settings.WindowMaximized) WindowState = WindowState.Maximized;
+
+            UpdateSsbOffsetUi();
+            UpdateFmStereoUi();
+            UpdateFrequencyReadouts(_currentCenter, _currentVfo);
+            UpdateSpectrumInfo();
+            UpdateSignalDisplay(_lastSignalDbfs);
+            UpdateUiState();
+        }
+        finally
+        {
+            _initializing = false;
+        }
+    }
+
+    private void SaveSettings()
+    {
+        try
+        {
+            var bandIndex = 0;
+            for (var i = 0; i < BandPresets.All.Count; i++)
+            {
+                if (ReferenceEquals(BandPresets.All[i], _currentBand))
+                {
+                    bandIndex = i;
+                    break;
+                }
+            }
+
+            var maximized = WindowState == WindowState.Maximized;
+            var width = maximized && !RestoreBounds.IsEmpty ? RestoreBounds.Width : Width;
+            var height = maximized && !RestoreBounds.IsEmpty ? RestoreBounds.Height : Height;
+            var settings = new AppSettings
+            {
+                SelectedDeviceIndex = _selectedDeviceIndex,
+                SelectedAudioDeviceId = _selectedAudioDeviceId,
+                SelectedSampleRate = _selectedSampleRate,
+                CustomSampleRateHz = _customSampleRateHz,
+                VfoFrequencyHz = _currentVfo,
+                BandwidthHz = _currentBandwidth,
+                Mode = _currentMode,
+                SquelchDb = _squelch,
+                Volume = _volume,
+                Muted = _muted,
+                Ppm = _ppm,
+                GainAuto = _gainAuto,
+                GainTenthDb = _gainTenthDb,
+                RtlAgc = _rtlAgc,
+                DirectSampling = _directSamplingMode,
+                DeviceOpenRetries = _deviceOpenRetries,
+                DeviceOpenTimeoutMs = _deviceOpenTimeoutMs,
+                ClockSource = _clockSource,
+                OffsetTuningEnabled = _offsetTuningEnabled,
+                OffsetTuningHz = _offsetTuningHz,
+                BiasTee = _biasTee,
+                SelectedManufacturer = _selectedManufacturer,
+                SelectedModelId = _selectedModelId,
+                SwapIq = _swapIq,
+                FmStereoEnabled = _fmStereoEnabled,
+                FmDeEmphasis = _fmDeEmphasis,
+                SsbOffsetHz = _ssbOffsetHz,
+                AutoModeEnabled = _autoModeEnabled,
+                AgcMode = _agcMode,
+                CompressorEnabled = _compressorEnabled,
+                CompressorThresholdDb = _compressorThresholdDb,
+                CompressorRatio = _compressorRatio,
+                CompressorAttackMs = _compressorAttackMs,
+                CompressorReleaseMs = _compressorReleaseMs,
+                SignalScaleSPoints = _signalScaleSPoints,
+                SignalMeterOffsetDb = _signalMeterOffsetDb,
+                NbEnabled = _nbEnabled,
+                NbLevel = _nbLevel,
+                AnlEnabled = _anlEnabled,
+                AnlLevel = _anlLevel,
+                NotchEnabled = _notchEnabled,
+                NotchFrequencyHz = _notchFrequencyHz,
+                AutoNotchEnabled = _autoNotchEnabled,
+                AutoNotchLevel = _autoNotchLevel,
+                BandIndex = bandIndex,
+                StepHz = GetSelectedStepHz(),
+                SpectrumHue = SpectrumHueSlider.Value,
+                SpectrumContrast = SpectrumContrastSlider.Value,
+                SpectrumBrightness = SpectrumBrightnessSlider.Value,
+                SpectrumSensitivity = SpectrumSensitivitySlider.Value,
+                WaterfallHue = WaterfallHueSlider.Value,
+                WaterfallContrast = WaterfallContrastSlider.Value,
+                WaterfallBrightness = WaterfallBrightnessSlider.Value,
+                WaterfallSensitivity = WaterfallSensitivitySlider.Value,
+                WindowWidth = width,
+                WindowHeight = height,
+                WindowMaximized = maximized,
+            };
+            SettingsStore.Save(settings);
+        }
+        catch
+        {
+            // Settings persistence is best-effort; never block shutdown.
+        }
     }
 
     private void RefreshAudioDevices()
