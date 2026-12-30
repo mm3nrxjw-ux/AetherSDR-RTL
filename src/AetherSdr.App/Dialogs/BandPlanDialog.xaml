@@ -1,0 +1,96 @@
+<Window x:Class="AetherSdr.App.Dialogs.BandPlanDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Band plan"
+        Width="540"
+        Height="600"
+        MinWidth="460"
+        MinHeight="520"
+        WindowStartupLocation="CenterOwner"
+        ResizeMode="CanResizeWithGrip"
+        ShowInTaskbar="False"
+        Background="{DynamicResource PanelBrush}"
+        Foreground="{DynamicResource TextBrush}"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Display"
+        TextOptions.TextRenderingMode="ClearType"
+        AutomationProperties.AutomationId="BandPlanDialog">
+    <Border Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" Padding="20">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <StackPanel Grid.Row="0" Margin="0,0,0,10">
+                <TextBlock Text="Band plan" FontSize="18" FontWeight="Bold" Foreground="{DynamicResource TextBrush}" AutomationProperties.AutomationId="BandPlanTitle"/>
+                <TextBlock Text="Edit band names, frequency ranges, modes, and scan steps. Frequencies use MHz by default; step is in kHz. Apply saves the plan for the Band presets and scanner." FontSize="11.5" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,5,0,0"/>
+            </StackPanel>
+            <Grid Grid.Row="1" Margin="0,0,0,10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="BAND" Style="{StaticResource FieldLabel}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                <ComboBox x:Name="BandCombo" Grid.Column="1" Style="{StaticResource DarkComboBox}" AutomationProperties.Name="Band plan entries" AutomationProperties.HelpText="Select a band preset to edit." AutomationProperties.AutomationId="BandPlanCombo" SelectionChanged="BandCombo_SelectionChanged"/>
+            </Grid>
+            <StackPanel Grid.Row="2" Margin="0,0,0,8">
+                <TextBlock Text="NAME" Style="{StaticResource FieldLabel}" Margin="0,0,0,3"/>
+                <TextBox x:Name="NameBox" Style="{StaticResource DarkTextBox}" AutomationProperties.Name="Band name" AutomationProperties.HelpText="Name shown on the band preset button." AutomationProperties.AutomationId="BandPlanNameBox" MaxLength="40"/>
+            </StackPanel>
+            <Grid Grid.Row="3" Margin="0,0,0,8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="10"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0">
+                    <TextBlock Text="START (MHz)" Style="{StaticResource FieldLabel}" Margin="0,0,0,3"/>
+                    <TextBox x:Name="StartBox" Style="{StaticResource DarkTextBox}" AutomationProperties.Name="Band range start" AutomationProperties.HelpText="Band start frequency in MHz, or add kHz or Hz." AutomationProperties.AutomationId="BandPlanStartBox"/>
+                </StackPanel>
+                <StackPanel Grid.Column="2">
+                    <TextBlock Text="END (MHz)" Style="{StaticResource FieldLabel}" Margin="0,0,0,3"/>
+                    <TextBox x:Name="EndBox" Style="{StaticResource DarkTextBox}" AutomationProperties.Name="Band range end" AutomationProperties.HelpText="Band end frequency in MHz, or add kHz or Hz." AutomationProperties.AutomationId="BandPlanEndBox"/>
+                </StackPanel>
+            </Grid>
+            <Grid Grid.Row="4" Margin="0,0,0,8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="10"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0">
+                    <TextBlock Text="MODE" Style="{StaticResource FieldLabel}" Margin="0,0,0,3"/>
+                    <ComboBox x:Name="ModeCombo" Style="{StaticResource DarkComboBox}" AutomationProperties.Name="Band mode" AutomationProperties.HelpText="Default demodulation mode for this band." AutomationProperties.AutomationId="BandPlanModeCombo">
+                        <ComboBoxItem Content="WFM"/>
+                        <ComboBoxItem Content="NFM"/>
+                        <ComboBoxItem Content="AM"/>
+                        <ComboBoxItem Content="USB"/>
+                        <ComboBoxItem Content="LSB"/>
+                    </ComboBox>
+                </StackPanel>
+                <StackPanel Grid.Column="2">
+                    <TextBlock Text="STEP (kHz)" Style="{StaticResource FieldLabel}" Margin="0,0,0,3"/>
+                    <TextBox x:Name="StepBox" Style="{StaticResource DarkTextBox}" AutomationProperties.Name="Band step" AutomationProperties.HelpText="Scan and tuning step in kHz, from 0.1 to 5000." AutomationProperties.AutomationId="BandPlanStepBox"/>
+                </StackPanel>
+            </Grid>
+            <TextBlock x:Name="StatusText" Grid.Row="5" Text="Select a band to edit." FontSize="11.5" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" VerticalAlignment="Top" Margin="0,0,0,10" AutomationProperties.AutomationId="BandPlanStatus"/>
+            <StackPanel Grid.Row="6" Orientation="Horizontal" Margin="0,0,0,10">
+                <Button x:Name="SaveBandButton" Content="Update band" Style="{StaticResource PrimaryButton}" MinWidth="112" Margin="0,0,8,0" Click="SaveBandButton_Click" AutomationProperties.AutomationId="BandPlanSaveButton"/>
+                <Button x:Name="ResetButton" Content="Reset defaults" Style="{StaticResource SecondaryButton}" MinWidth="112" Click="ResetButton_Click" AutomationProperties.AutomationId="BandPlanResetButton"/>
+            </StackPanel>
+            <Grid Grid.Row="7">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <Button x:Name="CancelButton" Content="Cancel" Style="{StaticResource SecondaryButton}" Width="96" Margin="0,0,8,0" Click="CancelButton_Click" IsCancel="True" AutomationProperties.AutomationId="BandPlanCancelButton"/>
+                    <Button x:Name="ApplyButton" Content="Apply" Style="{StaticResource PrimaryButton}" Width="96" Click="ApplyButton_Click" AutomationProperties.AutomationId="BandPlanApplyButton"/>
+                </StackPanel>
+            </Grid>
+        </Grid>
+    </Border>
+</Window>

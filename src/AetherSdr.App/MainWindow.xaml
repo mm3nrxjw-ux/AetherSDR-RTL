@@ -649,6 +649,12 @@
                                 <Button x:Name="RefreshDevicesButton" AutomationProperties.Name="Refresh devices" AutomationProperties.HelpText="Refresh the SDR device list. F5." Grid.Column="1" Style="{StaticResource IconButton}" Content="↻" FontSize="16" Margin="6,0,0,0" Click="RefreshDevicesButton_Click" ToolTip="Refresh device list (F5)"/>
                             </Grid>
 
+                            <Grid Margin="0,5,0,0">
+                                <TextBlock Text="SERIAL PIN" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
+                                <CheckBox x:Name="DeviceSerialPinSwitch" AutomationProperties.Name="Pin device serial" AutomationProperties.HelpText="Bind this profile to the selected dongle serial number so the same dongle is chosen even if the device order changes." Style="{StaticResource ToggleSwitch}" HorizontalAlignment="Right" Checked="DeviceSerialPinSwitch_Changed" Unchecked="DeviceSerialPinSwitch_Changed"/>
+                            </Grid>
+                            <TextBlock x:Name="DeviceSerialPinText" Text="Not pinned - any matching device" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+
                             <Grid Margin="0,6,0,0">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
@@ -742,6 +748,28 @@
                                 <CheckBox x:Name="SwapIqSwitch" AutomationProperties.Name="Swap I/Q" AutomationProperties.HelpText="Swap I and Q to correct a mirrored spectrum." Grid.Row="2" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Checked="SwapIqSwitch_Changed" Unchecked="SwapIqSwitch_Changed" ToolTip="Swap I and Q to correct a mirrored spectrum (conjugate)"/>
                             </Grid>
 
+                            <Grid Margin="0,8,0,0">
+                                <TextBlock Text="DC OFFSET" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
+                                <ComboBox x:Name="DcOffsetModeCombo" AutomationProperties.Name="DC offset correction" AutomationProperties.HelpText="Remove I/Q DC offset: Off, Auto, or Manual." Style="{StaticResource DarkComboBox}" Width="112" HorizontalAlignment="Right" SelectedIndex="0" SelectionChanged="DcOffsetModeCombo_SelectionChanged" ToolTip="I/Q DC offset removal: Off, Auto, or Manual">
+                                    <ComboBoxItem Content="Off" Tag="Off"/>
+                                    <ComboBoxItem Content="Auto" Tag="Auto"/>
+                                    <ComboBoxItem Content="Manual" Tag="Manual"/>
+                                </ComboBox>
+                            </Grid>
+                            <TextBlock x:Name="DcOffsetSummaryText" Text="DC offset: Off" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                            <StackPanel x:Name="DcOffsetManualPanel" Visibility="Collapsed" Margin="0,4,0,0">
+                                <Grid>
+                                    <TextBlock Text="MANUAL I OFFSET" Style="{StaticResource FieldLabel}" Margin="0"/>
+                                    <TextBlock x:Name="DcOffsetIValue" Text="0.0" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right"/>
+                                </Grid>
+                                <Slider x:Name="DcOffsetISlider" AutomationProperties.Name="Manual I DC offset" AutomationProperties.HelpText="Manual I DC offset in ADC codes, from -50 to +50." Style="{StaticResource DarkSlider}" Minimum="-50" Maximum="50" Value="0" IsSnapToTickEnabled="True" TickFrequency="0.1" SmallChange="0.1" LargeChange="1" Margin="0,2,0,0" ValueChanged="DcOffsetManualSlider_ValueChanged" ToolTip="Manual I DC offset in ADC codes (-50 to +50)"/>
+                                <Grid Margin="0,4,0,0">
+                                    <TextBlock Text="MANUAL Q OFFSET" Style="{StaticResource FieldLabel}" Margin="0"/>
+                                    <TextBlock x:Name="DcOffsetQValue" Text="0.0" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right"/>
+                                </Grid>
+                                <Slider x:Name="DcOffsetQSlider" AutomationProperties.Name="Manual Q DC offset" AutomationProperties.HelpText="Manual Q DC offset in ADC codes, from -50 to +50." Style="{StaticResource DarkSlider}" Minimum="-50" Maximum="50" Value="0" IsSnapToTickEnabled="True" TickFrequency="0.1" SmallChange="0.1" LargeChange="1" Margin="0,2,0,0" ValueChanged="DcOffsetManualSlider_ValueChanged" ToolTip="Manual Q DC offset in ADC codes (-50 to +50)"/>
+                            </StackPanel>
+
                             <TextBlock x:Name="TunerInfoText" Text="Tuner: Rafael Micro R820T · 29 gain steps" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,2,0,0"/>
                         </StackPanel>
                     </Border>
@@ -751,6 +779,7 @@
                         <StackPanel>
                             <TextBlock Text="BAND PRESETS" Style="{StaticResource SectionTitle}" Margin="0,0,0,8"/>
                             <UniformGrid x:Name="BandsPanel" Columns="2" Margin="0,0,-6,-4"/>
+                            <Button x:Name="BandPlanButton" Content="Edit band plan..." Style="{StaticResource SecondaryButton}" HorizontalAlignment="Stretch" Margin="0,8,0,0" Click="BandPlanButton_Click" AutomationProperties.Name="Edit band plan" AutomationProperties.HelpText="Edit band names, frequency ranges, modes, and scan steps."/>
                         </StackPanel>
                     </Border>
 
@@ -759,11 +788,49 @@
                         <StackPanel>
                             <TextBlock Text="BAND SCANNER" Style="{StaticResource SectionTitle}"/>
                             <TextBlock x:Name="ScanInfoText" Text="FM Broadcast · 87.5 – 108.0 MHz · 100 kHz step" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,8"/>
-                            <Grid Margin="0,0,0,0">
+                            <Grid Margin="0,0,0,4">
+                                <TextBlock Text="SCAN SOURCE" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
+                                <ComboBox x:Name="ScanSourceCombo" Style="{StaticResource DarkComboBox}" AutomationProperties.Name="Scan source" AutomationProperties.HelpText="Choose the band preset, a saved scan range, or a memory bank to scan." HorizontalAlignment="Right" Width="168" SelectionChanged="ScanSourceCombo_SelectionChanged"/>
+                            </Grid>
+                            <UniformGrid Columns="2" Margin="0,4,0,0">
+                                <Button x:Name="ScanRangesButton" Content="Scan ranges..." Style="{StaticResource SecondaryButton}" Margin="0,0,3,0" Click="ScanRangesButton_Click" AutomationProperties.Name="Edit scan ranges" AutomationProperties.HelpText="Manage user-defined start, end, and step scan ranges."/>
+                                <Button x:Name="MemoryBanksButton" Content="Memory banks..." Style="{StaticResource SecondaryButton}" Margin="3,0,0,0" Click="MemoryBanksButton_Click" AutomationProperties.Name="Edit memory banks" AutomationProperties.HelpText="Manage memory banks and named channels."/>
+                            </UniformGrid>
+                            <Grid Margin="0,6,0,0">
+                                <TextBlock Text="SCAN MODE" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
+                                <ComboBox x:Name="ScanModeCombo" Style="{StaticResource DarkComboBox}" AutomationProperties.Name="Scan mode" AutomationProperties.HelpText="What the scanner does when it finds a signal." HorizontalAlignment="Right" Width="168" SelectionChanged="ScanModeCombo_SelectionChanged">
+                                    <ComboBoxItem Content="Stop on signal" Tag="Stop"/>
+                                    <ComboBoxItem Content="Pause then resume" Tag="Pause" IsSelected="True"/>
+                                    <ComboBoxItem Content="Loop continuously" Tag="Loop"/>
+                                </ComboBox>
+                            </Grid>
+                            <Grid Margin="0,8,0,0">
+                                <TextBlock Text="Automatic threshold" FontSize="12" Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center"/>
+                                <CheckBox x:Name="AutoThresholdSwitch" AutomationProperties.Name="Automatic scan threshold" AutomationProperties.HelpText="Estimate the scan threshold from the spectrum noise floor." Style="{StaticResource ToggleSwitch}" HorizontalAlignment="Right" Checked="AutoThresholdSwitch_Changed" Unchecked="AutoThresholdSwitch_Changed"/>
+                            </Grid>
+                            <TextBlock x:Name="AutoThresholdSummaryText" Text="Auto threshold: Off (uses squelch, or -55 dBFS when off)" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                            <Grid Margin="0,8,0,0">
+                                <TextBlock Text="Priority channel" FontSize="12" Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center"/>
+                                <CheckBox x:Name="PrioritySwitch" AutomationProperties.Name="Priority channel" AutomationProperties.HelpText="Periodically check the priority frequency while scanning." Style="{StaticResource ToggleSwitch}" HorizontalAlignment="Right" Checked="PrioritySwitch_Changed" Unchecked="PrioritySwitch_Changed"/>
+                            </Grid>
+                            <Grid Margin="0,4,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="PrioritySummaryText" Grid.Column="0" Text="Priority: 121.500 MHz every 5 s · Off" Style="{StaticResource MutedText}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                <Button x:Name="PriorityChannelButton" Grid.Column="1" Content="Set..." Style="{StaticResource SecondaryButton}" MinWidth="56" Padding="8,4" Click="PriorityChannelButton_Click" AutomationProperties.Name="Set priority channel" AutomationProperties.HelpText="Set the priority frequency and check interval."/>
+                            </Grid>
+                            <Grid Margin="0,8,0,0">
                                 <TextBlock Text="DWELL TIME" Style="{StaticResource FieldLabel}" Margin="0"/>
                                 <TextBlock x:Name="ScanDwellValue" Text="140 ms" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right"/>
                             </Grid>
                             <Slider x:Name="ScanDwellSlider" AutomationProperties.Name="Scan dwell time" AutomationProperties.HelpText="How long the scanner pauses on each channel, from 50 to 2000 ms." Style="{StaticResource DarkSlider}" Minimum="50" Maximum="2000" Value="140" IsSnapToTickEnabled="True" TickFrequency="10" SmallChange="10" LargeChange="50" Margin="0,4,0,0" ValueChanged="ScanDwellSlider_ValueChanged"/>
+                            <Grid Margin="0,8,0,0">
+                                <TextBlock Text="RESUME DELAY" Style="{StaticResource FieldLabel}" Margin="0"/>
+                                <TextBlock x:Name="ScanResumeValue" Text="1500 ms" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right"/>
+                            </Grid>
+                            <Slider x:Name="ScanResumeSlider" AutomationProperties.Name="Scan resume delay" AutomationProperties.HelpText="How long to wait after a signal drops before resuming the scan, from 0 to 10000 ms." Style="{StaticResource DarkSlider}" Minimum="0" Maximum="10000" Value="1500" IsSnapToTickEnabled="True" TickFrequency="100" SmallChange="100" LargeChange="500" Margin="0,4,0,0" ValueChanged="ScanResumeSlider_ValueChanged"/>
                             <Grid Margin="0,8,0,0">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto"/>
@@ -772,7 +839,9 @@
                                 <ToggleButton x:Name="ScanToggle" AutomationProperties.HelpText="Start or stop scanning the selected band for signals above squelch." Grid.Column="0" Style="{StaticResource ScanToggle}" Content="Start Scan" MinWidth="104" Checked="ScanToggle_Changed" Unchecked="ScanToggle_Changed"/>
                                 <TextBlock x:Name="ScanStatusText" Grid.Column="1" Text="Idle" Style="{StaticResource MutedText}" Margin="10,0,0,0" VerticalAlignment="Center"/>
                             </Grid>
-                            <TextBlock x:Name="ScanHintText" Text="Pauses 140 ms per channel. Stops on signals above squelch, or above -55 dBFS when squelch is off." Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                            <TextBlock x:Name="ScanHintText" Text="Pauses 140 ms per channel. Stops on signals above squelch, or above -55 dBFS when squelch is off. Audio is muted while scanning and restored on stop." Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                            <Button x:Name="ScanSkipListButton" Content="Skip list..." Style="{StaticResource SecondaryButton}" HorizontalAlignment="Stretch" Margin="0,8,0,0" Click="ScanSkipListButton_Click" AutomationProperties.Name="Edit scan skip list" AutomationProperties.HelpText="Open the list of frequencies and ranges to skip during scanning."/>
+                            <TextBlock x:Name="ScanSkipSummaryText" Text="Skip list: none" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,4,0,0"/>
                         </StackPanel>
                     </Border>
                 </StackPanel>

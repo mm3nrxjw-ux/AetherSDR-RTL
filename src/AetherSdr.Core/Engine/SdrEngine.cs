@@ -76,6 +76,12 @@ public sealed class SdrEngine : IDisposable
     private double _volume = 0.7;
     private bool _muted;
     private bool _swapIq;
+    private DcOffsetMode _dcOffsetMode = DcOffsetMode.Off;
+    private double _dcOffsetManualI;
+    private double _dcOffsetManualQ;
+    private double _dcOffsetAppliedI;
+    private double _dcOffsetAppliedQ;
+    private readonly DcOffsetCorrector _dcOffsetCorrector = new();
     private bool _fmStereoEnabled = true;
     private FmDeEmphasisMode _fmDeEmphasis = FmDeEmphasisMode.Us50;
     private double _ssbOffsetHz = 1500.0;
@@ -238,6 +244,12 @@ public sealed class SdrEngine : IDisposable
                     _volume = options.Volume;
                     _muted = options.Muted;
                     _swapIq = options.SwapIq;
+                    _dcOffsetMode = options.DcOffsetMode;
+                    _dcOffsetManualI = DcOffsetPolicy.NormalizeManualOffset(options.DcOffsetManualI);
+                    _dcOffsetManualQ = DcOffsetPolicy.NormalizeManualOffset(options.DcOffsetManualQ);
+                    _dcOffsetAppliedI = 0.0;
+                    _dcOffsetAppliedQ = 0.0;
+                    _dcOffsetCorrector.Reset();
                     _fmStereoEnabled = options.FmStereoEnabled;
                     _fmDeEmphasis = options.FmDeEmphasis;
                     _ssbOffsetHz = Math.Clamp(options.SsbOffsetHz, 100.0, 10000.0);
@@ -645,6 +657,19 @@ public sealed class SdrEngine : IDisposable
         }
     }
 
+    public void SetDcOffset(DcOffsetMode mode, double manualI, double manualQ)
+    {
+        lock (_configLock)
+        {
+            _dcOffsetMode = mode;
+            _dcOffsetManualI = DcOffsetPolicy.NormalizeManualOffset(manualI);
+            _dcOffsetManualQ = DcOffsetPolicy.NormalizeManualOffset(manualQ);
+            _dcOffsetAppliedI = 0.0;
+            _dcOffsetAppliedQ = 0.0;
+            _dcOffsetCorrector.Reset();
+        }
+    }
+
     public void SetFmStereo(bool enabled)
     {
         lock (_configLock)
@@ -716,10 +741,12 @@ public sealed class SdrEngine : IDisposable
 
         uint rate;
         bool swapIq;
+        DcOffsetCorrection dcOffset;
         lock (_configLock)
         {
             rate = _actualSampleRate;
             swapIq = _swapIq;
+            dcOffset = new DcOffsetCorrection(_dcOffsetAppliedI, _dcOffsetAppliedQ);
         }
 
         if (!_running || rate == 0) return false;
@@ -741,7 +768,7 @@ public sealed class SdrEngine : IDisposable
         {
             _autoTuneAnalyzer ??= new SpectrumAnalyzer(AutoTuneFftSize);
             _autoTuneSpectrum ??= new float[AutoTuneFftSize];
-            _autoTuneAnalyzer.Compute(snapshot, _autoTuneSpectrum, swapIq);
+            _autoTuneAnalyzer.Compute(snapshot, _autoTuneSpectrum, swapIq, dcOffset);
             return ModeDetector.TryDetect(_autoTuneSpectrum, rate, vfoOffset, out mode, out bandwidthHz);
         }
     }
@@ -754,12 +781,14 @@ public sealed class SdrEngine : IDisposable
         double bandwidth;
         uint rate;
         bool swapIq;
+        DcOffsetCorrection dcOffset;
         lock (_configLock)
         {
             mode = _mode;
             bandwidth = _bandwidthHz;
             rate = _actualSampleRate;
             swapIq = _swapIq;
+            dcOffset = new DcOffsetCorrection(_dcOffsetAppliedI, _dcOffsetAppliedQ);
         }
 
         if (!_running || rate == 0 || mode is not (DemodMode.USB or DemodMode.LSB)) return false;
@@ -781,7 +810,7 @@ public sealed class SdrEngine : IDisposable
         {
             _autoTuneAnalyzer ??= new SpectrumAnalyzer(AutoTuneFftSize);
             _autoTuneSpectrum ??= new float[AutoTuneFftSize];
-            _autoTuneAnalyzer.Compute(snapshot, _autoTuneSpectrum, swapIq);
+            _autoTuneAnalyzer.Compute(snapshot, _autoTuneSpectrum, swapIq, dcOffset);
             if (!SsbOffsetEstimator.TryEstimate(_autoTuneSpectrum, rate, vfoOffset, mode, bandwidth, out offsetHz))
             {
                 return false;
@@ -863,6 +892,8 @@ public sealed class SdrEngine : IDisposable
         double bandwidth, squelch, volume, ssbOffsetHz;
         bool muted, swapIq, fmStereoEnabled, autoModeEnabled;
         uint sampleRate, actualRate;
+        DcOffsetMode dcOffsetMode;
+        double dcOffsetI, dcOffsetQ;
         lock (_configLock)
         {
             mode = _mode;
@@ -876,6 +907,9 @@ public sealed class SdrEngine : IDisposable
             autoModeEnabled = _autoModeEnabled;
             sampleRate = _sampleRate;
             actualRate = _actualSampleRate;
+            dcOffsetMode = _dcOffsetMode;
+            dcOffsetI = _dcOffsetAppliedI;
+            dcOffsetQ = _dcOffsetAppliedQ;
         }
 
         bool recording;
@@ -944,7 +978,10 @@ public sealed class SdrEngine : IDisposable
                 _compressorRatio,
                 _compressorAttackMs,
                 _compressorReleaseMs,
-                _fmDeEmphasis);
+                _fmDeEmphasis,
+                dcOffsetMode,
+                dcOffsetI,
+                dcOffsetQ);
         }
     }
 
@@ -1009,6 +1046,7 @@ public sealed class SdrEngine : IDisposable
         bool compressorEnabled;
         double compressorThresholdDb, compressorRatio, compressorAttackMs, compressorReleaseMs;
         int configVersion;
+        DcOffsetCorrection dcOffset;
         lock (_configLock)
         {
             mode = _mode;
@@ -1035,6 +1073,9 @@ public sealed class SdrEngine : IDisposable
             autoNotchEnabled = _autoNotchEnabled;
             autoNotchLevel = _autoNotchLevel;
             configVersion = _configVersion;
+            dcOffset = _dcOffsetCorrector.Update(rawIq, _dcOffsetMode, _dcOffsetManualI, _dcOffsetManualQ);
+            _dcOffsetAppliedI = dcOffset.IOffset;
+            _dcOffsetAppliedQ = dcOffset.QOffset;
         }
 
         double vfoOffset, vfoFrequency;
@@ -1053,7 +1094,7 @@ public sealed class SdrEngine : IDisposable
         }
 
         var effectiveFmStereo = fmStereoEnabled || !IsBroadcastBand(vfoFrequency);
-        var frames = _demodulator.Process(rawIq, vfoOffset, _audioL, _audioR, out var rawSignalDbfs, out var stereoLocked, swapIq, effectiveFmStereo);
+        var frames = _demodulator.Process(rawIq, vfoOffset, _audioL, _audioR, out var rawSignalDbfs, out var stereoLocked, swapIq, effectiveFmStereo, dcOffset);
         if (frames <= 0) return;
 
         _noiseReduction.Configure(
@@ -1136,7 +1177,7 @@ public sealed class SdrEngine : IDisposable
             if (now - _lastFftTicks >= Stopwatch.Frequency / 30)
             {
                 _lastFftTicks = now;
-                _analyzer.Compute(rawIq, _fftScratch, swapIq);
+                _analyzer.Compute(rawIq, _fftScratch, swapIq, dcOffset);
                 lock (_spectrumLock)
                 {
                     Array.Copy(_fftScratch, _latestSpectrum, FftSize);

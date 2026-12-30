@@ -42,6 +42,13 @@ public enum DpiAwarenessMode
     Unaware,
 }
 
+public enum ScanMode
+{
+    Stop,
+    Pause,
+    Loop,
+}
+
 public sealed class AppSettings
 {
     public int Version { get; set; } = 1;
@@ -81,6 +88,7 @@ public sealed class AppSettings
     public string ShortcutToggleAlwaysOnTop { get; set; } = "Ctrl+Shift+T";
     public string ShortcutMinimizeToTray { get; set; } = "Ctrl+Shift+W";
     public int SelectedDeviceIndex { get; set; }
+    public string PinnedDeviceSerial { get; set; } = string.Empty;
     public string? SelectedAudioDeviceId { get; set; }
     public uint SelectedSampleRate { get; set; } = 2_048_000;
     public uint CustomSampleRateHz { get; set; } = 2_000_000;
@@ -100,6 +108,9 @@ public sealed class AppSettings
     public string ClockSource { get; set; } = "Internal";
     public bool OffsetTuningEnabled { get; set; }
     public double OffsetTuningHz { get; set; } = 500_000.0;
+    public DcOffsetMode DcOffsetMode { get; set; } = DcOffsetMode.Off;
+    public double DcOffsetManualI { get; set; }
+    public double DcOffsetManualQ { get; set; }
     public bool BiasTee { get; set; }
     public string SelectedManufacturer { get; set; } = SdrReceiverCatalog.Default.Manufacturer;
     public string SelectedModelId { get; set; } = SdrReceiverCatalog.Default.Id;
@@ -127,7 +138,18 @@ public sealed class AppSettings
     public double AutoNotchLevel { get; set; } = 50.0;
     public int BandIndex { get; set; }
     public double StepHz { get; set; } = 100_000.0;
+    public string BandPlan { get; set; } = string.Empty;
     public int ScanDwellMs { get; set; } = 140;
+    public int ScanResumeDelayMs { get; set; } = 1500;
+    public string ScanSkipList { get; set; } = string.Empty;
+    public ScanMode ScanMode { get; set; } = ScanMode.Pause;
+    public bool ScanAutoThreshold { get; set; }
+    public string ScanSource { get; set; } = "band";
+    public string ScanRanges { get; set; } = string.Empty;
+    public string MemoryBanks { get; set; } = string.Empty;
+    public bool PriorityEnabled { get; set; }
+    public double PriorityFrequencyHz { get; set; } = 121_500_000;
+    public int PriorityIntervalMs { get; set; } = 5000;
     public double SpectrumHue { get; set; } = 188.0;
     public double SpectrumContrast { get; set; } = 1.0;
     public double SpectrumBrightness { get; set; }

@@ -63,7 +63,7 @@ public sealed class SpectrumAnalyzer
 
     public int Size => _size;
 
-    public void Compute(ReadOnlySpan<byte> rawIq, Span<float> powerDb, bool swapIq = false)
+    public void Compute(ReadOnlySpan<byte> rawIq, Span<float> powerDb, bool swapIq = false, DcOffsetCorrection dcOffset = default)
     {
         if (powerDb.Length < _size)
         {
@@ -78,11 +78,13 @@ public sealed class SpectrumAnalyzer
         var start = rawIq.Length - _size * 2;
         var iOffset = swapIq ? 1 : 0;
         var qOffset = swapIq ? 0 : 1;
+        var iCorrection = swapIq ? dcOffset.QOffset : dcOffset.IOffset;
+        var qCorrection = swapIq ? dcOffset.IOffset : dcOffset.QOffset;
         for (var n = 0; n < _size; n++)
         {
             var idx = start + n * 2;
-            var i = (rawIq[idx + iOffset] - 127.5f) * (1f / 127.5f);
-            var q = (rawIq[idx + qOffset] - 127.5f) * (1f / 127.5f);
+            var i = (rawIq[idx + iOffset] - 127.5f - (float)iCorrection) * (1f / 127.5f);
+            var q = (rawIq[idx + qOffset] - 127.5f - (float)qCorrection) * (1f / 127.5f);
             var w = _window[n];
             _re[n] = i * w;
             _im[n] = q * w;

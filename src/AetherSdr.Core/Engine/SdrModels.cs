@@ -33,6 +33,9 @@ public sealed record SdrStartOptions
     public bool OffsetTuningEnabled { get; init; }
     public double OffsetTuningHz { get; init; } = 500_000.0;
     public bool SwapIq { get; init; }
+    public DcOffsetMode DcOffsetMode { get; init; } = DcOffsetMode.Off;
+    public double DcOffsetManualI { get; init; }
+    public double DcOffsetManualQ { get; init; }
     public bool FmStereoEnabled { get; init; } = true;
     public FmDeEmphasisMode FmDeEmphasis { get; init; } = FmDeEmphasisMode.Us50;
     public double SsbOffsetHz { get; init; } = 1500.0;
@@ -107,4 +110,7 @@ public sealed record EngineStatus(
     double CompressorRatio,
     double CompressorAttackMs,
     double CompressorReleaseMs,
-    FmDeEmphasisMode FmDeEmphasis);
+    FmDeEmphasisMode FmDeEmphasis,
+    DcOffsetMode DcOffsetMode,
+    double DcOffsetI,
+    double DcOffsetQ);

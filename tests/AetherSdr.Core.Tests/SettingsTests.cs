@@ -50,6 +50,7 @@ public class SettingsTests
                 ShortcutToggleAlwaysOnTop = "Ctrl+Shift+A",
                 ShortcutMinimizeToTray = "Ctrl+Shift+H",
                 SelectedDeviceIndex = 2,
+                PinnedDeviceSerial = "00000001",
                 SelectedAudioDeviceId = "audio-device",
                 SelectedSampleRate = 1_800_000,
                 CustomSampleRateHz = 1_800_000,
@@ -69,6 +70,9 @@ public class SettingsTests
                 ClockSource = "external",
                 OffsetTuningEnabled = true,
                 OffsetTuningHz = 750_000,
+                DcOffsetMode = DcOffsetMode.Manual,
+                DcOffsetManualI = 2.5,
+                DcOffsetManualQ = -1.5,
                 BiasTee = true,
                 SelectedManufacturer = "Airspy",
                 SelectedModelId = "airspy-r2",
@@ -96,7 +100,18 @@ public class SettingsTests
                 AutoNotchLevel = 80,
                 BandIndex = 4,
                 StepHz = 12_500,
+                BandPlan = "[{\"Name\":\"Airband Custom\",\"RangeLabel\":\"118-136 MHz\",\"StartHz\":118000000,\"EndHz\":136000000,\"DefaultHz\":121500000,\"StepHz\":12500,\"Mode\":\"NFM\",\"BandwidthHz\":12500}]",
                 ScanDwellMs = 850,
+                ScanResumeDelayMs = 2500,
+                ScanSkipList = "145.5-146;433.92",
+                ScanMode = ScanMode.Loop,
+                ScanAutoThreshold = true,
+                ScanSource = "bank:Local",
+                ScanRanges = "[{\"Name\":\"CB\"}]",
+                MemoryBanks = "[{\"Name\":\"Local\"}]",
+                PriorityEnabled = true,
+                PriorityFrequencyHz = 121_500_000,
+                PriorityIntervalMs = 3000,
                 SpectrumHue = 210,
                 SpectrumContrast = 1.4,
                 SpectrumBrightness = 12,
@@ -158,19 +173,34 @@ public class SettingsTests
             Assert.Equal(settings.ShortcutToggleAlwaysOnTop, loaded.ShortcutToggleAlwaysOnTop);
             Assert.Equal(settings.ShortcutMinimizeToTray, loaded.ShortcutMinimizeToTray);
             Assert.Equal(settings.SelectedDeviceIndex, loaded.SelectedDeviceIndex);
+            Assert.Equal(settings.PinnedDeviceSerial, loaded.PinnedDeviceSerial);
             Assert.Equal(settings.SelectedAudioDeviceId, loaded.SelectedAudioDeviceId);
             Assert.Equal(settings.SelectedSampleRate, loaded.SelectedSampleRate);
             Assert.Equal(settings.CustomSampleRateHz, loaded.CustomSampleRateHz);
             Assert.Equal(settings.VfoFrequencyHz, loaded.VfoFrequencyHz);
             Assert.Equal(settings.Mode, loaded.Mode);
             Assert.Equal(settings.DirectSampling, loaded.DirectSampling);
+            Assert.Equal(settings.DcOffsetMode, loaded.DcOffsetMode);
+            Assert.Equal(settings.DcOffsetManualI, loaded.DcOffsetManualI);
+            Assert.Equal(settings.DcOffsetManualQ, loaded.DcOffsetManualQ);
             Assert.Equal(settings.ClockSource, loaded.ClockSource);
             Assert.Equal(settings.FmDeEmphasis, loaded.FmDeEmphasis);
             Assert.Equal(settings.AgcMode, loaded.AgcMode);
             Assert.Equal(settings.CompressorRatio, loaded.CompressorRatio);
             Assert.Equal(settings.NotchFrequencyHz, loaded.NotchFrequencyHz);
             Assert.Equal(settings.StepHz, loaded.StepHz);
+            Assert.Equal(settings.BandPlan, loaded.BandPlan);
             Assert.Equal(settings.ScanDwellMs, loaded.ScanDwellMs);
+            Assert.Equal(settings.ScanResumeDelayMs, loaded.ScanResumeDelayMs);
+            Assert.Equal(settings.ScanSkipList, loaded.ScanSkipList);
+            Assert.Equal(settings.ScanMode, loaded.ScanMode);
+            Assert.Equal(settings.ScanAutoThreshold, loaded.ScanAutoThreshold);
+            Assert.Equal(settings.ScanSource, loaded.ScanSource);
+            Assert.Equal(settings.ScanRanges, loaded.ScanRanges);
+            Assert.Equal(settings.MemoryBanks, loaded.MemoryBanks);
+            Assert.Equal(settings.PriorityEnabled, loaded.PriorityEnabled);
+            Assert.Equal(settings.PriorityFrequencyHz, loaded.PriorityFrequencyHz);
+            Assert.Equal(settings.PriorityIntervalMs, loaded.PriorityIntervalMs);
             Assert.Equal(settings.SpectrumHue, loaded.SpectrumHue);
             Assert.Equal(settings.WaterfallSensitivity, loaded.WaterfallSensitivity);
             Assert.Equal(settings.WindowMaximized, loaded.WindowMaximized);

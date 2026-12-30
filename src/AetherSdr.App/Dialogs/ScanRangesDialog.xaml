@@ -1,0 +1,81 @@
+<Window x:Class="AetherSdr.App.Dialogs.ScanRangesDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Scan ranges"
+        Width="560"
+        Height="640"
+        MinWidth="480"
+        MinHeight="520"
+        WindowStartupLocation="CenterOwner"
+        ResizeMode="CanResizeWithGrip"
+        ShowInTaskbar="False"
+        Background="{DynamicResource PanelBrush}"
+        Foreground="{DynamicResource TextBrush}"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Display"
+        TextOptions.TextRenderingMode="ClearType"
+        AutomationProperties.AutomationId="ScanRangesDialog">
+    <Border Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" Padding="20">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <StackPanel Grid.Row="0" Margin="0,0,0,10">
+                <TextBlock Text="Scan ranges" FontSize="18" FontWeight="Bold" Foreground="{DynamicResource TextBrush}" AutomationProperties.AutomationId="ScanRangesTitle"/>
+                <TextBlock Text="Define named start/end/step ranges for the scanner. Frequencies use MHz by default; step is in kHz." FontSize="11.5" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,5,0,0"/>
+            </StackPanel>
+            <Grid Grid.Row="1" Margin="0,0,0,8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="SAVED RANGES" Style="{StaticResource FieldLabel}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                <ComboBox x:Name="RangeCombo" Grid.Column="1" Style="{StaticResource DarkComboBox}" AutomationProperties.Name="Saved scan ranges" AutomationProperties.HelpText="Select a scan range to edit." AutomationProperties.AutomationId="ScanRangesCombo" SelectionChanged="RangeCombo_SelectionChanged"/>
+            </Grid>
+            <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,0,0,10">
+                <Button x:Name="NewRangeButton" Content="New" Style="{StaticResource SecondaryButton}" MinWidth="80" Margin="0,0,8,0" Click="NewRangeButton_Click" AutomationProperties.AutomationId="ScanRangeNewButton"/>
+                <Button x:Name="DeleteRangeButton" Content="Delete" Style="{StaticResource SecondaryButton}" MinWidth="80" Click="DeleteRangeButton_Click" AutomationProperties.AutomationId="ScanRangeDeleteButton"/>
+            </StackPanel>
+            <StackPanel Grid.Row="3" Margin="0,0,0,8">
+                <TextBlock Text="NAME" Style="{StaticResource FieldLabel}" Margin="0,0,0,3"/>
+                <TextBox x:Name="NameBox" Style="{StaticResource DarkTextBox}" AutomationProperties.Name="Scan range name" AutomationProperties.HelpText="Optional name for the scan range." AutomationProperties.AutomationId="ScanRangeNameBox" MaxLength="40"/>
+            </StackPanel>
+            <Grid Grid.Row="4" Margin="0,0,0,8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="10"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0">
+                    <TextBlock Text="START (MHz)" Style="{StaticResource FieldLabel}" Margin="0,0,0,3"/>
+                    <TextBox x:Name="StartBox" Style="{StaticResource DarkTextBox}" AutomationProperties.Name="Scan range start" AutomationProperties.HelpText="Start frequency in MHz, or add kHz or Hz." AutomationProperties.AutomationId="ScanRangeStartBox"/>
+                </StackPanel>
+                <StackPanel Grid.Column="2">
+                    <TextBlock Text="END (MHz)" Style="{StaticResource FieldLabel}" Margin="0,0,0,3"/>
+                    <TextBox x:Name="EndBox" Style="{StaticResource DarkTextBox}" AutomationProperties.Name="Scan range end" AutomationProperties.HelpText="End frequency in MHz, or add kHz or Hz." AutomationProperties.AutomationId="ScanRangeEndBox"/>
+                </StackPanel>
+            </Grid>
+            <StackPanel Grid.Row="5" Margin="0,0,0,8">
+                <TextBlock Text="STEP (kHz)" Style="{StaticResource FieldLabel}" Margin="0,0,0,3"/>
+                <TextBox x:Name="StepBox" Style="{StaticResource DarkTextBox}" AutomationProperties.Name="Scan range step" AutomationProperties.HelpText="Scan step in kHz, for example 10 for 10 kHz or 12.5 for 12.5 kHz." AutomationProperties.AutomationId="ScanRangeStepBox"/>
+            </StackPanel>
+            <TextBlock x:Name="StatusText" Grid.Row="6" Text="Select a range to edit, or use New to add one." FontSize="11.5" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,0,0,10" AutomationProperties.AutomationId="ScanRangesStatus"/>
+            <Button x:Name="SaveRangeButton" Grid.Row="7" Content="Add range" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left" MinWidth="112" Margin="0,0,0,10" Click="SaveRangeButton_Click" AutomationProperties.AutomationId="ScanRangeSaveButton"/>
+            <Grid Grid.Row="8">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <Button x:Name="CancelButton" Content="Cancel" Style="{StaticResource SecondaryButton}" Width="96" Margin="0,0,8,0" Click="CancelButton_Click" IsCancel="True" AutomationProperties.AutomationId="ScanRangesCancelButton"/>
+                    <Button x:Name="ApplyButton" Content="Apply" Style="{StaticResource PrimaryButton}" Width="96" Click="ApplyButton_Click" AutomationProperties.AutomationId="ScanRangesApplyButton"/>
+                </StackPanel>
+            </Grid>
+        </Grid>
+    </Border>
+</Window>

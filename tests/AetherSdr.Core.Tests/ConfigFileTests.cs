@@ -24,6 +24,7 @@ public class ConfigFileTests
         ShortcutZoomIn = "Ctrl+Alt+P",
         ShortcutMinimizeToTray = "Ctrl+Shift+H",
         SelectedDeviceIndex = 2,
+        PinnedDeviceSerial = "00000001",
         SelectedAudioDeviceId = "audio-device",
         SelectedSampleRate = 1_800_000,
         CustomSampleRateHz = 1_800_000,
@@ -43,6 +44,9 @@ public class ConfigFileTests
         ClockSource = "external",
         OffsetTuningEnabled = true,
         OffsetTuningHz = 750_000,
+        DcOffsetMode = DcOffsetMode.Auto,
+        DcOffsetManualI = 2.5,
+        DcOffsetManualQ = -1.5,
         BiasTee = true,
         SelectedManufacturer = "Airspy",
         SelectedModelId = "airspy-r2",
@@ -70,7 +74,18 @@ public class ConfigFileTests
         AutoNotchLevel = 80,
         BandIndex = 4,
         StepHz = 12_500,
+        BandPlan = "[{\"Name\":\"Airband Custom\",\"RangeLabel\":\"118-136 MHz\",\"StartHz\":118000000,\"EndHz\":136000000,\"DefaultHz\":121500000,\"StepHz\":12500,\"Mode\":\"NFM\",\"BandwidthHz\":12500}]",
         ScanDwellMs = 850,
+        ScanResumeDelayMs = 2500,
+        ScanSkipList = "145.5-146;433.92",
+        ScanMode = ScanMode.Stop,
+        ScanAutoThreshold = true,
+        ScanSource = "range:CB",
+        ScanRanges = "[{\"Name\":\"CB\"}]",
+        MemoryBanks = "[{\"Name\":\"Local\"}]",
+        PriorityEnabled = true,
+        PriorityFrequencyHz = 121_500_000,
+        PriorityIntervalMs = 3000,
         SpectrumHue = 210,
         SpectrumContrast = 1.4,
         SpectrumBrightness = 12,
@@ -137,6 +152,10 @@ public class ConfigFileTests
             Assert.Contains("GainCalibrationTable={\"FM Broadcast\":-1.5,\"2m Ham\":3}", text);
             Assert.Contains("AlwaysOnTop=true", text);
             Assert.Contains("MiniMode=true", text);
+            Assert.Contains("PinnedDeviceSerial=00000001", text);
+            Assert.Contains("DcOffsetMode=Auto", text);
+            Assert.Contains("DcOffsetManualI=2.5", text);
+            Assert.Contains("DcOffsetManualQ=-1.5", text);
 
             var loaded = ConfigFile.Load(path);
             Assert.Equal(settings.Theme, loaded.Theme);
@@ -155,6 +174,7 @@ public class ConfigFileTests
             Assert.Equal(settings.ShortcutZoomIn, loaded.ShortcutZoomIn);
             Assert.Equal(settings.ShortcutMinimizeToTray, loaded.ShortcutMinimizeToTray);
             Assert.Equal(settings.SelectedDeviceIndex, loaded.SelectedDeviceIndex);
+            Assert.Equal(settings.PinnedDeviceSerial, loaded.PinnedDeviceSerial);
             Assert.Equal(settings.SelectedAudioDeviceId, loaded.SelectedAudioDeviceId);
             Assert.Equal(settings.SelectedSampleRate, loaded.SelectedSampleRate);
             Assert.Equal(settings.CustomSampleRateHz, loaded.CustomSampleRateHz);
@@ -174,6 +194,9 @@ public class ConfigFileTests
             Assert.Equal(settings.ClockSource, loaded.ClockSource);
             Assert.Equal(settings.OffsetTuningEnabled, loaded.OffsetTuningEnabled);
             Assert.Equal(settings.OffsetTuningHz, loaded.OffsetTuningHz);
+            Assert.Equal(settings.DcOffsetMode, loaded.DcOffsetMode);
+            Assert.Equal(settings.DcOffsetManualI, loaded.DcOffsetManualI);
+            Assert.Equal(settings.DcOffsetManualQ, loaded.DcOffsetManualQ);
             Assert.Equal(settings.BiasTee, loaded.BiasTee);
             Assert.Equal(settings.SelectedManufacturer, loaded.SelectedManufacturer);
             Assert.Equal(settings.SelectedModelId, loaded.SelectedModelId);
@@ -200,8 +223,28 @@ public class ConfigFileTests
             Assert.Equal(settings.AutoNotchLevel, loaded.AutoNotchLevel);
             Assert.Equal(settings.BandIndex, loaded.BandIndex);
             Assert.Equal(settings.StepHz, loaded.StepHz);
+            Assert.Equal(settings.BandPlan, loaded.BandPlan);
+            Assert.Contains("BandPlan=", text);
+            Assert.Contains("Airband Custom", text);
             Assert.Contains("ScanDwellMs=850", text);
+            Assert.Contains("ScanResumeDelayMs=2500", text);
+            Assert.Contains("ScanSkipList=145.5-146;433.92", text);
+            Assert.Contains("ScanMode=Stop", text);
+            Assert.Contains("ScanAutoThreshold=true", text);
+            Assert.Contains("ScanSource=range:CB", text);
+            Assert.Contains("PriorityEnabled=true", text);
+            Assert.Contains("PriorityIntervalMs=3000", text);
             Assert.Equal(settings.ScanDwellMs, loaded.ScanDwellMs);
+            Assert.Equal(settings.ScanResumeDelayMs, loaded.ScanResumeDelayMs);
+            Assert.Equal(settings.ScanSkipList, loaded.ScanSkipList);
+            Assert.Equal(settings.ScanMode, loaded.ScanMode);
+            Assert.Equal(settings.ScanAutoThreshold, loaded.ScanAutoThreshold);
+            Assert.Equal(settings.ScanSource, loaded.ScanSource);
+            Assert.Equal(settings.ScanRanges, loaded.ScanRanges);
+            Assert.Equal(settings.MemoryBanks, loaded.MemoryBanks);
+            Assert.Equal(settings.PriorityEnabled, loaded.PriorityEnabled);
+            Assert.Equal(settings.PriorityFrequencyHz, loaded.PriorityFrequencyHz);
+            Assert.Equal(settings.PriorityIntervalMs, loaded.PriorityIntervalMs);
             Assert.Equal(settings.SpectrumHue, loaded.SpectrumHue);
             Assert.Equal(settings.SpectrumContrast, loaded.SpectrumContrast);
             Assert.Equal(settings.SpectrumBrightness, loaded.SpectrumBrightness);
@@ -221,6 +264,7 @@ public class ConfigFileTests
             Assert.Equal(settings.RightPanelWidth, loaded.RightPanelWidth);
             Assert.Equal(settings.PanelLayoutPresets, loaded.PanelLayoutPresets);
             Assert.Equal(settings.GainCalibrationTable, loaded.GainCalibrationTable);
+            Assert.Equal(settings.BandPlan, loaded.BandPlan);
             Assert.Equal(settings.ScanDwellMs, loaded.ScanDwellMs);
             Assert.Equal(settings.AlwaysOnTop, loaded.AlwaysOnTop);
             Assert.Equal(settings.MiniMode, loaded.MiniMode);
@@ -253,6 +297,15 @@ public class ConfigFileTests
             Assert.Contains("\"ShortcutToggleRecord\": \"Ctrl+Shift+R\"", text);
             Assert.Contains("GainCalibrationTable", text);
             Assert.Contains("\"ScanDwellMs\": 850", text);
+            Assert.Contains("\"ScanResumeDelayMs\": 2500", text);
+            Assert.Contains("\"ScanSkipList\": \"145.5-146;433.92\"", text);
+            Assert.Contains("\"BandPlan\":", text);
+            Assert.Contains("\"ScanAutoThreshold\": true", text);
+            Assert.Contains("Airband Custom", text);
+            Assert.Contains("\"PinnedDeviceSerial\": \"00000001\"", text);
+            Assert.Contains("\"DcOffsetMode\": \"Auto\"", text);
+            Assert.Contains("\"DcOffsetManualI\": 2.5", text);
+            Assert.Contains("\"DcOffsetManualQ\": -1.5", text);
 
             var loaded = ConfigFile.Load(path);
             Assert.Equal(settings.VfoFrequencyHz, loaded.VfoFrequencyHz);
@@ -270,6 +323,10 @@ public class ConfigFileTests
             Assert.Equal(settings.ShortcutToggleRecord, loaded.ShortcutToggleRecord);
             Assert.Equal(settings.ShortcutZoomIn, loaded.ShortcutZoomIn);
             Assert.Equal(settings.ShortcutMinimizeToTray, loaded.ShortcutMinimizeToTray);
+            Assert.Equal(settings.PinnedDeviceSerial, loaded.PinnedDeviceSerial);
+            Assert.Equal(settings.DcOffsetMode, loaded.DcOffsetMode);
+            Assert.Equal(settings.DcOffsetManualI, loaded.DcOffsetManualI);
+            Assert.Equal(settings.DcOffsetManualQ, loaded.DcOffsetManualQ);
             Assert.Equal(settings.WindowMaximized, loaded.WindowMaximized);
             Assert.Equal(settings.LastMonitorId, loaded.LastMonitorId);
             Assert.Equal(settings.MonitorLayouts, loaded.MonitorLayouts);
@@ -279,6 +336,7 @@ public class ConfigFileTests
             Assert.Equal(settings.RightPanelWidth, loaded.RightPanelWidth);
             Assert.Equal(settings.PanelLayoutPresets, loaded.PanelLayoutPresets);
             Assert.Equal(settings.GainCalibrationTable, loaded.GainCalibrationTable);
+            Assert.Equal(settings.BandPlan, loaded.BandPlan);
             Assert.Equal(settings.ScanDwellMs, loaded.ScanDwellMs);
             Assert.Equal(settings.AlwaysOnTop, loaded.AlwaysOnTop);
             Assert.Equal(settings.MiniMode, loaded.MiniMode);

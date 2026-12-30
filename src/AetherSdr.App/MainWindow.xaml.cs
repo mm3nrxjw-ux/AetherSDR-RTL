@@ -16,7 +16,6 @@ using AetherSdr.App.Controls;
 using AetherSdr.App.Dialogs;
 using AetherSdr.App.Input;
 using AetherSdr.App.Interop;
-using AetherSdr.App.Models;
 using AetherSdr.App.Themes;
 using AetherSdr.App.Windows;
 using AetherSdr.Core.Diagnostics;
@@ -54,6 +53,27 @@ public partial class MainWindow : Window
     private bool _recording;
     private bool _scanning;
     private int _scanDwellMs = ScanDwellPolicy.DefaultDwellMs;
+    private int _scanResumeDelayMs = ScanResumePolicy.DefaultResumeDelayMs;
+    private bool _scanHoldingSignal;
+    private DateTime? _scanResumeAt;
+    private List<ScanSkipRange> _scanSkipRanges = new();
+    private ScanMode _scanMode = ScanMode.Pause;
+    private bool _scanAutoThreshold;
+    private double _autoScanThresholdDbfs = ScanThresholdPolicy.DefaultThresholdDbfs;
+    private double _autoScanNoiseFloorDbfs = -100.0;
+    private List<ScanRange> _scanRanges = new();
+    private List<MemoryBank> _memoryBanks = new();
+    private ScanRange? _activeScanRange;
+    private MemoryBank? _activeMemoryBank;
+    private int _scanBankIndex;
+    private string _scanSourceKey = "band";
+    private bool _updatingScanSourceCombo;
+    private bool _priorityEnabled;
+    private double _priorityFrequencyHz = PriorityPolicy.DefaultFrequencyHz;
+    private int _priorityIntervalMs = PriorityPolicy.DefaultIntervalMs;
+    private bool _priorityChecking;
+    private DateTime _priorityDwellUntil;
+    private DateTime _priorityNextCheckAt;
     private bool _audioErrorShown;
     private long _lastSpectrumVersion = -1;
     private double _lastCenterFrequency = -1;
@@ -64,9 +84,11 @@ public partial class MainWindow : Window
     private IReadOnlyList<SdrDeviceInfo> _devices = Array.Empty<SdrDeviceInfo>();
     private IReadOnlyList<AudioOutputDevice> _audioDevices = Array.Empty<AudioOutputDevice>();
     private int[] _tunerGains = Array.Empty<int>();
-    private BandPreset _currentBand = BandPresets.All[0];
+    private List<BandPreset> _bandPresets = BandPlanStore.CreateDefaults();
+    private BandPreset _currentBand = BandPlanStore.CreateDefaults()[0];
 
     private int _selectedDeviceIndex;
+    private string _pinnedDeviceSerial = string.Empty;
     private string? _selectedAudioDeviceId;
     private uint _selectedSampleRate = 2_048_000;
     private uint _actualSampleRate = 2_048_000;
@@ -78,6 +100,7 @@ public partial class MainWindow : Window
     private double _squelch = -100;
     private double _volume = 0.7;
     private bool _muted;
+    private bool _scanAudioMuted;
     private int _ppm;
     private bool _gainAuto = true;
     private int _gainTenthDb = 300;
@@ -91,6 +114,11 @@ public partial class MainWindow : Window
     private string _clockSource = "Internal";
     private bool _offsetTuningEnabled;
     private double _offsetTuningHz = 500_000.0;
+    private DcOffsetMode _dcOffsetMode = DcOffsetMode.Off;
+    private double _dcOffsetManualI;
+    private double _dcOffsetManualQ;
+    private double _dcOffsetAppliedI;
+    private double _dcOffsetAppliedQ;
     private bool _biasTee;
     private string _selectedManufacturer = SdrReceiverCatalog.Default.Manufacturer;
     private string _selectedModelId = SdrReceiverCatalog.Default.Id;
@@ -218,8 +246,8 @@ public partial class MainWindow : Window
         Display.StepRequested += Display_StepRequested;
         Display.ZoomChanged += UpdateSpectrumInfo;
 
-        BuildBandButtons();
         InitializeDefaults();
+        BuildBandButtons();
         ApplyShortcutMap();
 
         _uiTimer.Start();
@@ -231,7 +259,8 @@ public partial class MainWindow : Window
         Array.Fill(_displaySpectrum, -110f);
         Array.Fill(_peakSpectrum, -110f);
 
-        _currentBand = BandPresets.All[0];
+        _bandPresets = BandPlanStore.CreateDefaults();
+        _currentBand = _bandPresets[0];
         _currentMode = DemodMode.WFM;
         _currentBandwidth = 200_000;
         _currentCenter = DefaultFrequency;
@@ -269,6 +298,14 @@ public partial class MainWindow : Window
         _offsetTuningHz = 500_000.0;
         OffsetTuningSwitch.IsChecked = false;
         OffsetTuningSlider.Value = 500;
+        _dcOffsetMode = DcOffsetMode.Off;
+        _dcOffsetManualI = 0.0;
+        _dcOffsetManualQ = 0.0;
+        _dcOffsetAppliedI = 0.0;
+        _dcOffsetAppliedQ = 0.0;
+        DcOffsetModeCombo.SelectedIndex = 0;
+        DcOffsetISlider.Value = 0;
+        DcOffsetQSlider.Value = 0;
         BiasTeeSwitch.IsChecked = false;
         BiasTeeSwitch.IsEnabled = false;
         SwapIqSwitch.IsChecked = false;
@@ -326,14 +363,44 @@ public partial class MainWindow : Window
         CompressorAttackSlider.Value = 10;
         CompressorReleaseSlider.Value = 150;
         UpdateCompressorUi();
+        _muted = false;
+        _scanAudioMuted = false;
         MuteToggle.IsChecked = false;
         RecordToggle.IsChecked = false;
         ScanToggle.IsChecked = false;
         _scanDwellMs = ScanDwellPolicy.DefaultDwellMs;
+        _scanResumeDelayMs = ScanResumePolicy.DefaultResumeDelayMs;
+        _scanHoldingSignal = false;
+        _scanResumeAt = null;
         ScanDwellSlider.Value = _scanDwellMs;
-        UpdateScanDwellUi();
+        ScanResumeSlider.Value = _scanResumeDelayMs;
+        _scanSkipRanges.Clear();
+        _scanMode = ScanMode.Pause;
+        _scanAutoThreshold = false;
+        _autoScanThresholdDbfs = ScanThresholdPolicy.DefaultThresholdDbfs;
+        _autoScanNoiseFloorDbfs = -100.0;
+        _scanRanges.Clear();
+        _memoryBanks.Clear();
+        _activeScanRange = null;
+        _activeMemoryBank = null;
+        _scanBankIndex = 0;
+        _scanSourceKey = "band";
+        _priorityEnabled = false;
+        _priorityFrequencyHz = PriorityPolicy.DefaultFrequencyHz;
+        _priorityIntervalMs = PriorityPolicy.DefaultIntervalMs;
+        _priorityChecking = false;
+        ScanModeCombo.SelectedIndex = 1;
+        AutoThresholdSwitch.IsChecked = false;
+        PrioritySwitch.IsChecked = false;
+        UpdateAutoThresholdSummary();
+        UpdateScanTimingUi();
+        UpdateScanSkipSummary();
+        UpdatePriorityUi();
+        RebuildScanSources();
         ModeWfm.IsChecked = true;
+        _pinnedDeviceSerial = string.Empty;
         InitializeReceiverSelectors();
+        UpdateDeviceSerialPinUi();
 
         UpdateBandwidthLabel();
         UpdateSsbOffsetUi();
@@ -355,6 +422,7 @@ public partial class MainWindow : Window
         UpdateNoiseReductionLabels();
         ApplyNoiseReduction();
         UpdateOffsetTuningLabel();
+        UpdateDcOffsetUi();
     }
 
     private void InitializeReceiverSelectors()
@@ -372,9 +440,9 @@ public partial class MainWindow : Window
     private void BuildBandButtons()
     {
         BandsPanel.Children.Clear();
-        for (var i = 0; i < BandPresets.All.Count; i++)
+        for (var i = 0; i < _bandPresets.Count; i++)
         {
-            var preset = BandPresets.All[i];
+            var preset = _bandPresets[i];
             var nameText = new TextBlock
             {
                 Text = preset.Name,
@@ -412,7 +480,7 @@ public partial class MainWindow : Window
         LoadSettings();
         RefreshAudioDevices();
         RefreshDevices(showToast: true);
-        if (_devices.Count > 0)
+        if (_devices.Count > 0 && _selectedDeviceIndex >= 0)
         {
             StartReceiver();
         }
@@ -2266,20 +2334,28 @@ public partial class MainWindow : Window
         sb.AppendLine($"Detached panels: {(string.IsNullOrEmpty(detachedText) ? "none" : detachedText)}");
         sb.AppendLine($"Running: {_running}");
         sb.AppendLine($"Receiver: {_selectedManufacturer} / {SdrReceiverCatalog.Get(_selectedModelId).Model}");
+        sb.AppendLine($"Device serial pin: {(_pinnedDeviceSerial.Length == 0 ? "none" : _pinnedDeviceSerial)}");
         sb.AppendLine($"VFO: {_currentVfo / 1e6:F6} MHz");
+        sb.AppendLine($"Band plan: {_bandPresets.Count} bands ({(BandPlanStore.IsDefault(_bandPresets) ? "default" : "custom")})");
         sb.AppendLine($"Center: {_currentCenter / 1e6:F6} MHz");
-        sb.AppendLine($"Scan dwell: {_scanDwellMs} ms");
+        sb.AppendLine($"Scan dwell: {_scanDwellMs} ms, resume delay: {_scanResumeDelayMs} ms");
+        sb.AppendLine($"Scan auto threshold: {(_scanAutoThreshold ? "on" : "off")}, threshold: {_autoScanThresholdDbfs:0.0} dBFS, noise floor: {_autoScanNoiseFloorDbfs:0.0} dBFS");
+        var skipListText = ScanSkipListStore.Serialize(_scanSkipRanges);
+        sb.AppendLine($"Scan skip list: {(string.IsNullOrEmpty(skipListText) ? "none" : skipListText)}");
+        sb.AppendLine($"Scan mode: {_scanMode}, source: {_scanSourceKey}, ranges: {_scanRanges.Count}, banks: {_memoryBanks.Count}");
+        sb.AppendLine($"Priority channel: {(_priorityEnabled ? "on" : "off")}, {_priorityFrequencyHz / 1e6:F6} MHz every {_priorityIntervalMs} ms");
         sb.AppendLine($"Mode: {_currentMode}");
         sb.AppendLine($"Bandwidth: {_currentBandwidth:0} Hz");
         sb.AppendLine($"Sample rate requested: {GetRequestedSampleRate()} Hz, actual: {_actualSampleRate} Hz");
         sb.AppendLine($"Direct sampling: {_directSamplingMode}");
         sb.AppendLine($"Offset tuning: {_offsetTuningEnabled} ({_offsetTuningHz:0} Hz)");
+        sb.AppendLine($"DC offset: {_dcOffsetMode}, applied I={FormatSignedDcOffset(_dcOffsetAppliedI)} Q={FormatSignedDcOffset(_dcOffsetAppliedQ)} codes, manual I={FormatSignedDcOffset(_dcOffsetManualI)} Q={FormatSignedDcOffset(_dcOffsetManualQ)}");
         sb.AppendLine($"Clock source: {_clockSource}");
         sb.AppendLine($"AGC: {_agcMode}");
         sb.AppendLine($"Compressor: {_compressorEnabled} threshold={_compressorThresholdDb:0.0} dB ratio={_compressorRatio:0.0}:1 attack={_compressorAttackMs:0.0} ms release={_compressorReleaseMs:0} ms");
         sb.AppendLine($"De-emphasis: {_fmDeEmphasis}");
         sb.AppendLine($"Audio device: {_selectedAudioDeviceId ?? "system default"}");
-        sb.AppendLine($"Volume: {_volume:0.00}, muted: {_muted}");
+        sb.AppendLine($"Volume: {_volume:0.00}, muted: {_muted}, scan audio muted: {_scanAudioMuted}");
         sb.AppendLine($"Squelch: {_squelch:0.0} dBFS");
         sb.AppendLine($"PPM: {_ppm}");
         sb.AppendLine($"Gain: auto={_gainAuto}, tenthDb={_gainTenthDb}");
@@ -2302,6 +2378,7 @@ public partial class MainWindow : Window
         sb.AppendLine($"Selected manufacturer: {_selectedManufacturer}");
         sb.AppendLine($"Selected model: {model.Model} ({model.Id})");
         sb.AppendLine($"Selected device index: {_selectedDeviceIndex}");
+        sb.AppendLine($"Pinned device serial: {(_pinnedDeviceSerial.Length == 0 ? "none" : _pinnedDeviceSerial)}");
         var selectedDevice = _devices.Count > 0 && _selectedDeviceIndex >= 0 && _selectedDeviceIndex < _devices.Count
             ? _devices[_selectedDeviceIndex].DisplayName
             : "none";
@@ -2432,6 +2509,8 @@ public partial class MainWindow : Window
             ModelCombo.SelectedItem = model;
 
             _selectedDeviceIndex = Math.Max(0, settings.SelectedDeviceIndex);
+            _pinnedDeviceSerial = DeviceSerialPinPolicy.NormalizeSerial(settings.PinnedDeviceSerial);
+            UpdateDeviceSerialPinUi();
             _selectedAudioDeviceId = settings.SelectedAudioDeviceId;
 
             _directSamplingMode = settings.DirectSampling;
@@ -2448,10 +2527,37 @@ public partial class MainWindow : Window
             _currentCenter = _currentVfo;
             _currentMode = settings.Mode;
             _currentBandwidth = Math.Clamp(settings.BandwidthHz, 500.0, 300000.0);
-            _currentBand = BandPresets.All[Math.Clamp(settings.BandIndex, 0, BandPresets.All.Count - 1)];
+            _bandPresets = BandPlanStore.Parse(settings.BandPlan);
+            BuildBandButtons();
+            _currentBand = _bandPresets[Math.Clamp(settings.BandIndex, 0, _bandPresets.Count - 1)];
             _scanDwellMs = ScanDwellPolicy.Normalize(settings.ScanDwellMs);
+            _scanResumeDelayMs = ScanResumePolicy.Normalize(settings.ScanResumeDelayMs);
+            _scanSkipRanges = ScanSkipListStore.Parse(settings.ScanSkipList);
+            _scanMode = settings.ScanMode;
+            _scanAutoThreshold = settings.ScanAutoThreshold;
+            _scanSourceKey = string.IsNullOrWhiteSpace(settings.ScanSource) ? "band" : settings.ScanSource.Trim();
+            _scanRanges = ScanRangeStore.Parse(settings.ScanRanges);
+            _memoryBanks = MemoryBankStore.Parse(settings.MemoryBanks);
+            _priorityEnabled = settings.PriorityEnabled;
+            _priorityFrequencyHz = PriorityPolicy.NormalizeFrequencyHz(settings.PriorityFrequencyHz);
+            _priorityIntervalMs = PriorityPolicy.NormalizeIntervalMs(settings.PriorityIntervalMs);
+            _priorityChecking = false;
+            ScanModeCombo.SelectedIndex = _scanMode switch
+            {
+                ScanMode.Stop => 0,
+                ScanMode.Loop => 2,
+                _ => 1,
+            };
+            AutoThresholdSwitch.IsChecked = _scanAutoThreshold;
+            PrioritySwitch.IsChecked = _priorityEnabled;
             ScanDwellSlider.Value = _scanDwellMs;
-            UpdateScanDwellUi();
+            ScanResumeSlider.Value = _scanResumeDelayMs;
+            UpdateAutoThresholdSummary();
+            UpdateScanTimingUi();
+            UpdateScanSkipSummary();
+            UpdatePriorityUi();
+            RebuildScanSources();
+            UpdateScanInfo();
             SetModeRadio(_currentMode);
             var targetKHz = SetBandwidthUiForMode(_currentMode, _currentBandwidth);
             _currentBandwidth = targetKHz * 1000.0;
@@ -2467,6 +2573,7 @@ public partial class MainWindow : Window
             UpdateVolumeLabel();
 
             _muted = settings.Muted;
+            _scanAudioMuted = false;
             MuteToggle.IsChecked = _muted;
 
             _ppm = Math.Clamp(settings.Ppm, -100, 100);
@@ -2558,6 +2665,21 @@ public partial class MainWindow : Window
             OffsetTuningSwitch.IsChecked = _offsetTuningEnabled;
             OffsetTuningSlider.Value = _offsetTuningHz / 1000.0;
             UpdateOffsetTuningLabel();
+
+            _dcOffsetMode = settings.DcOffsetMode;
+            _dcOffsetManualI = DcOffsetPolicy.NormalizeManualOffset(settings.DcOffsetManualI);
+            _dcOffsetManualQ = DcOffsetPolicy.NormalizeManualOffset(settings.DcOffsetManualQ);
+            _dcOffsetAppliedI = 0.0;
+            _dcOffsetAppliedQ = 0.0;
+            DcOffsetModeCombo.SelectedIndex = _dcOffsetMode switch
+            {
+                DcOffsetMode.Auto => 1,
+                DcOffsetMode.Manual => 2,
+                _ => 0,
+            };
+            DcOffsetISlider.Value = _dcOffsetManualI;
+            DcOffsetQSlider.Value = _dcOffsetManualQ;
+            UpdateDcOffsetUi();
 
             _deviceOpenRetries = DeviceOpenPolicy.NormalizeRetries(settings.DeviceOpenRetries);
             _deviceOpenTimeoutMs = DeviceOpenPolicy.NormalizeTimeoutMs(settings.DeviceOpenTimeoutMs);
@@ -2654,9 +2776,9 @@ public partial class MainWindow : Window
 
         SaveTrackedLayout();
         var bandIndex = 0;
-        for (var i = 0; i < BandPresets.All.Count; i++)
+        for (var i = 0; i < _bandPresets.Count; i++)
         {
-            if (ReferenceEquals(BandPresets.All[i], _currentBand))
+            if (ReferenceEquals(_bandPresets[i], _currentBand))
             {
                 bandIndex = i;
                 break;
@@ -2703,6 +2825,7 @@ public partial class MainWindow : Window
                 ShowStatusAudio = _statusVisible["Audio output"],
                 ShowStatusBuffer = _statusVisible["Buffer status"],
                 SelectedDeviceIndex = _selectedDeviceIndex,
+                PinnedDeviceSerial = _pinnedDeviceSerial,
                 SelectedAudioDeviceId = _selectedAudioDeviceId,
                 SelectedSampleRate = _selectedSampleRate,
                 CustomSampleRateHz = _customSampleRateHz,
@@ -2722,6 +2845,9 @@ public partial class MainWindow : Window
                 ClockSource = _clockSource,
                 OffsetTuningEnabled = _offsetTuningEnabled,
                 OffsetTuningHz = _offsetTuningHz,
+                DcOffsetMode = _dcOffsetMode,
+                DcOffsetManualI = _dcOffsetManualI,
+                DcOffsetManualQ = _dcOffsetManualQ,
                 BiasTee = _biasTee,
                 SelectedManufacturer = _selectedManufacturer,
                 SelectedModelId = _selectedModelId,
@@ -2749,7 +2875,18 @@ public partial class MainWindow : Window
                 AutoNotchLevel = _autoNotchLevel,
                 BandIndex = bandIndex,
                 StepHz = GetSelectedStepHz(),
+                BandPlan = BandPlanStore.Serialize(_bandPresets),
                 ScanDwellMs = _scanDwellMs,
+                ScanResumeDelayMs = _scanResumeDelayMs,
+                ScanSkipList = ScanSkipListStore.Serialize(_scanSkipRanges),
+                ScanMode = _scanMode,
+                ScanAutoThreshold = _scanAutoThreshold,
+                ScanSource = _scanSourceKey,
+                ScanRanges = ScanRangeStore.Serialize(_scanRanges),
+                MemoryBanks = MemoryBankStore.Serialize(_memoryBanks),
+                PriorityEnabled = _priorityEnabled,
+                PriorityFrequencyHz = _priorityFrequencyHz,
+                PriorityIntervalMs = _priorityIntervalMs,
                 SpectrumHue = SpectrumHueSlider.Value,
                 SpectrumContrast = SpectrumContrastSlider.Value,
                 SpectrumBrightness = SpectrumBrightnessSlider.Value,
@@ -2822,14 +2959,22 @@ public partial class MainWindow : Window
         try
         {
             _devices = SdrReceiverFactory.GetDevices(model);
+            var pinned = _pinnedDeviceSerial.Length > 0;
+            var resolved = DeviceSerialPinPolicy.ResolveIndex(_devices, _selectedDeviceIndex, _pinnedDeviceSerial, out var pinMissing);
             _initializing = true;
             DeviceCombo.DisplayMemberPath = "DisplayName";
             DeviceCombo.ItemsSource = _devices;
-            if (_devices.Count > 0)
+            if (_devices.Count > 0 && resolved >= 0)
             {
-                _selectedDeviceIndex = Math.Clamp(_selectedDeviceIndex, 0, _devices.Count - 1);
-                DeviceCombo.SelectedIndex = _selectedDeviceIndex;
-                DevicePillText.Text = _devices[_selectedDeviceIndex].DisplayName;
+                _selectedDeviceIndex = resolved;
+                DeviceCombo.SelectedIndex = resolved;
+                DevicePillText.Text = _devices[resolved].DisplayName;
+            }
+            else if (pinMissing)
+            {
+                _selectedDeviceIndex = -1;
+                DeviceCombo.SelectedIndex = -1;
+                DevicePillText.Text = $"Pinned serial {_pinnedDeviceSerial} not found";
             }
             else
             {
@@ -2838,11 +2983,22 @@ public partial class MainWindow : Window
             }
 
             _initializing = false;
+            UpdateDeviceSerialPinUi();
             if (showToast)
             {
-                ShowToast(_devices.Count > 0
-                    ? $"Found {_devices.Count} {model.Model} device{(_devices.Count == 1 ? string.Empty : "s")}"
-                    : $"No {model.Model} device found", error: _devices.Count == 0);
+                if (pinMissing)
+                {
+                    ShowToast($"Pinned device serial {_pinnedDeviceSerial} not found", error: true);
+                }
+                else if (_devices.Count > 0)
+                {
+                    var found = $"Found {_devices.Count} {model.Model} device{(_devices.Count == 1 ? string.Empty : "s")}";
+                    ShowToast(pinned ? $"{found} · pinned to serial {_pinnedDeviceSerial}" : found);
+                }
+                else
+                {
+                    ShowToast($"No {model.Model} device found", error: true);
+                }
             }
         }
         catch (Exception ex)
@@ -2851,6 +3007,7 @@ public partial class MainWindow : Window
             _devices = Array.Empty<SdrDeviceInfo>();
             DeviceCombo.ItemsSource = null;
             DevicePillText.Text = $"{model.Model} unavailable";
+            UpdateDeviceSerialPinUi();
             ShowToast(ex.Message, error: true);
         }
     }
@@ -2865,6 +3022,29 @@ public partial class MainWindow : Window
                 UpdateUiState();
                 return;
             }
+        }
+
+        var pinnedIndex = DeviceSerialPinPolicy.ResolveIndex(_devices, _selectedDeviceIndex, _pinnedDeviceSerial, out var pinMissing);
+        if (_pinnedDeviceSerial.Length > 0 && (pinMissing || pinnedIndex < 0))
+        {
+            _selectedDeviceIndex = -1;
+            _initializing = true;
+            DeviceCombo.SelectedIndex = -1;
+            _initializing = false;
+            DevicePillText.Text = $"Pinned serial {_pinnedDeviceSerial} not found";
+            UpdateDeviceSerialPinUi();
+            ShowToast($"Pinned device serial {_pinnedDeviceSerial} is not connected.", error: true);
+            UpdateUiState();
+            return;
+        }
+
+        if (pinnedIndex >= 0 && pinnedIndex != _selectedDeviceIndex)
+        {
+            _selectedDeviceIndex = pinnedIndex;
+            _initializing = true;
+            DeviceCombo.SelectedIndex = pinnedIndex;
+            _initializing = false;
+            DevicePillText.Text = _devices[pinnedIndex].DisplayName;
         }
 
         StopScan(found: false);
@@ -2896,6 +3076,9 @@ public partial class MainWindow : Window
             OffsetTuningEnabled = _offsetTuningEnabled,
             OffsetTuningHz = _offsetTuningHz,
             SwapIq = _swapIq,
+            DcOffsetMode = _dcOffsetMode,
+            DcOffsetManualI = _dcOffsetManualI,
+            DcOffsetManualQ = _dcOffsetManualQ,
             FmStereoEnabled = _fmStereoEnabled,
             FmDeEmphasis = _fmDeEmphasis,
             SsbOffsetHz = _ssbOffsetHz,
@@ -3026,6 +3209,9 @@ public partial class MainWindow : Window
             : "Direct sampling is not supported by this receiver or librtlsdr build";
         _initializing = false;
         UpdateOffsetTuningLabel();
+        _dcOffsetAppliedI = status.DcOffsetI;
+        _dcOffsetAppliedQ = status.DcOffsetQ;
+        UpdateDcOffsetUi();
 
         DevicePillText.Text = device.DisplayName;
         TunerBadgeText.Text = ShortTunerName(status.TunerName);
@@ -3239,6 +3425,14 @@ public partial class MainWindow : Window
         }
 
         _actualSampleRate = status.ActualSampleRate;
+        if (_dcOffsetMode == DcOffsetMode.Auto &&
+            (Math.Abs(status.DcOffsetI - _dcOffsetAppliedI) > 0.05 || Math.Abs(status.DcOffsetQ - _dcOffsetAppliedQ) > 0.05))
+        {
+            _dcOffsetAppliedI = status.DcOffsetI;
+            _dcOffsetAppliedQ = status.DcOffsetQ;
+            UpdateDcOffsetUi();
+        }
+
         _lastTunerShort = ShortTunerName(status.TunerName);
         _lastAudioAvailable = status.AudioAvailable;
         _lastDroppedBytes = status.DroppedBytes;
@@ -3303,26 +3497,102 @@ public partial class MainWindow : Window
             }
 
             Display.UpdateFrame(_displaySpectrum, _peakSpectrum);
+            if (_scanAutoThreshold) UpdateAutoThresholdEstimate();
         }
 
-        if (_scanning && now >= _scanDwellUntil)
+        if (_scanning)
         {
-            var threshold = status.SquelchDb > -99.5 ? status.SquelchDb : -55.0;
-            if (status.SignalDbfs >= threshold)
+            var threshold = ResolveScanThreshold(status.SquelchDb);
+            if (_priorityChecking)
             {
-                StopScan(found: true);
-                ShowToast($"Signal found at {_currentVfo / 1e6:F3} MHz");
-            }
-            else
-            {
-                _scanNextFrequency += _currentBand.StepHz;
-                if (_scanNextFrequency > _currentBand.EndHz)
+                if (now >= _priorityDwellUntil)
                 {
-                    _scanNextFrequency = _currentBand.StartHz;
+                    var priorityFound = status.SignalDbfs >= threshold;
+                    _priorityChecking = false;
+                    _priorityNextCheckAt = now.AddMilliseconds(_priorityIntervalMs);
+                    if (priorityFound)
+                    {
+                        ShowToast($"Priority signal at {_currentVfo / 1e6:F3} MHz");
+                        if (_scanMode == ScanMode.Stop)
+                        {
+                            StopScan(found: true);
+                        }
+                        else if (_scanMode == ScanMode.Pause)
+                        {
+                            _scanHoldingSignal = true;
+                            _scanResumeAt = null;
+                            ScanStatusText.Text = $"Priority found {_currentVfo / 1e6:F3} MHz";
+                            ScanStatusText.SetResourceReference(TextBlock.ForegroundProperty, "AmberBrush");
+                        }
+                        else
+                        {
+                            ApplyVfo(_scanNextFrequency);
+                            _scanDwellUntil = now.AddMilliseconds(_scanDwellMs);
+                            ScanStatusText.Text = "Scanning…";
+                        }
+                    }
+                    else
+                    {
+                        ApplyVfo(_scanNextFrequency);
+                        _scanDwellUntil = now.AddMilliseconds(_scanDwellMs);
+                        ScanStatusText.Text = "Scanning…";
+                    }
                 }
-
-                ApplyVfo(_scanNextFrequency);
-                _scanDwellUntil = now.AddMilliseconds(_scanDwellMs);
+            }
+            else if (_priorityEnabled && _priorityFrequencyHz > 0 && !_scanHoldingSignal && now >= _priorityNextCheckAt)
+            {
+                _priorityChecking = true;
+                _priorityDwellUntil = now.AddMilliseconds(_scanDwellMs);
+                ApplyVfo(_priorityFrequencyHz);
+                ScanStatusText.Text = $"Priority {_priorityFrequencyHz / 1e6:F3} MHz";
+                ScanStatusText.SetResourceReference(TextBlock.ForegroundProperty, "AmberBrush");
+            }
+            else if (_scanHoldingSignal)
+            {
+                if (status.SignalDbfs >= threshold)
+                {
+                    _scanResumeAt = null;
+                    ScanStatusText.Text = $"Found {_currentVfo / 1e6:F3} MHz";
+                    ScanStatusText.SetResourceReference(TextBlock.ForegroundProperty, "AmberBrush");
+                }
+                else if (_scanResumeAt == null)
+                {
+                    _scanResumeAt = now.AddMilliseconds(_scanResumeDelayMs);
+                    ScanStatusText.Text = "Signal dropped · resuming…";
+                    ScanStatusText.SetResourceReference(TextBlock.ForegroundProperty, "AmberBrush");
+                }
+                else if (now >= _scanResumeAt.Value)
+                {
+                    _scanHoldingSignal = false;
+                    _scanResumeAt = null;
+                    if (AdvanceScanChannel(now))
+                    {
+                        ScanStatusText.Text = "Scanning…";
+                    }
+                }
+            }
+            else if (now >= _scanDwellUntil)
+            {
+                if (status.SignalDbfs >= threshold && _scanMode != ScanMode.Loop)
+                {
+                    if (_scanMode == ScanMode.Stop)
+                    {
+                        StopScan(found: true);
+                        ShowToast($"Signal found at {_currentVfo / 1e6:F3} MHz");
+                    }
+                    else
+                    {
+                        _scanHoldingSignal = true;
+                        _scanResumeAt = null;
+                        ScanStatusText.Text = $"Found {_currentVfo / 1e6:F3} MHz";
+                        ScanStatusText.SetResourceReference(TextBlock.ForegroundProperty, "AmberBrush");
+                        ShowToast($"Signal found at {_currentVfo / 1e6:F3} MHz");
+                    }
+                }
+                else
+                {
+                    AdvanceScanChannel(now);
+                }
             }
         }
     }
@@ -3500,10 +3770,51 @@ public partial class MainWindow : Window
 
     private void BandButton_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is Button { Tag: int index } && index >= 0 && index < BandPresets.All.Count)
+        if (sender is Button { Tag: int index } && index >= 0 && index < _bandPresets.Count)
         {
-            SelectBand(BandPresets.All[index]);
+            SelectBand(_bandPresets[index]);
         }
+    }
+
+    private void BandPlanButton_Click(object sender, RoutedEventArgs e)
+    {
+        var result = BandPlanDialog.Show(this, _bandPresets, _currentBand.Name);
+        if (result == null) return;
+        if (_scanning) StopScan(found: false);
+        var oldName = _currentBand.Name;
+        var oldIndex = _bandPresets.FindIndex(band => ReferenceEquals(band, _currentBand));
+        if (oldIndex < 0) oldIndex = _bandPresets.FindIndex(band => string.Equals(band.Name, oldName, StringComparison.OrdinalIgnoreCase));
+        var renamed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < Math.Min(_bandPresets.Count, result.Count); i++)
+        {
+            if (!string.Equals(_bandPresets[i].Name, result[i].Name, StringComparison.OrdinalIgnoreCase))
+            {
+                renamed[_bandPresets[i].Name] = result[i].Name;
+            }
+        }
+
+        if (renamed.Count > 0 && _gainCalibration.Count > 0)
+        {
+            var updated = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            foreach (var pair in _gainCalibration)
+            {
+                var key = renamed.TryGetValue(pair.Key, out var newName) ? newName : pair.Key;
+                if (!updated.ContainsKey(key)) updated[key] = pair.Value;
+            }
+
+            _gainCalibration = updated;
+        }
+
+        _bandPresets = result;
+        var currentIndex = _bandPresets.FindIndex(band => string.Equals(band.Name, oldName, StringComparison.OrdinalIgnoreCase));
+        if (currentIndex < 0) currentIndex = Math.Clamp(oldIndex, 0, _bandPresets.Count - 1);
+        _currentBand = _bandPresets[currentIndex];
+        BuildBandButtons();
+        UpdateScanInfo();
+        _gainCalibrationSummary = string.Empty;
+        UpdateGainCalibrationSummary();
+        SaveSettings();
+        ShowToast("Band plan updated");
     }
 
     private void SelectBand(BandPreset preset)
@@ -3830,7 +4141,7 @@ public partial class MainWindow : Window
     private BandPreset? GetActiveCalibrationBand()
     {
         if (IsInBand(_currentVfo, _currentBand)) return _currentBand;
-        foreach (var band in BandPresets.All)
+        foreach (var band in _bandPresets)
         {
             if (IsInBand(_currentVfo, band)) return band;
         }
@@ -3874,7 +4185,7 @@ public partial class MainWindow : Window
     private void GainCalibrationButton_Click(object sender, RoutedEventArgs e)
     {
         var band = GetActiveCalibrationBand();
-        var result = GainCalibrationDialog.Show(this, _gainCalibration, band?.Name);
+        var result = GainCalibrationDialog.Show(this, _bandPresets, _gainCalibration, band?.Name);
         if (result == null) return;
         _gainCalibration = result;
         _gainCalibrationSummary = string.Empty;
@@ -4012,8 +4323,23 @@ public partial class MainWindow : Window
     private void MuteToggle_Changed(object sender, RoutedEventArgs e)
     {
         if (_initializing) return;
+        if (_scanAudioMuted)
+        {
+            ApplyMuteState();
+            return;
+        }
+
         _muted = MuteToggle.IsChecked == true;
         _engine.SetMute(_muted);
+    }
+
+    private void ApplyMuteState()
+    {
+        var effectiveMuted = _muted || _scanAudioMuted;
+        _engine.SetMute(effectiveMuted);
+        _initializing = true;
+        MuteToggle.IsChecked = effectiveMuted;
+        _initializing = false;
     }
 
     private void RecordToggle_Changed(object sender, RoutedEventArgs e)
@@ -4161,7 +4487,7 @@ public partial class MainWindow : Window
             ? "RTL-SDR direct sampling: Off, I, Q, or Auto (Q branch below 24 MHz)"
             : "Direct sampling is only available on RTL-SDR receivers";
         RefreshDevices(showToast: true);
-        if (wasRunning && _devices.Count > 0)
+        if (wasRunning && _devices.Count > 0 && _selectedDeviceIndex >= 0)
         {
             StartReceiver();
         }
@@ -4230,6 +4556,61 @@ public partial class MainWindow : Window
     {
         OffsetTuningValue.Text = $"{OffsetTuningSlider.Value:0} kHz";
     }
+
+    private void DcOffsetModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing) return;
+        if (DcOffsetModeCombo.SelectedItem is not ComboBoxItem { Tag: string tag }) return;
+        _dcOffsetMode = tag switch
+        {
+            "Auto" => DcOffsetMode.Auto,
+            "Manual" => DcOffsetMode.Manual,
+            _ => DcOffsetMode.Off,
+        };
+        _dcOffsetAppliedI = 0.0;
+        _dcOffsetAppliedQ = 0.0;
+        UpdateDcOffsetUi();
+        _engine.SetDcOffset(_dcOffsetMode, _dcOffsetManualI, _dcOffsetManualQ);
+        ShowToast(_dcOffsetMode switch
+        {
+            DcOffsetMode.Auto => "DC offset: automatic",
+            DcOffsetMode.Manual => "DC offset: manual",
+            _ => "DC offset: off",
+        });
+    }
+
+    private void DcOffsetManualSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_initializing) return;
+        _dcOffsetManualI = DcOffsetPolicy.NormalizeManualOffset(DcOffsetISlider.Value);
+        _dcOffsetManualQ = DcOffsetPolicy.NormalizeManualOffset(DcOffsetQSlider.Value);
+        UpdateDcOffsetUi();
+        _engine.SetDcOffset(_dcOffsetMode, _dcOffsetManualI, _dcOffsetManualQ);
+    }
+
+    private void UpdateDcOffsetUi()
+    {
+        if (DcOffsetModeCombo == null || DcOffsetManualPanel == null) return;
+        DcOffsetManualPanel.Visibility = _dcOffsetMode == DcOffsetMode.Manual ? Visibility.Visible : Visibility.Collapsed;
+        if (DcOffsetIValue != null) DcOffsetIValue.Text = FormatSignedDcOffset(_dcOffsetManualI);
+        if (DcOffsetQValue != null) DcOffsetQValue.Text = FormatSignedDcOffset(_dcOffsetManualQ);
+        if (DcOffsetSummaryText == null) return;
+        var text = _dcOffsetMode switch
+        {
+            DcOffsetMode.Auto => _running
+                ? $"DC offset: Auto · I {FormatSignedDcOffset(_dcOffsetAppliedI)} Q {FormatSignedDcOffset(_dcOffsetAppliedQ)} codes"
+                : "DC offset: Auto (estimates I/Q bias)",
+            DcOffsetMode.Manual => $"DC offset: Manual · I {FormatSignedDcOffset(_dcOffsetManualI)} Q {FormatSignedDcOffset(_dcOffsetManualQ)} codes",
+            _ => "DC offset: Off",
+        };
+        if (!string.Equals(DcOffsetSummaryText.Text, text, StringComparison.Ordinal))
+        {
+            DcOffsetSummaryText.Text = text;
+        }
+    }
+
+    private static string FormatSignedDcOffset(double value) =>
+        Math.Abs(value) < 0.05 ? "0.0" : value.ToString("+0.0;-0.0;0.0", CultureInfo.InvariantCulture);
 
     private void AgcCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -4320,11 +4701,97 @@ public partial class MainWindow : Window
     {
         if (_initializing) return;
         if (DeviceCombo.SelectedIndex < 0 || DeviceCombo.SelectedIndex >= _devices.Count) return;
+        var selected = _devices[DeviceCombo.SelectedIndex];
+        var selectedSerial = DeviceSerialPinPolicy.NormalizeSerial(selected.Serial);
+        if (_pinnedDeviceSerial.Length > 0 &&
+            !string.Equals(selectedSerial, _pinnedDeviceSerial, StringComparison.OrdinalIgnoreCase))
+        {
+            if (selectedSerial.Length == 0)
+            {
+                var pinnedIndex = DeviceSerialPinPolicy.ResolveIndex(_devices, _selectedDeviceIndex, _pinnedDeviceSerial, out _);
+                _selectedDeviceIndex = pinnedIndex;
+                _initializing = true;
+                DeviceCombo.SelectedIndex = pinnedIndex;
+                _initializing = false;
+                DevicePillText.Text = pinnedIndex >= 0 ? _devices[pinnedIndex].DisplayName : $"Pinned serial {_pinnedDeviceSerial} not found";
+                UpdateDeviceSerialPinUi();
+                ShowToast("Selected device does not report a serial number; keeping the pinned serial.", error: true);
+                return;
+            }
+
+            _pinnedDeviceSerial = selectedSerial;
+            UpdateDeviceSerialPinUi();
+            SaveSettings();
+            ShowToast($"Device pinned to serial {_pinnedDeviceSerial}");
+        }
+
         _selectedDeviceIndex = DeviceCombo.SelectedIndex;
         DevicePillText.Text = _devices[_selectedDeviceIndex].DisplayName;
         if (_running)
         {
             RestartReceiver();
+        }
+    }
+
+    private void DeviceSerialPinSwitch_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        if (DeviceSerialPinSwitch.IsChecked == true)
+        {
+            var selected = _selectedDeviceIndex >= 0 && _selectedDeviceIndex < _devices.Count
+                ? _devices[_selectedDeviceIndex]
+                : null;
+            var serial = DeviceSerialPinPolicy.NormalizeSerial(selected?.Serial);
+            if (selected == null || serial.Length == 0)
+            {
+                _initializing = true;
+                DeviceSerialPinSwitch.IsChecked = false;
+                _initializing = false;
+                UpdateDeviceSerialPinUi();
+                ShowToast(selected == null
+                    ? "Select a connected device before pinning its serial."
+                    : "Selected device does not report a serial number.", error: true);
+                return;
+            }
+
+            _pinnedDeviceSerial = serial;
+            UpdateDeviceSerialPinUi();
+            SaveSettings();
+            ShowToast($"Device pinned to serial {serial}");
+        }
+        else
+        {
+            _pinnedDeviceSerial = string.Empty;
+            UpdateDeviceSerialPinUi();
+            RefreshDevices(showToast: false);
+            SaveSettings();
+            ShowToast("Device serial pin cleared");
+        }
+    }
+
+    private void UpdateDeviceSerialPinUi()
+    {
+        if (DeviceSerialPinSwitch == null || DeviceSerialPinText == null) return;
+        var wasInitializing = _initializing;
+        _initializing = true;
+        DeviceSerialPinSwitch.IsChecked = _pinnedDeviceSerial.Length > 0;
+        _initializing = wasInitializing;
+        if (_pinnedDeviceSerial.Length == 0)
+        {
+            DeviceSerialPinText.Text = "Not pinned - any matching device";
+            DeviceSerialPinText.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
+            return;
+        }
+
+        if (DeviceSerialPinPolicy.FindBySerial(_devices, _pinnedDeviceSerial) != null)
+        {
+            DeviceSerialPinText.Text = $"Pinned to serial {_pinnedDeviceSerial}";
+            DeviceSerialPinText.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
+        }
+        else
+        {
+            DeviceSerialPinText.Text = $"Pinned serial {_pinnedDeviceSerial} not found";
+            DeviceSerialPinText.SetResourceReference(TextBlock.ForegroundProperty, "RedBrush");
         }
     }
 
@@ -4434,7 +4901,7 @@ public partial class MainWindow : Window
         var wasRunning = _running;
         if (wasRunning) StopReceiver(showToast: false);
         RefreshDevices(showToast: true);
-        if (wasRunning && _devices.Count > 0) StartReceiver();
+        if (wasRunning && _devices.Count > 0 && _selectedDeviceIndex >= 0) StartReceiver();
     }
 
     private void AutoGainSwitch_Changed(object sender, RoutedEventArgs e)
@@ -4592,21 +5059,90 @@ public partial class MainWindow : Window
             return;
         }
 
+        _scanHoldingSignal = false;
+        _scanResumeAt = null;
+        _priorityChecking = false;
+        if (_activeMemoryBank != null)
+        {
+            if (_activeMemoryBank.Channels.Count == 0)
+            {
+                AbortStartScan("No channels in this bank.");
+                return;
+            }
+
+            var startIndex = 0;
+            for (var i = 0; i < _activeMemoryBank.Channels.Count; i++)
+            {
+                if (Math.Abs(_activeMemoryBank.Channels[i].FrequencyHz - _currentVfo) < 1.0)
+                {
+                    startIndex = i;
+                    break;
+                }
+            }
+
+            var firstIndex = FindNextScannableBankIndex(startIndex, includeStart: true);
+            if (firstIndex == null)
+            {
+                AbortStartScan("All channels in this bank are skipped.");
+                return;
+            }
+
+            _scanBankIndex = firstIndex.Value;
+            _scanNextFrequency = _activeMemoryBank.Channels[_scanBankIndex].FrequencyHz;
+        }
+        else
+        {
+            if (!TryGetScanBounds(out var startHz, out var endHz, out _))
+            {
+                AbortStartScan("No scan channels available.");
+                return;
+            }
+
+            var start = _currentVfo >= startHz && _currentVfo <= endHz ? _currentVfo : startHz;
+            var first = FindNextScannableFrequency(start);
+            if (first == null)
+            {
+                var noun = _activeScanRange != null ? "range" : "band";
+                AbortStartScan($"All channels in this {noun} are skipped.");
+                return;
+            }
+
+            _scanNextFrequency = first.Value;
+        }
+
         _scanning = true;
-        _scanNextFrequency = _currentVfo >= _currentBand.StartHz && _currentVfo <= _currentBand.EndHz
-            ? _currentVfo
-            : _currentBand.StartHz;
+        _scanAudioMuted = true;
+        ApplyMuteState();
         ScanToggle.Content = "Stop Scan";
         ScanStatusText.Text = "Scanning…";
         ScanStatusText.SetResourceReference(TextBlock.ForegroundProperty, "AmberBrush");
         ApplyVfo(_scanNextFrequency);
-        _scanDwellUntil = DateTime.UtcNow.AddMilliseconds(_scanDwellMs);
+        var now = DateTime.UtcNow;
+        _scanDwellUntil = now.AddMilliseconds(_scanDwellMs);
+        _priorityNextCheckAt = now.AddMilliseconds(_priorityIntervalMs);
+    }
+
+    private void AbortStartScan(string message)
+    {
+        ScanToggle.Content = "Start Scan";
+        _initializing = true;
+        ScanToggle.IsChecked = false;
+        _initializing = false;
+        ScanStatusText.Text = "Idle";
+        ScanStatusText.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
+        ShowToast(message, error: true);
     }
 
     private void StopScan(bool found)
     {
         if (!_scanning) return;
         _scanning = false;
+        _scanAudioMuted = false;
+        _muted = false;
+        ApplyMuteState();
+        _scanHoldingSignal = false;
+        _scanResumeAt = null;
+        _priorityChecking = false;
         _initializing = true;
         ScanToggle.IsChecked = false;
         _initializing = false;
@@ -4617,6 +5153,19 @@ public partial class MainWindow : Window
 
     private void UpdateScanInfo()
     {
+        if (_activeMemoryBank != null)
+        {
+            var count = _activeMemoryBank.Channels.Count;
+            ScanInfoText.Text = $"{_activeMemoryBank.Name} · {count} channel{(count == 1 ? string.Empty : "s")}";
+            return;
+        }
+
+        if (_activeScanRange != null)
+        {
+            ScanInfoText.Text = $"{_activeScanRange.Name} · {_activeScanRange.StartHz / 1e6:F3} – {_activeScanRange.EndHz / 1e6:F3} MHz · {FormatStep(_activeScanRange.StepHz)} step";
+            return;
+        }
+
         ScanInfoText.Text = $"{_currentBand.Name} · {_currentBand.StartHz / 1e6:F3} – {_currentBand.EndHz / 1e6:F3} MHz · {FormatStep(_currentBand.StepHz)} step";
     }
 
@@ -4624,15 +5173,376 @@ public partial class MainWindow : Window
     {
         if (_initializing) return;
         _scanDwellMs = ScanDwellPolicy.Normalize((int)Math.Round(ScanDwellSlider.Value));
-        UpdateScanDwellUi();
-        if (_scanning) _scanDwellUntil = DateTime.UtcNow.AddMilliseconds(_scanDwellMs);
+        UpdateScanTimingUi();
+        if (_scanning && !_scanHoldingSignal) _scanDwellUntil = DateTime.UtcNow.AddMilliseconds(_scanDwellMs);
     }
 
-    private void UpdateScanDwellUi()
+    private void ScanResumeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (ScanDwellValue == null || ScanHintText == null) return;
+        if (_initializing) return;
+        _scanResumeDelayMs = ScanResumePolicy.Normalize((int)Math.Round(ScanResumeSlider.Value));
+        UpdateScanTimingUi();
+        if (_scanHoldingSignal && _scanResumeAt != null)
+        {
+            _scanResumeAt = DateTime.UtcNow.AddMilliseconds(_scanResumeDelayMs);
+        }
+    }
+
+    private sealed record ScanSourceOption(string Key, string Label)
+    {
+        public override string ToString() => Label;
+    }
+
+    private void UpdateScanTimingUi()
+    {
+        if (ScanDwellValue == null || ScanResumeValue == null || ScanHintText == null) return;
         ScanDwellValue.Text = $"{_scanDwellMs} ms";
-        ScanHintText.Text = $"Pauses {_scanDwellMs} ms per channel. Stops on signals above squelch, or above -55 dBFS when squelch is off.";
+        ScanResumeValue.Text = $"{_scanResumeDelayMs} ms";
+        var modeText = _scanMode switch
+        {
+            ScanMode.Stop => "stops on signals",
+            ScanMode.Loop => "loops continuously through signals",
+            _ => $"holds on signals and resumes {_scanResumeDelayMs} ms after they drop",
+        };
+        var thresholdText = _scanAutoThreshold
+            ? "automatic noise-floor threshold"
+            : "squelch, or -55 dBFS when squelch is off";
+        ScanHintText.Text = $"Pauses {_scanDwellMs} ms per channel; {modeText}. Threshold: {thresholdText}. Audio is muted while scanning and restored on stop.";
+    }
+
+    private void AutoThresholdSwitch_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        _scanAutoThreshold = AutoThresholdSwitch.IsChecked == true;
+        if (_scanAutoThreshold) UpdateAutoThresholdEstimate();
+        else UpdateAutoThresholdSummary();
+        UpdateScanTimingUi();
+        SaveSettings();
+        ShowToast(_scanAutoThreshold ? "Automatic scan threshold enabled" : "Automatic scan threshold disabled");
+    }
+
+    private void UpdateAutoThresholdEstimate()
+    {
+        if (!_scanAutoThreshold) return;
+        if (_lastSpectrumVersion < 0)
+        {
+            UpdateAutoThresholdSummary();
+            return;
+        }
+
+        var estimate = ScanThresholdPolicy.Estimate(
+            _displaySpectrum,
+            _currentBandwidth,
+            _actualSampleRate,
+            SdrEngine.FftSize);
+        _autoScanNoiseFloorDbfs = estimate.NoiseFloorDb;
+        _autoScanThresholdDbfs = estimate.ThresholdDb;
+        UpdateAutoThresholdSummary();
+    }
+
+    private void UpdateAutoThresholdSummary()
+    {
+        if (AutoThresholdSummaryText == null) return;
+        var text = !_scanAutoThreshold
+            ? "Auto threshold: Off (uses squelch, or -55 dBFS when off)"
+            : _lastSpectrumVersion >= 0
+                ? $"Auto threshold: {_autoScanThresholdDbfs:0.0} dBFS (noise floor {_autoScanNoiseFloorDbfs:0.0} dBFS)"
+                : "Auto threshold: waiting for spectrum…";
+        if (!string.Equals(AutoThresholdSummaryText.Text, text, StringComparison.Ordinal))
+        {
+            AutoThresholdSummaryText.Text = text;
+        }
+    }
+
+    private double ResolveScanThreshold(double squelchDb)
+    {
+        if (_scanAutoThreshold && _lastSpectrumVersion >= 0) return _autoScanThresholdDbfs;
+        return squelchDb > -99.5 ? squelchDb : ScanThresholdPolicy.DefaultThresholdDbfs;
+    }
+
+    private void ScanModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing) return;
+        if (ScanModeCombo.SelectedItem is not ComboBoxItem { Tag: string tag }) return;
+        _scanMode = tag switch
+        {
+            "Stop" => ScanMode.Stop,
+            "Loop" => ScanMode.Loop,
+            _ => ScanMode.Pause,
+        };
+        UpdateScanTimingUi();
+        if (_scanMode != ScanMode.Pause && _scanHoldingSignal)
+        {
+            _scanHoldingSignal = false;
+            _scanResumeAt = null;
+            if (_scanMode == ScanMode.Stop)
+            {
+                StopScan(found: true);
+                ShowToast($"Signal found at {_currentVfo / 1e6:F3} MHz");
+            }
+            else if (AdvanceScanChannel(DateTime.UtcNow))
+            {
+                ScanStatusText.Text = "Scanning…";
+            }
+        }
+
+        SaveSettings();
+    }
+
+    private void ScanSourceCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing || _updatingScanSourceCombo) return;
+        if (ScanSourceCombo.SelectedItem is not ScanSourceOption option) return;
+        if (_scanning) StopScan(found: false);
+        ApplyScanSource(option.Key);
+        UpdateScanInfo();
+        SaveSettings();
+    }
+
+    private void RebuildScanSources()
+    {
+        _updatingScanSourceCombo = true;
+        try
+        {
+            var options = new List<ScanSourceOption> { new("band", "Band preset") };
+            foreach (var range in _scanRanges)
+            {
+                options.Add(new ScanSourceOption($"range:{range.Name}", $"Range: {range.Name}"));
+            }
+
+            foreach (var bank in _memoryBanks)
+            {
+                options.Add(new ScanSourceOption($"bank:{bank.Name}", $"Bank: {bank.Name}"));
+            }
+
+            ScanSourceCombo.ItemsSource = options;
+            var desired = options.FirstOrDefault(option => string.Equals(option.Key, _scanSourceKey, StringComparison.OrdinalIgnoreCase)) ?? options[0];
+            ScanSourceCombo.SelectedItem = desired;
+            ApplyScanSource(desired.Key);
+        }
+        finally
+        {
+            _updatingScanSourceCombo = false;
+        }
+    }
+
+    private void ApplyScanSource(string? key)
+    {
+        _activeScanRange = null;
+        _activeMemoryBank = null;
+        _scanBankIndex = 0;
+        if (!string.IsNullOrWhiteSpace(key) && key.StartsWith("range:", StringComparison.OrdinalIgnoreCase))
+        {
+            var name = key[6..];
+            var range = _scanRanges.FirstOrDefault(candidate =>
+                string.Equals(candidate.Name, name, StringComparison.OrdinalIgnoreCase));
+            if (range != null)
+            {
+                _activeScanRange = range;
+                _scanSourceKey = $"range:{range.Name}";
+                return;
+            }
+        }
+        else if (!string.IsNullOrWhiteSpace(key) && key.StartsWith("bank:", StringComparison.OrdinalIgnoreCase))
+        {
+            var name = key[5..];
+            var bank = _memoryBanks.FirstOrDefault(candidate =>
+                string.Equals(candidate.Name, name, StringComparison.OrdinalIgnoreCase));
+            if (bank != null)
+            {
+                _activeMemoryBank = bank;
+                _scanSourceKey = $"bank:{bank.Name}";
+                return;
+            }
+        }
+
+        _scanSourceKey = "band";
+    }
+
+    private void ScanRangesButton_Click(object sender, RoutedEventArgs e)
+    {
+        var result = ScanRangesDialog.Show(this, _scanRanges);
+        if (result == null) return;
+        if (_scanning) StopScan(found: false);
+        _scanRanges = result;
+        RebuildScanSources();
+        UpdateScanInfo();
+        SaveSettings();
+        ShowToast(_scanRanges.Count == 0 ? "Scan ranges cleared" : "Scan ranges updated");
+    }
+
+    private void MemoryBanksButton_Click(object sender, RoutedEventArgs e)
+    {
+        var result = MemoryBanksDialog.Show(this, _memoryBanks);
+        if (result == null) return;
+        if (_scanning) StopScan(found: false);
+        _memoryBanks = result;
+        RebuildScanSources();
+        UpdateScanInfo();
+        SaveSettings();
+        ShowToast(_memoryBanks.Count == 0 ? "Memory banks cleared" : "Memory banks updated");
+    }
+
+    private void PriorityChannelButton_Click(object sender, RoutedEventArgs e)
+    {
+        var result = PriorityChannelDialog.Show(this, _priorityFrequencyHz, _priorityIntervalMs);
+        if (result == null) return;
+        _priorityFrequencyHz = PriorityPolicy.NormalizeFrequencyHz(result.FrequencyHz);
+        _priorityIntervalMs = PriorityPolicy.NormalizeIntervalMs(result.IntervalMs);
+        _priorityChecking = false;
+        if (_scanning && !_scanHoldingSignal)
+        {
+            ApplyVfo(_scanNextFrequency);
+            _scanDwellUntil = DateTime.UtcNow.AddMilliseconds(_scanDwellMs);
+            _priorityNextCheckAt = DateTime.UtcNow.AddMilliseconds(_priorityIntervalMs);
+            ScanStatusText.Text = "Scanning…";
+        }
+
+        UpdatePriorityUi();
+        SaveSettings();
+        ShowToast($"Priority channel: {_priorityFrequencyHz / 1e6:F3} MHz every {_priorityIntervalMs / 1000.0:0.#} s");
+    }
+
+    private void PrioritySwitch_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        _priorityEnabled = PrioritySwitch.IsChecked == true;
+        if (!_priorityEnabled && _priorityChecking)
+        {
+            _priorityChecking = false;
+            if (_scanning)
+            {
+                ApplyVfo(_scanNextFrequency);
+                _scanDwellUntil = DateTime.UtcNow.AddMilliseconds(_scanDwellMs);
+                ScanStatusText.Text = "Scanning…";
+            }
+        }
+
+        if (_scanning) _priorityNextCheckAt = DateTime.UtcNow.AddMilliseconds(_priorityIntervalMs);
+        UpdatePriorityUi();
+        SaveSettings();
+        ShowToast(_priorityEnabled ? "Priority scanning enabled" : "Priority scanning disabled");
+    }
+
+    private void UpdatePriorityUi()
+    {
+        if (PrioritySummaryText == null) return;
+        var state = _priorityEnabled ? "On" : "Off";
+        PrioritySummaryText.Text = $"Priority: {_priorityFrequencyHz / 1e6:F3} MHz every {_priorityIntervalMs / 1000.0:0.#} s · {state}";
+    }
+
+    private void UpdateScanSkipSummary()
+    {
+        if (ScanSkipSummaryText == null) return;
+        ScanSkipSummaryText.Text = _scanSkipRanges.Count == 0
+            ? "Skip list: none"
+            : $"Skip list: {_scanSkipRanges.Count} entr{(_scanSkipRanges.Count == 1 ? "y" : "ies")}";
+    }
+
+    private void ScanSkipListButton_Click(object sender, RoutedEventArgs e)
+    {
+        var result = ScanSkipListDialog.Show(this, _scanSkipRanges);
+        if (result == null) return;
+        _scanSkipRanges = result;
+        UpdateScanSkipSummary();
+        SaveSettings();
+        ShowToast(_scanSkipRanges.Count == 0 ? "Scan skip list cleared" : "Scan skip list updated");
+    }
+
+    private bool TryGetScanBounds(out double startHz, out double endHz, out double stepHz)
+    {
+        if (_activeMemoryBank != null)
+        {
+            startHz = endHz = stepHz = 0;
+            return false;
+        }
+
+        if (_activeScanRange != null)
+        {
+            startHz = _activeScanRange.StartHz;
+            endHz = _activeScanRange.EndHz;
+            stepHz = _activeScanRange.StepHz;
+            return true;
+        }
+
+        startHz = _currentBand.StartHz;
+        endHz = _currentBand.EndHz;
+        stepHz = _currentBand.StepHz;
+        return true;
+    }
+
+    private double? FindNextScannableFrequency(double startFrequencyHz)
+    {
+        if (!TryGetScanBounds(out var startHz, out var endHz, out var stepHz) || stepHz <= 0) return null;
+        var candidate = startFrequencyHz;
+        var maxSteps = (int)Math.Ceiling((endHz - startHz) / stepHz) + 2;
+        for (var i = 0; i < maxSteps; i++)
+        {
+            if (candidate < startHz || candidate > endHz)
+            {
+                candidate = startHz;
+            }
+
+            if (!ScanSkipListStore.Contains(_scanSkipRanges, candidate)) return candidate;
+            candidate += stepHz;
+        }
+
+        return null;
+    }
+
+    private int? FindNextScannableBankIndex(int startIndex, bool includeStart)
+    {
+        var bank = _activeMemoryBank;
+        if (bank == null || bank.Channels.Count == 0) return null;
+        var count = bank.Channels.Count;
+        var startOffset = includeStart ? 0 : 1;
+        for (var offset = startOffset; offset < count + startOffset; offset++)
+        {
+            var index = ((startIndex + offset) % count + count) % count;
+            if (!ScanSkipListStore.Contains(_scanSkipRanges, bank.Channels[index].FrequencyHz)) return index;
+        }
+
+        return null;
+    }
+
+    private bool AdvanceScanChannel(DateTime now)
+    {
+        if (_activeMemoryBank != null)
+        {
+            var nextIndex = FindNextScannableBankIndex(_scanBankIndex, includeStart: false);
+            if (nextIndex == null)
+            {
+                StopScan(found: false);
+                ShowToast("All channels in this bank are skipped.", error: true);
+                return false;
+            }
+
+            _scanBankIndex = nextIndex.Value;
+            _scanNextFrequency = _activeMemoryBank.Channels[_scanBankIndex].FrequencyHz;
+        }
+        else
+        {
+            if (!TryGetScanBounds(out _, out _, out var stepHz) || stepHz <= 0)
+            {
+                StopScan(found: false);
+                return false;
+            }
+
+            var next = FindNextScannableFrequency(_scanNextFrequency + stepHz);
+            if (next == null)
+            {
+                StopScan(found: false);
+                var noun = _activeScanRange != null ? "range" : "band";
+                ShowToast($"All channels in this {noun} are skipped.", error: true);
+                return false;
+            }
+
+            _scanNextFrequency = next.Value;
+        }
+
+        ApplyVfo(_scanNextFrequency);
+        _scanDwellUntil = now.AddMilliseconds(_scanDwellMs);
+        return true;
     }
 
     private void StartStopButton_Click(object sender, RoutedEventArgs e)

@@ -4,7 +4,6 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
 using AetherSdr.App.Interop;
-using AetherSdr.App.Models;
 using AetherSdr.App.Themes;
 using AetherSdr.Core.Settings;
 
@@ -15,13 +14,15 @@ public partial class GainCalibrationDialog : Window
     private sealed record RowRefs(BandPreset Band, TextBox Box);
 
     private readonly List<RowRefs> _rows = new();
+    private readonly List<BandPreset> _bands;
     private readonly Dictionary<string, double> _initial;
 
     public Dictionary<string, double> Result { get; private set; } = new(StringComparer.OrdinalIgnoreCase);
 
-    public GainCalibrationDialog(IReadOnlyDictionary<string, double> current, string? activeBandName)
+    public GainCalibrationDialog(IReadOnlyList<BandPreset> bands, IReadOnlyDictionary<string, double> current, string? activeBandName)
     {
         InitializeComponent();
+        _bands = bands.ToList();
         _initial = current.ToDictionary(
             pair => pair.Key,
             pair => GainCalibrationStore.NormalizeCorrectionDb(pair.Value),
@@ -45,9 +46,9 @@ public partial class GainCalibrationDialog : Window
 
     private void BuildRows()
     {
-        for (var i = 0; i < BandPresets.All.Count; i++)
+        for (var i = 0; i < _bands.Count; i++)
         {
-            var band = BandPresets.All[i];
+            var band = _bands[i];
             var row = new Border
             {
                 Padding = new Thickness(12, 7, 12, 7),
@@ -188,9 +189,9 @@ public partial class GainCalibrationDialog : Window
     private static string FormatCorrection(double value) =>
         GainCalibrationStore.NormalizeCorrectionDb(value).ToString("0.#", CultureInfo.InvariantCulture);
 
-    public static Dictionary<string, double>? Show(Window? owner, IReadOnlyDictionary<string, double> current, string? activeBandName)
+    public static Dictionary<string, double>? Show(Window? owner, IReadOnlyList<BandPreset> bands, IReadOnlyDictionary<string, double> current, string? activeBandName)
     {
-        var dialog = new GainCalibrationDialog(current, activeBandName);
+        var dialog = new GainCalibrationDialog(bands, current, activeBandName);
         if (owner != null && owner.IsVisible)
         {
             dialog.Owner = owner;

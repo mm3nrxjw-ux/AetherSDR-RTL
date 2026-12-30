@@ -67,6 +67,147 @@ public class DspTests
     }
 
     [Fact]
+    public void DcOffsetCorrector_AutoTracksBias()
+    {
+        const int size = 16384;
+        const double rate = 2_048_000.0;
+        const double toneHz = 10_000.0;
+        var raw = new byte[size * 2];
+        for (var n = 0; n < size; n++)
+        {
+            var phase = TwoPi * toneHz * n / rate;
+            raw[n * 2] = ToByte(0.5 * Math.Cos(phase) + 15.0 / 127.5);
+            raw[n * 2 + 1] = ToByte(0.5 * Math.Sin(phase) - 10.0 / 127.5);
+        }
+
+        var corrector = new DcOffsetCorrector();
+        for (var i = 0; i < 5; i++) corrector.Update(raw, DcOffsetMode.Auto, 0, 0);
+
+        Assert.True(corrector.HasEstimate);
+        Assert.InRange(corrector.Current.IOffset, 14.5, 15.5);
+        Assert.InRange(corrector.Current.QOffset, -10.5, -9.5);
+    }
+
+    [Fact]
+    public void DcOffsetCorrector_OffAndManualModes()
+    {
+        var corrector = new DcOffsetCorrector();
+        var off = corrector.Update(Array.Empty<byte>(), DcOffsetMode.Off, 12, -8);
+        Assert.Equal(DcOffsetCorrection.None, off);
+
+        var manual = corrector.Update(Array.Empty<byte>(), DcOffsetMode.Manual, 12.5, -7.25);
+        Assert.Equal(12.5, manual.IOffset);
+        Assert.Equal(-7.25, manual.QOffset);
+
+        var clamped = corrector.Update(Array.Empty<byte>(), DcOffsetMode.Manual, 80, -80);
+        Assert.Equal(DcOffsetPolicy.MaxManualOffset, clamped.IOffset);
+        Assert.Equal(DcOffsetPolicy.MinManualOffset, clamped.QOffset);
+
+        Assert.Equal(0.0, DcOffsetPolicy.NormalizeManualOffset(double.NaN));
+        Assert.Equal(0.0, DcOffsetPolicy.NormalizeManualOffset(double.PositiveInfinity));
+        Assert.Equal(-50.0, DcOffsetPolicy.NormalizeManualOffset(-100.0));
+    }
+
+    [Fact]
+    public void SpectrumAnalyzer_ManualDcOffset_RemovesDcSpike()
+    {
+        const int size = 4096;
+        const double sampleRate = 2_048_000.0;
+        const double toneHz = 100_000.0;
+        var raw = new byte[size * 2];
+        for (var n = 0; n < size; n++)
+        {
+            var phase = TwoPi * toneHz * n / sampleRate;
+            raw[n * 2] = ToByte(0.6 * Math.Cos(phase) + 20.4 / 127.5);
+            raw[n * 2 + 1] = ToByte(0.6 * Math.Sin(phase) - 15.3 / 127.5);
+        }
+
+        var analyzer = new SpectrumAnalyzer(size);
+        var uncorrected = new float[size];
+        analyzer.Compute(raw, uncorrected);
+        var corrected = new float[size];
+        analyzer.Compute(raw, corrected, dcOffset: new DcOffsetCorrection(20.4, -15.3));
+
+        var expectedBin = size / 2 + (int)Math.Round(toneHz / (sampleRate / size));
+        Assert.True(uncorrected[size / 2] > -25f, $"Uncorrected DC bin too low: {uncorrected[size / 2]:F1}");
+        Assert.True(corrected[size / 2] < -55f, $"Corrected DC bin still high: {corrected[size / 2]:F1}");
+        Assert.InRange(corrected[expectedBin], -6.5f, -2.5f);
+    }
+
+    [Fact]
+    public void SpectrumAnalyzer_AutoDcOffset_RemovesDcSpike()
+    {
+        const int size = 4096;
+        const double sampleRate = 2_048_000.0;
+        const double toneHz = 100_000.0;
+        var raw = new byte[size * 2];
+        for (var n = 0; n < size; n++)
+        {
+            var phase = TwoPi * toneHz * n / sampleRate;
+            raw[n * 2] = ToByte(0.6 * Math.Cos(phase) + 18.0 / 127.5);
+            raw[n * 2 + 1] = ToByte(0.6 * Math.Sin(phase) - 12.0 / 127.5);
+        }
+
+        var corrector = new DcOffsetCorrector();
+        var correction = corrector.Update(raw, DcOffsetMode.Auto, 0, 0);
+        var analyzer = new SpectrumAnalyzer(size);
+        var spectrum = new float[size];
+        analyzer.Compute(raw, spectrum, dcOffset: correction);
+
+        Assert.True(spectrum[size / 2] < -55f, $"Auto-corrected DC bin still high: {spectrum[size / 2]:F1}");
+    }
+
+    [Fact]
+    public void SpectrumAnalyzer_SwapIq_AppliesPhysicalDcOffsets()
+    {
+        const int size = 4096;
+        const double sampleRate = 2_048_000.0;
+        const double toneHz = 100_000.0;
+        var raw = new byte[size * 2];
+        for (var n = 0; n < size; n++)
+        {
+            var phase = TwoPi * toneHz * n / sampleRate;
+            raw[n * 2] = ToByte(0.6 * Math.Cos(phase) + 20.4 / 127.5);
+            raw[n * 2 + 1] = ToByte(0.6 * Math.Sin(phase) - 15.3 / 127.5);
+        }
+
+        var analyzer = new SpectrumAnalyzer(size);
+        var spectrum = new float[size];
+        analyzer.Compute(raw, spectrum, swapIq: true, dcOffset: new DcOffsetCorrection(20.4, -15.3));
+
+        Assert.True(spectrum[size / 2] < -55f, $"Swapped corrected DC bin still high: {spectrum[size / 2]:F1}");
+    }
+
+    [Fact]
+    public void Demodulator_ManualDcOffset_RemovesBiasPower()
+    {
+        const double rate = 2_048_000.0;
+        const double toneHz = 1000.0;
+        const double seconds = 0.5;
+        const double biasI = 38.25;
+        const double biasQ = -25.5;
+        var samples = (int)(rate * seconds);
+        var cleanRaw = new byte[samples * 2];
+        var biasedRaw = new byte[samples * 2];
+        for (var n = 0; n < samples; n++)
+        {
+            var t = n / rate;
+            var envelope = 0.4 * (1.0 + 0.5 * Math.Cos(TwoPi * toneHz * t));
+            cleanRaw[n * 2] = ToByte(envelope);
+            cleanRaw[n * 2 + 1] = ToByte(0.0);
+            biasedRaw[n * 2] = ToByte(envelope + biasI / 127.5);
+            biasedRaw[n * 2 + 1] = ToByte(biasQ / 127.5);
+        }
+
+        var clean = RunDemodulator(new Demodulator(rate, DemodMode.AM, 10000.0), cleanRaw, 16384);
+        var uncorrected = RunDemodulator(new Demodulator(rate, DemodMode.AM, 10000.0), biasedRaw, 16384);
+        var corrected = RunDemodulator(new Demodulator(rate, DemodMode.AM, 10000.0), biasedRaw, 16384, dcOffset: new DcOffsetCorrection(biasI, biasQ));
+
+        Assert.True(uncorrected.SignalDbfs > clean.SignalDbfs + 1.5, $"Bias did not raise signal power: clean={clean.SignalDbfs:F2} biased={uncorrected.SignalDbfs:F2}");
+        Assert.InRange(corrected.SignalDbfs, clean.SignalDbfs - 0.25, clean.SignalDbfs + 0.25);
+    }
+
+    [Fact]
     public void SsbOffsetEstimator_UsbTone_FindsOffset()
     {
         const int size = 32768;
@@ -702,7 +843,7 @@ public class DspTests
         return spectrum;
     }
 
-    private static DemodResult RunDemodulator(Demodulator demod, byte[] rawIq, int blockSamples, bool swapIq = false, bool fmStereoEnabled = true)
+    private static DemodResult RunDemodulator(Demodulator demod, byte[] rawIq, int blockSamples, bool swapIq = false, bool fmStereoEnabled = true, DcOffsetCorrection dcOffset = default)
     {
         var left = new List<float>();
         var right = new List<float>();
@@ -723,7 +864,8 @@ public class DspTests
                 out signal,
                 out stereo,
                 swapIq,
-                fmStereoEnabled);
+                fmStereoEnabled,
+                dcOffset);
             for (var i = 0; i < frames; i++)
             {
                 left.Add(audioL[i]);
