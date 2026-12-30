@@ -79,9 +79,15 @@ public class SettingsTests
                 SwapIq = true,
                 FmStereoEnabled = false,
                 FmDeEmphasis = FmDeEmphasisMode.Us75,
+                FmPilotLockThresholdPercent = 2.5,
+                FmStereoBlendPercent = 80,
                 SsbOffsetHz = 1800,
                 AutoModeEnabled = true,
                 AgcMode = AgcMode.Slow,
+                AgcTargetLevelPercent = 18,
+                AgcAttackMs = 40,
+                AgcReleaseMs = 500,
+                AgcDecayMs = 900,
                 CompressorEnabled = true,
                 CompressorThresholdDb = -24,
                 CompressorRatio = 8,
@@ -185,7 +191,13 @@ public class SettingsTests
             Assert.Equal(settings.DcOffsetManualQ, loaded.DcOffsetManualQ);
             Assert.Equal(settings.ClockSource, loaded.ClockSource);
             Assert.Equal(settings.FmDeEmphasis, loaded.FmDeEmphasis);
+            Assert.Equal(settings.FmPilotLockThresholdPercent, loaded.FmPilotLockThresholdPercent);
+            Assert.Equal(settings.FmStereoBlendPercent, loaded.FmStereoBlendPercent);
             Assert.Equal(settings.AgcMode, loaded.AgcMode);
+            Assert.Equal(settings.AgcTargetLevelPercent, loaded.AgcTargetLevelPercent);
+            Assert.Equal(settings.AgcAttackMs, loaded.AgcAttackMs);
+            Assert.Equal(settings.AgcReleaseMs, loaded.AgcReleaseMs);
+            Assert.Equal(settings.AgcDecayMs, loaded.AgcDecayMs);
             Assert.Equal(settings.CompressorRatio, loaded.CompressorRatio);
             Assert.Equal(settings.NotchFrequencyHz, loaded.NotchFrequencyHz);
             Assert.Equal(settings.StepHz, loaded.StepHz);

@@ -25,6 +25,10 @@ public sealed record SdrStartOptions
     public int DeviceOpenTimeoutMs { get; init; } = DeviceOpenPolicy.DefaultTimeoutMs;
     public string? ClockSource { get; init; }
     public AgcMode AgcMode { get; init; } = AgcMode.Medium;
+    public double AgcTargetLevelPercent { get; init; } = AgcPolicy.DefaultTargetPercent;
+    public double AgcAttackMs { get; init; } = 25.0;
+    public double AgcReleaseMs { get; init; } = 300.0;
+    public double AgcDecayMs { get; init; } = 500.0;
     public bool CompressorEnabled { get; init; }
     public double CompressorThresholdDb { get; init; } = -18.0;
     public double CompressorRatio { get; init; } = 4.0;
@@ -38,7 +42,16 @@ public sealed record SdrStartOptions
     public double DcOffsetManualQ { get; init; }
     public bool FmStereoEnabled { get; init; } = true;
     public FmDeEmphasisMode FmDeEmphasis { get; init; } = FmDeEmphasisMode.Us50;
+    public double FmPilotLockThresholdPercent { get; init; } = FmStereoPolicy.DefaultPilotLockThresholdPercent;
+    public double FmStereoBlendPercent { get; init; } = FmStereoPolicy.DefaultStereoBlendPercent;
+    public double FmNoiseReductionPercent { get; init; } = FmNoiseReductionPolicy.DefaultPercent;
     public double SsbOffsetHz { get; init; } = 1500.0;
+    public double SsbLowCutHz { get; init; } = SsbPassbandPolicy.DefaultLowCutHz;
+    public double SsbHighCutHz { get; init; } = SsbPassbandPolicy.DefaultHighCutHz;
+    public double CwPitchHz { get; init; } = CwPolicy.DefaultPitchHz;
+    public bool CwDecoderEnabled { get; init; } = true;
+    public double CwDecoderWpm { get; init; } = CwPolicy.DefaultWpm;
+    public double CwDecoderThresholdPercent { get; init; } = CwPolicy.DefaultThresholdPercent;
     public bool AutoModeEnabled { get; init; }
     public bool NbEnabled { get; init; }
     public double NbLevel { get; init; } = 50.0;
@@ -113,4 +126,19 @@ public sealed record EngineStatus(
     FmDeEmphasisMode FmDeEmphasis,
     DcOffsetMode DcOffsetMode,
     double DcOffsetI,
-    double DcOffsetQ);
+    double DcOffsetQ,
+    double AgcTargetLevelPercent,
+    double AgcAttackMs,
+    double AgcReleaseMs,
+    double AgcDecayMs,
+    double FmPilotLockThresholdPercent,
+    double FmStereoBlendPercent,
+    RdsState RdsState,
+    double CwPitchHz,
+    bool CwDecoderEnabled,
+    double CwDecoderWpm,
+    double CwDecoderThresholdPercent,
+    CwDecoderState CwState,
+    double SsbLowCutHz,
+    double SsbHighCutHz,
+    double FmNoiseReductionPercent);

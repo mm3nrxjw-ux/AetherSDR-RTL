@@ -7,6 +7,7 @@ public enum DemodMode
     AM,
     USB,
     LSB,
+    CW,
 }
 
 /// <summary>
@@ -29,6 +30,13 @@ public sealed class Demodulator
     private readonly double _bandwidthHz;
     private readonly double _sampleRate;
     private readonly double _ssbOffsetHz;
+    private readonly double _cwPitchHz;
+    private readonly double _cwBandwidthHz;
+    private readonly bool _ssbPassband;
+    private readonly double _ssbLowCutHz;
+    private readonly double _ssbHighCutHz;
+    private readonly double _ssbPassbandCenterHz;
+    private readonly double _ssbPassbandWidthHz;
     private readonly int _d1;
     private readonly int _d2;
     private readonly int _d3;
@@ -74,11 +82,28 @@ public sealed class Demodulator
         double bandwidthHz,
         int maxBlockSamples = 32768,
         double ssbOffsetHz = DefaultSsbCarrierOffset,
-        FmDeEmphasisMode fmDeEmphasis = FmDeEmphasisMode.Us50)
+        FmDeEmphasisMode fmDeEmphasis = FmDeEmphasisMode.Us50,
+        double cwPitchHz = CwPolicy.DefaultPitchHz,
+        double? ssbLowCutHz = null,
+        double? ssbHighCutHz = null)
     {
         _sampleRate = sampleRate;
         _mode = mode;
-        _bandwidthHz = bandwidthHz;
+        _cwPitchHz = CwPolicy.NormalizePitchHz(cwPitchHz);
+        _cwBandwidthHz = CwPolicy.NormalizeBandwidthHz(bandwidthHz);
+        _ssbPassband = mode is DemodMode.USB or DemodMode.LSB && ssbLowCutHz.HasValue && ssbHighCutHz.HasValue;
+        if (_ssbPassband)
+        {
+            var normalized = SsbPassbandPolicy.Normalize(ssbLowCutHz!.Value, ssbHighCutHz!.Value);
+            _ssbLowCutHz = normalized.LowCutHz;
+            _ssbHighCutHz = normalized.HighCutHz;
+            _ssbPassbandCenterHz = (_ssbLowCutHz + _ssbHighCutHz) * 0.5;
+            _ssbPassbandWidthHz = _ssbHighCutHz - _ssbLowCutHz;
+        }
+
+        _bandwidthHz = mode == DemodMode.CW
+            ? _cwBandwidthHz
+            : _ssbPassband ? _ssbPassbandWidthHz : bandwidthHz;
         _ssbOffsetHz = Math.Clamp(ssbOffsetHz, 100.0, 10000.0);
 
         _d1 = Math.Max(1, (int)Math.Round(sampleRate / 512000.0));
@@ -114,6 +139,16 @@ public sealed class Demodulator
                 var channelCutoff = Math.Max(1000.0, bandwidthHz * 0.5);
                 _channelFilter = new ComplexFir(FirDesign.LowPass(channelCutoff, _rate2, 129));
             }
+            else if (mode == DemodMode.CW)
+            {
+                var cwCutoff = Math.Max(25.0, _cwBandwidthHz * 0.5);
+                _ssbFilter = new ComplexFir(FirDesign.LowPass(cwCutoff, _rate2, 2049));
+            }
+            else if (_ssbPassband)
+            {
+                var ssbCutoff = Math.Max(50.0, _ssbPassbandWidthHz * 0.5);
+                _ssbFilter = new ComplexFir(FirDesign.LowPass(ssbCutoff, _rate2, 1025));
+            }
             else
             {
                 var sidebandCutoff = Math.Max(500.0, bandwidthHz * 0.5);
@@ -124,12 +159,16 @@ public sealed class Demodulator
             {
                 DemodMode.NFM => Math.Min(4500.0, bandwidthHz * 0.5),
                 DemodMode.AM => Math.Min(4500.0, bandwidthHz * 0.5),
+                DemodMode.CW => Math.Max(500.0, Math.Min(4500.0, _cwPitchHz + _cwBandwidthHz * 0.5 + 400.0)),
+                _ when _ssbPassband && mode is DemodMode.USB or DemodMode.LSB => Math.Clamp(_ssbHighCutHz + 400.0, 500.0, 6500.0),
                 _ => Math.Min(3500.0, bandwidthHz * 0.5 + 300.0),
             };
             var highPassCutoff = mode switch
             {
                 DemodMode.NFM => 250.0,
                 DemodMode.AM => 100.0,
+                DemodMode.CW => Math.Clamp(_cwPitchHz - _cwBandwidthHz * 0.5 - 400.0, 60.0, 500.0),
+                _ when _ssbPassband && mode is DemodMode.USB or DemodMode.LSB => Math.Clamp(_ssbLowCutHz * 0.5, 50.0, 200.0),
                 _ => 200.0,
             };
 
@@ -159,6 +198,21 @@ public sealed class Demodulator
     public DemodMode Mode => _mode;
 
     public double BandwidthHz => _bandwidthHz;
+
+    public double CwPitchHz => _cwPitchHz;
+
+    public double CwBandwidthHz => _cwBandwidthHz;
+
+    public bool UsesSsbPassband => _ssbPassband;
+
+    public double SsbLowCutHz => _ssbLowCutHz;
+
+    public double SsbHighCutHz => _ssbHighCutHz;
+
+    public RdsState RdsState => _fmStereo?.RdsState ?? RdsState.Empty;
+
+    public void ConfigureFmStereo(double pilotLockThreshold, double maxStereoBlend) =>
+        _fmStereo?.Configure(pilotLockThreshold, maxStereoBlend);
 
     public int Process(
         ReadOnlySpan<byte> rawIq,
@@ -267,7 +321,54 @@ public sealed class Demodulator
     {
         stereoLocked = false;
 
-        if (_mode is DemodMode.USB or DemodMode.LSB)
+        if (_mode == DemodMode.CW)
+        {
+            var step = -TwoPi * _cwPitchHz / _rate2;
+            var phase = _ssbPhase;
+            for (var n = 0; n < count; n++)
+            {
+                var c = (float)Math.Cos(phase);
+                var s = (float)Math.Sin(phase);
+                var i = _stage2I[n];
+                var q = _stage2Q[n];
+                var shiftedI = i * c - q * s;
+                var shiftedQ = i * s + q * c;
+                _ssbFilter!.Process(shiftedI, shiftedQ, out var filteredI, out var filteredQ);
+                _channelI[n] = filteredI;
+                _channelQ[n] = filteredQ;
+                _demodMono[n] = filteredI * c + filteredQ * s;
+                phase += step;
+                if (phase >= TwoPi) phase -= TwoPi;
+                else if (phase < 0.0) phase += TwoPi;
+            }
+
+            _ssbPhase = phase;
+        }
+        else if (_ssbPassband && _mode is DemodMode.USB or DemodMode.LSB)
+        {
+            var signedCenter = _mode == DemodMode.USB ? _ssbPassbandCenterHz : -_ssbPassbandCenterHz;
+            var step = -TwoPi * signedCenter / _rate2;
+            var phase = _ssbPhase;
+            for (var n = 0; n < count; n++)
+            {
+                var c = (float)Math.Cos(phase);
+                var s = (float)Math.Sin(phase);
+                var i = _stage2I[n];
+                var q = _stage2Q[n];
+                var shiftedI = i * c - q * s;
+                var shiftedQ = i * s + q * c;
+                _ssbFilter!.Process(shiftedI, shiftedQ, out var filteredI, out var filteredQ);
+                _channelI[n] = filteredI;
+                _channelQ[n] = filteredQ;
+                _demodMono[n] = filteredI * c + filteredQ * s;
+                phase += step;
+                if (phase >= TwoPi) phase -= TwoPi;
+                else if (phase < 0.0) phase += TwoPi;
+            }
+
+            _ssbPhase = phase;
+        }
+        else if (_mode is DemodMode.USB or DemodMode.LSB)
         {
             var step = (_mode == DemodMode.USB ? -TwoPi : TwoPi) * _ssbOffsetHz / _rate2;
             var phase = _ssbPhase;
@@ -342,6 +443,35 @@ public sealed class Demodulator
                     var q = _channelQ[n];
                     var envelope = MathF.Sqrt(i * i + q * q);
                     _demodMono[n] = _audioLowPass!.Process(_audioHighPass!.Process(envelope));
+                }
+
+                break;
+            }
+            case DemodMode.CW:
+            {
+                for (var n = 0; n < count; n++)
+                {
+                    _demodMono[n] = _audioLowPass!.Process(_audioHighPass!.Process(_demodMono[n]));
+                }
+
+                break;
+            }
+            case DemodMode.USB:
+            case DemodMode.LSB:
+            {
+                if (_ssbPassband)
+                {
+                    for (var n = 0; n < count; n++)
+                    {
+                        _demodMono[n] = _audioLowPass!.Process(_audioHighPass!.Process(_demodMono[n]));
+                    }
+                }
+                else
+                {
+                    for (var n = 0; n < count; n++)
+                    {
+                        _demodMono[n] = _audioLowPass!.Process(_audioHighPass!.Process(_channelI[n]));
+                    }
                 }
 
                 break;

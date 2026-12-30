@@ -51,6 +51,8 @@ public sealed class SdrEngine : IDisposable
     private readonly AudioAgc _agc = new();
     private readonly AudioCompressor _compressor = new(Demodulator.AudioSampleRate);
     private readonly NoiseReductionChain _noiseReduction = new();
+    private readonly FmNoiseReduction _fmNoiseReduction = new();
+    private readonly CwDecoder _cwDecoder = new(Demodulator.AudioSampleRate);
 
     private ISdrReceiver? _receiver;
     private Thread? _dspThread;
@@ -84,9 +86,24 @@ public sealed class SdrEngine : IDisposable
     private readonly DcOffsetCorrector _dcOffsetCorrector = new();
     private bool _fmStereoEnabled = true;
     private FmDeEmphasisMode _fmDeEmphasis = FmDeEmphasisMode.Us50;
+    private double _fmPilotLockThresholdPercent = FmStereoPolicy.DefaultPilotLockThresholdPercent;
+    private double _fmStereoBlendPercent = FmStereoPolicy.DefaultStereoBlendPercent;
+    private double _fmNoiseReductionPercent = FmNoiseReductionPolicy.DefaultPercent;
     private double _ssbOffsetHz = 1500.0;
+    private double _ssbLowCutHz = SsbPassbandPolicy.DefaultLowCutHz;
+    private double _ssbHighCutHz = SsbPassbandPolicy.DefaultHighCutHz;
+    private double _cwPitchHz = CwPolicy.DefaultPitchHz;
+    private bool _cwDecoderEnabled = true;
+    private double _cwDecoderWpm = CwPolicy.DefaultWpm;
+    private double _cwDecoderThresholdPercent = CwPolicy.DefaultThresholdPercent;
+    private bool _cwDecoderActive;
+    private bool _cwClearRequested;
     private bool _autoModeEnabled;
     private AgcMode _agcMode = AgcMode.Medium;
+    private double _agcTargetLevelPercent = AgcPolicy.DefaultTargetPercent;
+    private double _agcAttackMs = 25.0;
+    private double _agcReleaseMs = 300.0;
+    private double _agcDecayMs = 500.0;
     private bool _compressorEnabled;
     private double _compressorThresholdDb = -18.0;
     private double _compressorRatio = 4.0;
@@ -104,6 +121,8 @@ public sealed class SdrEngine : IDisposable
 
     private double _signalDbfs = -120;
     private bool _stereoLocked;
+    private RdsState _rdsState = RdsState.Empty;
+    private CwDecoderState _cwState = CwDecoderState.Empty;
     private float _audioPeak;
     private double _squelchGain = 1.0;
 
@@ -239,7 +258,14 @@ public sealed class SdrEngine : IDisposable
                     _sampleRate = options.SampleRate;
                     _actualSampleRate = actualRate;
                     _mode = options.Mode;
-                    _bandwidthHz = options.BandwidthHz;
+                    var ssbCuts = SsbPassbandPolicy.Normalize(options.SsbLowCutHz, options.SsbHighCutHz);
+                    _ssbLowCutHz = ssbCuts.LowCutHz;
+                    _ssbHighCutHz = ssbCuts.HighCutHz;
+                    _bandwidthHz = options.Mode == DemodMode.CW
+                        ? CwPolicy.NormalizeBandwidthHz(options.BandwidthHz)
+                        : options.Mode is DemodMode.USB or DemodMode.LSB
+                            ? _ssbHighCutHz - _ssbLowCutHz
+                            : options.BandwidthHz;
                     _squelchDb = options.SquelchDb;
                     _volume = options.Volume;
                     _muted = options.Muted;
@@ -252,9 +278,21 @@ public sealed class SdrEngine : IDisposable
                     _dcOffsetCorrector.Reset();
                     _fmStereoEnabled = options.FmStereoEnabled;
                     _fmDeEmphasis = options.FmDeEmphasis;
+                    _fmPilotLockThresholdPercent = FmStereoPolicy.NormalizePilotLockThresholdPercent(options.FmPilotLockThresholdPercent);
+                    _fmStereoBlendPercent = FmStereoPolicy.NormalizeStereoBlendPercent(options.FmStereoBlendPercent);
+                    _fmNoiseReductionPercent = FmNoiseReductionPolicy.NormalizePercent(options.FmNoiseReductionPercent);
                     _ssbOffsetHz = Math.Clamp(options.SsbOffsetHz, 100.0, 10000.0);
+                    _cwPitchHz = CwPolicy.NormalizePitchHz(options.CwPitchHz);
+                    _cwDecoderEnabled = options.CwDecoderEnabled;
+                    _cwDecoderWpm = CwPolicy.NormalizeWpm(options.CwDecoderWpm);
+                    _cwDecoderThresholdPercent = CwPolicy.NormalizeThresholdPercent(options.CwDecoderThresholdPercent);
+                    _cwClearRequested = false;
                     _autoModeEnabled = options.AutoModeEnabled;
                     _agcMode = options.AgcMode;
+                    _agcTargetLevelPercent = AgcPolicy.NormalizeTargetPercent(options.AgcTargetLevelPercent);
+                    _agcAttackMs = AgcPolicy.NormalizeAttackMs(options.AgcAttackMs);
+                    _agcReleaseMs = AgcPolicy.NormalizeReleaseMs(options.AgcReleaseMs);
+                    _agcDecayMs = AgcPolicy.NormalizeDecayMs(options.AgcDecayMs);
                     _compressorEnabled = options.CompressorEnabled;
                     _compressorThresholdDb = Math.Clamp(options.CompressorThresholdDb, -60.0, 0.0);
                     _compressorRatio = Math.Clamp(options.CompressorRatio, 1.0, 20.0);
@@ -294,6 +332,8 @@ public sealed class SdrEngine : IDisposable
                     _lastError = null;
                     _signalDbfs = -120;
                     _stereoLocked = false;
+                    _rdsState = RdsState.Empty;
+                    _cwState = CwDecoderState.Empty;
                     _audioPeak = 0;
                 }
 
@@ -312,6 +352,9 @@ public sealed class SdrEngine : IDisposable
                 _agc.Reset();
                 _compressor.Reset();
                 _noiseReduction.Reset();
+                _fmNoiseReduction.Reset();
+                _cwDecoder.Clear();
+                _cwDecoderActive = false;
 
                 StartAudioOutput(options.AudioDeviceId);
 
@@ -390,10 +433,14 @@ public sealed class SdrEngine : IDisposable
             _iqSnapshotFilled = 0;
         }
         _lastAutoModeTicks = 0;
+        _fmNoiseReduction.Reset();
+        _cwDecoder.Clear();
+        _cwDecoderActive = false;
         lock (_statusLock)
         {
             _signalDbfs = -120;
             _stereoLocked = false;
+            _cwState = CwDecoderState.Empty;
             _audioPeak = 0;
         }
     }
@@ -561,6 +608,26 @@ public sealed class SdrEngine : IDisposable
         }
     }
 
+    public void SetAgcSettings(double targetLevelPercent, double attackMs, double releaseMs, double decayMs)
+    {
+        lock (_configLock)
+        {
+            _agcTargetLevelPercent = AgcPolicy.NormalizeTargetPercent(targetLevelPercent);
+            _agcAttackMs = AgcPolicy.NormalizeAttackMs(attackMs);
+            _agcReleaseMs = AgcPolicy.NormalizeReleaseMs(releaseMs);
+            _agcDecayMs = AgcPolicy.NormalizeDecayMs(decayMs);
+        }
+    }
+
+    public void SetFmStereoSettings(double pilotLockThresholdPercent, double stereoBlendPercent)
+    {
+        lock (_configLock)
+        {
+            _fmPilotLockThresholdPercent = FmStereoPolicy.NormalizePilotLockThresholdPercent(pilotLockThresholdPercent);
+            _fmStereoBlendPercent = FmStereoPolicy.NormalizeStereoBlendPercent(stereoBlendPercent);
+        }
+    }
+
     public void SetCompressor(bool enabled, double thresholdDb, double ratio, double attackMs, double releaseMs)
     {
         lock (_configLock)
@@ -619,8 +686,37 @@ public sealed class SdrEngine : IDisposable
         lock (_configLock)
         {
             _mode = mode;
-            _bandwidthHz = Math.Clamp(bandwidthHz, 500.0, 300000.0);
+            _bandwidthHz = mode == DemodMode.CW
+                ? CwPolicy.NormalizeBandwidthHz(bandwidthHz)
+                : mode is DemodMode.USB or DemodMode.LSB
+                    ? _ssbHighCutHz - _ssbLowCutHz
+                    : Math.Clamp(bandwidthHz, 500.0, 300000.0);
             _configVersion++;
+        }
+    }
+
+    public void SetSsbPassband(double lowCutHz, double highCutHz)
+    {
+        lock (_configLock)
+        {
+            var normalized = SsbPassbandPolicy.Normalize(lowCutHz, highCutHz);
+            _ssbLowCutHz = normalized.LowCutHz;
+            _ssbHighCutHz = normalized.HighCutHz;
+            _ssbOffsetHz = (_ssbLowCutHz + _ssbHighCutHz) * 0.5;
+            if (_mode is DemodMode.USB or DemodMode.LSB)
+            {
+                _bandwidthHz = _ssbHighCutHz - _ssbLowCutHz;
+            }
+
+            _configVersion++;
+        }
+    }
+
+    public void SetFmNoiseReduction(double percent)
+    {
+        lock (_configLock)
+        {
+            _fmNoiseReductionPercent = FmNoiseReductionPolicy.NormalizePercent(percent);
         }
     }
 
@@ -684,6 +780,36 @@ public sealed class SdrEngine : IDisposable
         {
             _ssbOffsetHz = Math.Clamp(offsetHz, 100.0, 10000.0);
             _configVersion++;
+        }
+    }
+
+    public void SetCwSettings(double pitchHz, double wpm, double thresholdPercent, bool decoderEnabled)
+    {
+        lock (_configLock)
+        {
+            var normalizedPitch = CwPolicy.NormalizePitchHz(pitchHz);
+            if (Math.Abs(normalizedPitch - _cwPitchHz) > 0.01)
+            {
+                _cwPitchHz = normalizedPitch;
+                _configVersion++;
+            }
+
+            _cwDecoderWpm = CwPolicy.NormalizeWpm(wpm);
+            _cwDecoderThresholdPercent = CwPolicy.NormalizeThresholdPercent(thresholdPercent);
+            _cwDecoderEnabled = decoderEnabled;
+        }
+    }
+
+    public void ClearCwDecodedText()
+    {
+        lock (_configLock)
+        {
+            _cwClearRequested = true;
+        }
+
+        lock (_statusLock)
+        {
+            _cwState = CwDecoderState.Empty;
         }
     }
 
@@ -775,7 +901,35 @@ public sealed class SdrEngine : IDisposable
 
     public bool TryAutoTuneSsbOffset(out double offsetHz)
     {
-        offsetHz = 0;
+        if (!TryEstimateSsbCenter(out offsetHz)) return false;
+        SetSsbOffset(offsetHz);
+        return true;
+    }
+
+    public bool TryAutoTuneSsbPassband(out double lowCutHz, out double highCutHz)
+    {
+        lowCutHz = 0;
+        highCutHz = 0;
+        if (!TryEstimateSsbCenter(out var centerHz)) return false;
+
+        double low, high;
+        lock (_configLock)
+        {
+            low = _ssbLowCutHz;
+            high = _ssbHighCutHz;
+        }
+
+        var width = Math.Max(SsbPassbandPolicy.MinWidthHz, high - low);
+        var normalized = SsbPassbandPolicy.Normalize(centerHz - width * 0.5, centerHz + width * 0.5);
+        SetSsbPassband(normalized.LowCutHz, normalized.HighCutHz);
+        lowCutHz = normalized.LowCutHz;
+        highCutHz = normalized.HighCutHz;
+        return true;
+    }
+
+    private bool TryEstimateSsbCenter(out double centerHz)
+    {
+        centerHz = 0;
 
         DemodMode mode;
         double bandwidth;
@@ -785,7 +939,7 @@ public sealed class SdrEngine : IDisposable
         lock (_configLock)
         {
             mode = _mode;
-            bandwidth = _bandwidthHz;
+            bandwidth = Math.Max(SsbPassbandPolicy.MinWidthHz, _ssbHighCutHz - _ssbLowCutHz);
             rate = _actualSampleRate;
             swapIq = _swapIq;
             dcOffset = new DcOffsetCorrection(_dcOffsetAppliedI, _dcOffsetAppliedQ);
@@ -811,14 +965,8 @@ public sealed class SdrEngine : IDisposable
             _autoTuneAnalyzer ??= new SpectrumAnalyzer(AutoTuneFftSize);
             _autoTuneSpectrum ??= new float[AutoTuneFftSize];
             _autoTuneAnalyzer.Compute(snapshot, _autoTuneSpectrum, swapIq, dcOffset);
-            if (!SsbOffsetEstimator.TryEstimate(_autoTuneSpectrum, rate, vfoOffset, mode, bandwidth, out offsetHz))
-            {
-                return false;
-            }
+            return SsbOffsetEstimator.TryEstimate(_autoTuneSpectrum, rate, vfoOffset, mode, bandwidth, out centerHz);
         }
-
-        SetSsbOffset(offsetHz);
-        return true;
     }
 
     public void SetAudioDevice(string? deviceId)
@@ -894,6 +1042,11 @@ public sealed class SdrEngine : IDisposable
         uint sampleRate, actualRate;
         DcOffsetMode dcOffsetMode;
         double dcOffsetI, dcOffsetQ;
+        double agcTargetLevelPercent, agcAttackMs, agcReleaseMs, agcDecayMs;
+        double fmPilotLockThresholdPercent, fmStereoBlendPercent;
+        double cwPitchHz, cwDecoderWpm, cwDecoderThresholdPercent;
+        double ssbLowCutHz, ssbHighCutHz, fmNoiseReductionPercent;
+        bool cwDecoderEnabled;
         lock (_configLock)
         {
             mode = _mode;
@@ -903,8 +1056,21 @@ public sealed class SdrEngine : IDisposable
             muted = _muted;
             swapIq = _swapIq;
             fmStereoEnabled = _fmStereoEnabled;
+            fmPilotLockThresholdPercent = _fmPilotLockThresholdPercent;
+            fmStereoBlendPercent = _fmStereoBlendPercent;
+            fmNoiseReductionPercent = _fmNoiseReductionPercent;
             ssbOffsetHz = _ssbOffsetHz;
+            ssbLowCutHz = _ssbLowCutHz;
+            ssbHighCutHz = _ssbHighCutHz;
+            cwPitchHz = _cwPitchHz;
+            cwDecoderEnabled = _cwDecoderEnabled;
+            cwDecoderWpm = _cwDecoderWpm;
+            cwDecoderThresholdPercent = _cwDecoderThresholdPercent;
             autoModeEnabled = _autoModeEnabled;
+            agcTargetLevelPercent = _agcTargetLevelPercent;
+            agcAttackMs = _agcAttackMs;
+            agcReleaseMs = _agcReleaseMs;
+            agcDecayMs = _agcDecayMs;
             sampleRate = _sampleRate;
             actualRate = _actualSampleRate;
             dcOffsetMode = _dcOffsetMode;
@@ -981,7 +1147,22 @@ public sealed class SdrEngine : IDisposable
                 _fmDeEmphasis,
                 dcOffsetMode,
                 dcOffsetI,
-                dcOffsetQ);
+                dcOffsetQ,
+                agcTargetLevelPercent,
+                agcAttackMs,
+                agcReleaseMs,
+                agcDecayMs,
+                fmPilotLockThresholdPercent,
+                fmStereoBlendPercent,
+                _rdsState,
+                cwPitchHz,
+                cwDecoderEnabled,
+                cwDecoderWpm,
+                cwDecoderThresholdPercent,
+                _cwState,
+                ssbLowCutHz,
+                ssbHighCutHz,
+                fmNoiseReductionPercent);
         }
     }
 
@@ -1040,9 +1221,14 @@ public sealed class SdrEngine : IDisposable
         double bandwidth, squelch, volume, ssbOffsetHz;
         bool muted, swapIq, fmStereoEnabled;
         FmDeEmphasisMode fmDeEmphasis;
+        double fmPilotLockThresholdPercent, fmStereoBlendPercent;
         bool nbEnabled, anlEnabled, notchEnabled, autoNotchEnabled;
         double nbLevel, anlLevel, notchFrequencyHz, autoNotchLevel;
         AgcMode agcMode;
+        double agcTargetLevelPercent, agcAttackMs, agcReleaseMs, agcDecayMs;
+        double cwPitchHz, cwDecoderWpm, cwDecoderThresholdPercent;
+        double ssbLowCutHz, ssbHighCutHz, fmNoiseReductionPercent;
+        bool cwDecoderEnabled, cwClearRequested;
         bool compressorEnabled;
         double compressorThresholdDb, compressorRatio, compressorAttackMs, compressorReleaseMs;
         int configVersion;
@@ -1057,8 +1243,23 @@ public sealed class SdrEngine : IDisposable
             swapIq = _swapIq;
             fmStereoEnabled = _fmStereoEnabled;
             fmDeEmphasis = _fmDeEmphasis;
+            fmPilotLockThresholdPercent = _fmPilotLockThresholdPercent;
+            fmStereoBlendPercent = _fmStereoBlendPercent;
             ssbOffsetHz = _ssbOffsetHz;
+            cwPitchHz = _cwPitchHz;
+            cwDecoderEnabled = _cwDecoderEnabled;
+            cwDecoderWpm = _cwDecoderWpm;
+            cwDecoderThresholdPercent = _cwDecoderThresholdPercent;
+            ssbLowCutHz = _ssbLowCutHz;
+            ssbHighCutHz = _ssbHighCutHz;
+            fmNoiseReductionPercent = _fmNoiseReductionPercent;
+            cwClearRequested = _cwClearRequested;
+            _cwClearRequested = false;
             agcMode = _agcMode;
+            agcTargetLevelPercent = _agcTargetLevelPercent;
+            agcAttackMs = _agcAttackMs;
+            agcReleaseMs = _agcReleaseMs;
+            agcDecayMs = _agcDecayMs;
             compressorEnabled = _compressorEnabled;
             compressorThresholdDb = _compressorThresholdDb;
             compressorRatio = _compressorRatio;
@@ -1088,13 +1289,17 @@ public sealed class SdrEngine : IDisposable
         var rate = _actualSampleRate;
         if (_demodulator == null || _demodulatorConfigVersion != configVersion || _demodulatorRate != rate)
         {
-            _demodulator = new Demodulator(rate, mode, bandwidth, MaxBlockSamples, ssbOffsetHz, fmDeEmphasis);
+            _demodulator = new Demodulator(rate, mode, bandwidth, MaxBlockSamples, ssbOffsetHz, fmDeEmphasis, cwPitchHz, ssbLowCutHz, ssbHighCutHz);
             _demodulatorConfigVersion = configVersion;
             _demodulatorRate = rate;
         }
 
+        _demodulator.ConfigureFmStereo(
+            FmStereoPolicy.ToPilotLockThreshold(fmPilotLockThresholdPercent),
+            FmStereoPolicy.ToMaxStereoBlend(fmStereoBlendPercent));
         var effectiveFmStereo = fmStereoEnabled || !IsBroadcastBand(vfoFrequency);
         var frames = _demodulator.Process(rawIq, vfoOffset, _audioL, _audioR, out var rawSignalDbfs, out var stereoLocked, swapIq, effectiveFmStereo, dcOffset);
+        var rdsState = _demodulator.RdsState;
         if (frames <= 0) return;
 
         _noiseReduction.Configure(
@@ -1108,6 +1313,16 @@ public sealed class SdrEngine : IDisposable
             autoNotchLevel);
         _noiseReduction.Process(_audioL.AsSpan(0, frames), _audioR.AsSpan(0, frames), frames);
 
+        if (mode is DemodMode.WFM or DemodMode.NFM)
+        {
+            _fmNoiseReduction.Configure(FmNoiseReductionPolicy.ToStrength(fmNoiseReductionPercent));
+            _fmNoiseReduction.Process(_audioL.AsSpan(0, frames), _audioR.AsSpan(0, frames), frames);
+        }
+        else
+        {
+            _fmNoiseReduction.Reset();
+        }
+
         double signalDbfs;
         lock (_statusLock)
         {
@@ -1115,6 +1330,7 @@ public sealed class SdrEngine : IDisposable
                 ? _signalDbfs + (rawSignalDbfs - _signalDbfs) * 0.6
                 : _signalDbfs + (rawSignalDbfs - _signalDbfs) * 0.12;
             _stereoLocked = stereoLocked;
+            _rdsState = rdsState;
             signalDbfs = _signalDbfs;
         }
 
@@ -1132,9 +1348,49 @@ public sealed class SdrEngine : IDisposable
             }
         }
 
+        _agc.TargetRms = AgcPolicy.NormalizeTargetPercent(agcTargetLevelPercent) / 100.0;
+        _agc.AttackMs = AgcPolicy.NormalizeAttackMs(agcAttackMs);
+        _agc.ReleaseMs = AgcPolicy.NormalizeReleaseMs(agcReleaseMs);
+        _agc.DecayMs = AgcPolicy.NormalizeDecayMs(agcDecayMs);
         _agc.Process(_audioL.AsSpan(0, frames), _audioR.AsSpan(0, frames), frames, squelchOpen && _squelchGain > 0.5, agcMode);
         _compressor.Configure(compressorEnabled, compressorThresholdDb, compressorRatio, compressorAttackMs, compressorReleaseMs);
         _compressor.Process(_audioL.AsSpan(0, frames), _audioR.AsSpan(0, frames), frames);
+
+        if (cwClearRequested)
+        {
+            _cwDecoder.Clear();
+        }
+
+        CwDecoderState cwState;
+        var cwDecoderApplicable = cwDecoderEnabled && mode is DemodMode.CW or DemodMode.NFM;
+        if (cwDecoderApplicable)
+        {
+            if (!_cwDecoderActive)
+            {
+                _cwDecoder.ResetSignal();
+                _cwDecoderActive = true;
+            }
+
+            _cwDecoder.Configure(cwPitchHz, cwDecoderWpm, cwDecoderThresholdPercent);
+            _cwDecoder.Process(_audioL.AsSpan(0, frames), frames);
+            cwState = _cwDecoder.Snapshot();
+        }
+        else
+        {
+            if (_cwDecoderActive)
+            {
+                _cwDecoder.ResetSignal();
+                _cwDecoderActive = false;
+            }
+
+            var snapshot = _cwDecoder.Snapshot();
+            cwState = snapshot with { Keyed = false, SignalPresent = false };
+        }
+
+        lock (_statusLock)
+        {
+            _cwState = cwState;
+        }
 
         for (var i = 0; i < frames; i++)
         {

@@ -10,12 +10,14 @@ public enum FmDeEmphasisMode
 /// <summary>
 /// Broadcast FM demodulator with 19 kHz pilot PLL and DSB-SC stereo matrix.
 /// Input is complex baseband at the channel rate; output is stereo MPX-decoded audio at the same rate.
+/// Also recovers the 57 kHz RDS/RBDS subcarrier from the composite baseband.
 /// </summary>
 public sealed class FmStereoDecoder
 {
     private const double TwoPi = 2.0 * Math.PI;
     private const double PilotFrequency = 19000.0;
     private const double NominalDeviation = 75000.0;
+    private const double StereoBlendRampWidth = 0.025;
 
     private readonly double _rate;
     private readonly BiquadCascade _pilotLowPassI;
@@ -25,6 +27,7 @@ public sealed class FmStereoDecoder
     private readonly BiquadCascade _differenceLowPass;
     private readonly OnePoleLowPass? _deEmphasisL;
     private readonly OnePoleLowPass? _deEmphasisR;
+    private readonly RdsDecoder _rdsDecoder;
     private readonly double _kp;
     private readonly double _ki;
     private readonly double _nominalPilotStep;
@@ -47,6 +50,7 @@ public sealed class FmStereoDecoder
         _pilotNotch = Biquad.Notch(PilotFrequency, rate, 8.0);
         _monoLowPass = BiquadCascade.ButterworthLowPass(4, 15000.0, rate);
         _differenceLowPass = BiquadCascade.ButterworthLowPass(4, 15000.0, rate);
+        _rdsDecoder = new RdsDecoder(rate);
 
         var deEmphasisMicroseconds = deEmphasis switch
         {
@@ -78,10 +82,24 @@ public sealed class FmStereoDecoder
 
     public double PilotAmplitude => _pilotAmplitude;
 
+    public double PilotLockThreshold { get; set; } = 0.015;
+
+    public double MaxStereoBlend { get; set; } = 1.0;
+
+    public RdsState RdsState => _rdsDecoder.State;
+
+    public void Configure(double pilotLockThreshold, double maxStereoBlend)
+    {
+        PilotLockThreshold = Math.Clamp(pilotLockThreshold, 0.001, 0.2);
+        MaxStereoBlend = Math.Clamp(maxStereoBlend, 0.0, 1.0);
+    }
+
     public void Process(ReadOnlySpan<float> inputI, ReadOnlySpan<float> inputQ, Span<float> outputL, Span<float> outputR, bool stereoEnabled = true)
     {
         var count = inputI.Length;
         var scale = _rate / (TwoPi * NominalDeviation);
+        var threshold = Math.Clamp(PilotLockThreshold, 0.001, 0.2);
+        var maxBlend = Math.Clamp(MaxStereoBlend, 0.0, 1.0);
 
         for (var n = 0; n < count; n++)
         {
@@ -103,17 +121,6 @@ public sealed class FmStereoDecoder
             _previousI = i;
             _previousQ = q;
 
-            if (!stereoEnabled)
-            {
-                var monoOnly = _monoLowPass.Process(_pilotNotch.Process((float)mpx));
-                outputL[n] = _deEmphasisL != null ? _deEmphasisL.Process(monoOnly) : monoOnly;
-                outputR[n] = _deEmphasisR != null ? _deEmphasisR.Process(monoOnly) : monoOnly;
-                _stereoBlend = 0.0;
-                _pilotAmplitude = 0.0;
-                StereoLocked = false;
-                continue;
-            }
-
             var samplePilotPhase = _pilotPhase;
             var cosPilot = Math.Cos(samplePilotPhase);
             var sinPilot = Math.Sin(samplePilotPhase);
@@ -128,14 +135,26 @@ public sealed class FmStereoDecoder
             if (_pilotPhase >= TwoPi) _pilotPhase -= TwoPi;
             else if (_pilotPhase < 0.0) _pilotPhase += TwoPi;
 
-            var amplitude = Math.Sqrt(mixI * mixI + mixQ * mixQ);
-            _pilotAmplitude += (amplitude - _pilotAmplitude) * 0.0005;
-            var targetBlend = Math.Clamp((_pilotAmplitude - 0.015) / 0.025, 0.0, 1.0);
-            _stereoBlend += (targetBlend - _stereoBlend) * 0.001;
-            StereoLocked = _stereoBlend > 0.5;
+            _rdsDecoder.ProcessSample((float)(mpx * Math.Cos(3.0 * samplePilotPhase)));
 
             var clean = _pilotNotch.Process((float)mpx);
             var mono = _monoLowPass.Process(clean);
+
+            if (!stereoEnabled)
+            {
+                _stereoBlend = 0.0;
+                _pilotAmplitude = 0.0;
+                StereoLocked = false;
+                outputL[n] = _deEmphasisL != null ? _deEmphasisL.Process(mono) : mono;
+                outputR[n] = _deEmphasisR != null ? _deEmphasisR.Process(mono) : mono;
+                continue;
+            }
+
+            var amplitude = Math.Sqrt(mixI * mixI + mixQ * mixQ);
+            _pilotAmplitude += (amplitude - _pilotAmplitude) * 0.0005;
+            var targetBlend = Math.Clamp((_pilotAmplitude - threshold) / StereoBlendRampWidth, 0.0, 1.0) * maxBlend;
+            _stereoBlend += (targetBlend - _stereoBlend) * 0.001;
+            StereoLocked = _stereoBlend > 0.5;
 
             var cosSubcarrier = (float)Math.Cos(2.0 * samplePilotPhase);
             var difference = _differenceLowPass.Process(clean * cosSubcarrier) * 20f;

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
@@ -46,8 +47,11 @@ public partial class MainWindow : Window
     private bool _initializing = true;
     private bool _updatingGainSlider;
     private bool _updatingBandwidthSlider;
-    private bool _updatingSsbOffset;
+    private bool _updatingSsbPassband;
+    private bool _updatingFmIfBandwidth;
+    private bool _updatingFmNr;
     private bool _updatingFmStereo;
+    private bool _updatingAgcSettings;
     private bool _updatingAutoMode;
     private bool _running;
     private bool _recording;
@@ -125,9 +129,28 @@ public partial class MainWindow : Window
     private bool _swapIq;
     private bool _fmStereoEnabled = true;
     private FmDeEmphasisMode _fmDeEmphasis = FmDeEmphasisMode.Us50;
+    private double _fmPilotLockThresholdPercent = FmStereoPolicy.DefaultPilotLockThresholdPercent;
+    private double _fmStereoBlendPercent = FmStereoPolicy.DefaultStereoBlendPercent;
     private double _ssbOffsetHz = 1500.0;
+    private double _ssbLowCutHz = SsbPassbandPolicy.DefaultLowCutHz;
+    private double _ssbHighCutHz = SsbPassbandPolicy.DefaultHighCutHz;
+    private double _fmNoiseReductionPercent = FmNoiseReductionPolicy.DefaultPercent;
+    private DemodMode _lastFmIfMode = DemodMode.WFM;
+    private double _cwPitchHz = CwPolicy.DefaultPitchHz;
+    private double _cwBandwidthHz = CwPolicy.DefaultBandwidthHz;
+    private bool _cwDecoderEnabled = true;
+    private double _cwWpm = CwPolicy.DefaultWpm;
+    private double _cwThresholdPercent = CwPolicy.DefaultThresholdPercent;
+    private bool _updatingCw;
+    private CwDecoderWindow? _cwDecoderWindow;
+    private bool _cwDecoderUserHidden;
+    private DemodMode _lastCwAutoMode = DemodMode.WFM;
     private bool _autoModeEnabled;
     private AgcMode _agcMode = AgcMode.Medium;
+    private double _agcTargetLevelPercent = AgcPolicy.DefaultTargetPercent;
+    private double _agcAttackMs = 25.0;
+    private double _agcReleaseMs = 300.0;
+    private double _agcDecayMs = 500.0;
     private bool _compressorEnabled;
     private double _compressorThresholdDb = -18.0;
     private double _compressorRatio = 4.0;
@@ -138,6 +161,10 @@ public partial class MainWindow : Window
     private Dictionary<string, double> _gainCalibration = new(StringComparer.OrdinalIgnoreCase);
     private string _gainCalibrationSummary = string.Empty;
     private double _lastSignalDbfs = -120.0;
+    private bool _autoNoiseFloorEnabled;
+    private bool _updatingAutoNoiseFloor;
+    private readonly NoiseFloorTracker _noiseFloorTracker = new();
+    private RdsState _rdsState = RdsState.Empty;
     private bool _nbEnabled;
     private double _nbLevel = 50.0;
     private bool _anlEnabled;
@@ -310,17 +337,41 @@ public partial class MainWindow : Window
         BiasTeeSwitch.IsEnabled = false;
         SwapIqSwitch.IsChecked = false;
         _fmStereoEnabled = true;
-        _ssbOffsetHz = 1500.0;
-        SsbOffsetSlider.Minimum = 0.5;
-        SsbOffsetSlider.Maximum = 5.0;
-        SsbOffsetSlider.Value = 1.5;
+        _fmPilotLockThresholdPercent = FmStereoPolicy.DefaultPilotLockThresholdPercent;
+        _fmStereoBlendPercent = FmStereoPolicy.DefaultStereoBlendPercent;
+        _ssbLowCutHz = SsbPassbandPolicy.DefaultLowCutHz;
+        _ssbHighCutHz = SsbPassbandPolicy.DefaultHighCutHz;
+        _ssbOffsetHz = SsbPassbandPolicy.CenterHz(_ssbLowCutHz, _ssbHighCutHz);
+        _updatingSsbPassband = true;
+        SsbLowCutSlider.Value = _ssbLowCutHz;
+        SsbHighCutSlider.Value = _ssbHighCutHz;
+        _updatingSsbPassband = false;
+        UpdateSsbPassbandLabels();
+        _fmNoiseReductionPercent = FmNoiseReductionPolicy.DefaultPercent;
+        FmNrSlider.Value = _fmNoiseReductionPercent;
+        UpdateFmNrLabel();
+        _cwPitchHz = CwPolicy.DefaultPitchHz;
+        _cwBandwidthHz = CwPolicy.DefaultBandwidthHz;
+        _cwDecoderEnabled = true;
+        _cwWpm = CwPolicy.DefaultWpm;
+        _cwThresholdPercent = CwPolicy.DefaultThresholdPercent;
+        _updatingCw = true;
+        CwPitchSlider.Value = _cwPitchHz;
+        _updatingCw = false;
+        UpdateCwPitchLabel();
         FmStereoSwitch.IsChecked = true;
         _fmDeEmphasis = FmDeEmphasisMode.Us50;
         DeEmphasisCombo.SelectedIndex = 0;
         _autoModeEnabled = false;
         AutoModeSwitch.IsChecked = false;
         _agcMode = AgcMode.Medium;
+        _agcTargetLevelPercent = AgcPolicy.DefaultTargetPercent;
+        _agcAttackMs = 25.0;
+        _agcReleaseMs = 300.0;
+        _agcDecayMs = 500.0;
         AgcCombo.SelectedIndex = 2;
+        UpdateAgcSettingsUi();
+        _rdsState = RdsState.Empty;
         _signalScaleSPoints = false;
         _signalMeterOffsetDb = 0.0;
         _gainCalibration.Clear();
@@ -336,6 +387,10 @@ public partial class MainWindow : Window
         WaterfallContrastSlider.Value = 1;
         WaterfallBrightnessSlider.Value = 0;
         WaterfallSensitivitySlider.Value = -100;
+        _autoNoiseFloorEnabled = false;
+        AutoNoiseFloorSwitch.IsChecked = false;
+        _noiseFloorTracker.Reset();
+        UpdateAutoNoiseFloorUi();
         _nbEnabled = false;
         _nbLevel = 50.0;
         _anlEnabled = false;
@@ -403,8 +458,10 @@ public partial class MainWindow : Window
         UpdateDeviceSerialPinUi();
 
         UpdateBandwidthLabel();
-        UpdateSsbOffsetUi();
+        UpdateSsbPassbandUi();
+        UpdateCwUi();
         UpdateFmStereoUi();
+        UpdateRdsUi();
         UpdateSquelchLabel();
         UpdateVolumeLabel();
         UpdatePpmLabel();
@@ -510,6 +567,7 @@ public partial class MainWindow : Window
 
         _shuttingDown = true;
         SaveSettings();
+        CloseCwDecoderWindowForShutdown();
         CloseDetachedWindowsForShutdown();
         _uiTimer.Stop();
         _ppmTimer.Stop();
@@ -1361,7 +1419,7 @@ public partial class MainWindow : Window
         AddDetachablePanel(new DetachablePanel("Hardware", "Hardware", "Hardware", HardwareCard, 380, 760, 340, 360, true));
         AddDetachablePanel(new DetachablePanel("BandPresets", "Band presets", "Band presets", BandPresetsCard, 360, 360, 320, 240, true));
         AddDetachablePanel(new DetachablePanel("BandScanner", "Band scanner", "Band scanner", BandScannerCard, 360, 260, 320, 240, true));
-        AddDetachablePanel(new DetachablePanel("DisplayControls", "Display controls", "Display controls", DisplayControlsPanel, 900, 220, 560, 240, true));
+        AddDetachablePanel(new DetachablePanel("DisplayControls", "Display controls", "Display controls", DisplayControlsPanel, 900, 280, 560, 260, true));
     }
 
     private void AddDetachablePanel(DetachablePanel panel)
@@ -1582,6 +1640,8 @@ public partial class MainWindow : Window
                 window.Hide();
             }
         }
+
+        UpdateCwDecoderWindowVisibility();
     }
 
     private void CloseDetachedWindowsForShutdown()
@@ -2185,13 +2245,23 @@ public partial class MainWindow : Window
     private void ExitFullScreenButton_Click(object sender, RoutedEventArgs e) => SetFullScreen(false);
 
     private static string FormatBandwidth(double bandwidthHz) =>
-        bandwidthHz >= 1000 ? $"{bandwidthHz / 1000.0:0.#} kHz" : $"{bandwidthHz:0} Hz";
+        bandwidthHz >= 1000 ? $"{bandwidthHz / 1000.0:0.##} kHz" : $"{bandwidthHz:0} Hz";
 
     private static string CurrentVersion
     {
         get
         {
-            var version = typeof(MainWindow).Assembly.GetName().Version;
+            var assembly = typeof(MainWindow).Assembly;
+            var informational = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+            if (!string.IsNullOrWhiteSpace(informational))
+            {
+                var text = informational.Trim();
+                var plus = text.IndexOf('+');
+                if (plus >= 0) text = text[..plus];
+                if (text.Length > 0) return text;
+            }
+
+            var version = assembly.GetName().Version;
             return version == null ? "1.0.0" : $"{version.Major}.{version.Minor}.{Math.Max(0, version.Build)}";
         }
     }
@@ -2352,6 +2422,7 @@ public partial class MainWindow : Window
         sb.AppendLine($"DC offset: {_dcOffsetMode}, applied I={FormatSignedDcOffset(_dcOffsetAppliedI)} Q={FormatSignedDcOffset(_dcOffsetAppliedQ)} codes, manual I={FormatSignedDcOffset(_dcOffsetManualI)} Q={FormatSignedDcOffset(_dcOffsetManualQ)}");
         sb.AppendLine($"Clock source: {_clockSource}");
         sb.AppendLine($"AGC: {_agcMode}");
+        sb.AppendLine($"AGC settings: target={_agcTargetLevelPercent.ToString("0.#", CultureInfo.InvariantCulture)}% attack={_agcAttackMs.ToString("0.#", CultureInfo.InvariantCulture)} ms release={_agcReleaseMs.ToString("0.#", CultureInfo.InvariantCulture)} ms decay={_agcDecayMs.ToString("0.#", CultureInfo.InvariantCulture)} ms");
         sb.AppendLine($"Compressor: {_compressorEnabled} threshold={_compressorThresholdDb:0.0} dB ratio={_compressorRatio:0.0}:1 attack={_compressorAttackMs:0.0} ms release={_compressorReleaseMs:0} ms");
         sb.AppendLine($"De-emphasis: {_fmDeEmphasis}");
         sb.AppendLine($"Audio device: {_selectedAudioDeviceId ?? "system default"}");
@@ -2360,7 +2431,14 @@ public partial class MainWindow : Window
         sb.AppendLine($"PPM: {_ppm}");
         sb.AppendLine($"Gain: auto={_gainAuto}, tenthDb={_gainTenthDb}");
         sb.AppendLine($"RTL AGC: {_rtlAgc}, Bias-T: {_biasTee}, Swap I/Q: {_swapIq}");
-        sb.AppendLine($"FM stereo: {_fmStereoEnabled}, SSB offset: {_ssbOffsetHz:0} Hz");
+        sb.AppendLine($"FM stereo: {_fmStereoEnabled}, pilot threshold={_fmPilotLockThresholdPercent.ToString("0.0#", CultureInfo.InvariantCulture)}%, blend={_fmStereoBlendPercent.ToString("0", CultureInfo.InvariantCulture)}%, SSB offset: {_ssbOffsetHz:0} Hz");
+        var cwWindowText = _cwDecoderWindow?.IsVisible == true ? "visible" : "hidden";
+        sb.AppendLine($"CW: pitch={_cwPitchHz.ToString("0", CultureInfo.InvariantCulture)} Hz, bandwidth={_cwBandwidthHz.ToString("0", CultureInfo.InvariantCulture)} Hz, decoder={(_cwDecoderEnabled ? "on" : "off")}, WPM={_cwWpm.ToString("0", CultureInfo.InvariantCulture)}, threshold={_cwThresholdPercent.ToString("0", CultureInfo.InvariantCulture)}%, window={cwWindowText}");
+        sb.AppendLine($"SSB passband: low={_ssbLowCutHz.ToString("0", CultureInfo.InvariantCulture)} Hz, high={_ssbHighCutHz.ToString("0", CultureInfo.InvariantCulture)} Hz, width={(_ssbHighCutHz - _ssbLowCutHz).ToString("0", CultureInfo.InvariantCulture)} Hz");
+        sb.AppendLine($"FM IF bandwidth: {_currentBandwidth:0} Hz, FM noise reduction: {_fmNoiseReductionPercent.ToString("0", CultureInfo.InvariantCulture)}%");
+        sb.AppendLine($"Auto noise floor: enabled={_autoNoiseFloorEnabled}, noiseFloor={_noiseFloorTracker.NoiseFloorDb:0.0} dBFS, reference={_noiseFloorTracker.ReferenceFloorDb:0} dB");
+        var rds = _rdsState;
+        sb.AppendLine($"RDS: synced={rds.Synced}, PI=0x{rds.PiCode:X4}, station={rds.ProgramService}, PTY={rds.ProgramType} {rds.ProgramTypeName}, clock={(rds.Clock.HasValue ? rds.Clock.Value.ToString("yyyy-MM-dd HH:mm zzz", CultureInfo.InvariantCulture) : "none")}, radiotext={rds.RadioText}, groups={rds.GroupsDecoded}");
         sb.AppendLine($"Noise reduction: NB={_nbEnabled}/{_nbLevel:0} ANL={_anlEnabled}/{_anlLevel:0} Notch={_notchEnabled}/{_notchFrequencyHz:0} AutoNotch={_autoNotchEnabled}/{_autoNotchLevel:0}");
         var calibrationBand = GetActiveCalibrationBand();
         var calibrationCorrection = calibrationBand == null ? 0.0 : GainCalibrationStore.GetCorrection(_gainCalibration, calibrationBand.Name);
@@ -2526,7 +2604,22 @@ public partial class MainWindow : Window
             _currentVfo = Math.Clamp(settings.VfoFrequencyHz, MinFrequency, MaxFrequency);
             _currentCenter = _currentVfo;
             _currentMode = settings.Mode;
-            _currentBandwidth = Math.Clamp(settings.BandwidthHz, 500.0, 300000.0);
+            var ssbCuts = SsbPassbandPolicy.Normalize(settings.SsbLowCutHz, settings.SsbHighCutHz);
+            _ssbLowCutHz = ssbCuts.LowCutHz;
+            _ssbHighCutHz = ssbCuts.HighCutHz;
+            _ssbOffsetHz = (_ssbLowCutHz + _ssbHighCutHz) * 0.5;
+            _fmNoiseReductionPercent = FmNoiseReductionPolicy.NormalizePercent(settings.FmNoiseReductionPercent);
+            _cwPitchHz = CwPolicy.NormalizePitchHz(settings.CwPitchHz);
+            _cwBandwidthHz = CwPolicy.NormalizeBandwidthHz(settings.CwBandwidthHz);
+            _cwDecoderEnabled = settings.CwDecoderEnabled;
+            _cwWpm = CwPolicy.NormalizeWpm(settings.CwDecoderWpm);
+            _cwThresholdPercent = CwPolicy.NormalizeThresholdPercent(settings.CwDecoderThresholdPercent);
+            _currentBandwidth = _currentMode == DemodMode.CW
+                ? CwPolicy.NormalizeBandwidthHz(settings.BandwidthHz)
+                : _currentMode is DemodMode.USB or DemodMode.LSB
+                    ? _ssbHighCutHz - _ssbLowCutHz
+                    : Math.Clamp(settings.BandwidthHz, 500.0, 300000.0);
+            if (_currentMode == DemodMode.CW) _cwBandwidthHz = _currentBandwidth;
             _bandPresets = BandPlanStore.Parse(settings.BandPlan);
             BuildBandButtons();
             _currentBand = _bandPresets[Math.Clamp(settings.BandIndex, 0, _bandPresets.Count - 1)];
@@ -2559,8 +2652,19 @@ public partial class MainWindow : Window
             RebuildScanSources();
             UpdateScanInfo();
             SetModeRadio(_currentMode);
-            var targetKHz = SetBandwidthUiForMode(_currentMode, _currentBandwidth);
-            _currentBandwidth = targetKHz * 1000.0;
+            if (_currentMode is DemodMode.USB or DemodMode.LSB)
+            {
+                _currentBandwidth = _ssbHighCutHz - _ssbLowCutHz;
+                Display.BandwidthHz = _currentBandwidth;
+            }
+            else
+            {
+                var targetKHz = SetBandwidthUiForMode(_currentMode, _currentBandwidth);
+                _currentBandwidth = targetKHz * 1000.0;
+                Display.BandwidthHz = _currentBandwidth;
+            }
+
+            UpdateBandwidthLabel();
             SetStepCombo(settings.StepHz);
             UpdateScanInfo();
 
@@ -2605,8 +2709,22 @@ public partial class MainWindow : Window
                 _ => 0,
             };
 
-            _ssbOffsetHz = Math.Clamp(settings.SsbOffsetHz, 100.0, 10000.0);
-            SsbOffsetSlider.Value = Math.Clamp(_ssbOffsetHz / 1000.0, SsbOffsetSlider.Minimum, SsbOffsetSlider.Maximum);
+            _fmPilotLockThresholdPercent = FmStereoPolicy.NormalizePilotLockThresholdPercent(settings.FmPilotLockThresholdPercent);
+            _fmStereoBlendPercent = FmStereoPolicy.NormalizeStereoBlendPercent(settings.FmStereoBlendPercent);
+
+            _updatingSsbPassband = true;
+            SsbLowCutSlider.Value = _ssbLowCutHz;
+            SsbHighCutSlider.Value = _ssbHighCutHz;
+            _updatingSsbPassband = false;
+            UpdateSsbPassbandLabels();
+            _updatingFmNr = true;
+            FmNrSlider.Value = Math.Clamp(_fmNoiseReductionPercent, FmNrSlider.Minimum, FmNrSlider.Maximum);
+            _updatingFmNr = false;
+            UpdateFmNrLabel();
+            _updatingCw = true;
+            CwPitchSlider.Value = _cwPitchHz;
+            _updatingCw = false;
+            UpdateCwPitchLabel();
 
             _autoModeEnabled = settings.AutoModeEnabled;
             AutoModeSwitch.IsChecked = _autoModeEnabled;
@@ -2620,6 +2738,10 @@ public partial class MainWindow : Window
                 AgcMode.Slow => 3,
                 _ => 2,
             };
+            _agcTargetLevelPercent = AgcPolicy.NormalizeTargetPercent(settings.AgcTargetLevelPercent);
+            _agcAttackMs = AgcPolicy.NormalizeAttackMs(settings.AgcAttackMs);
+            _agcReleaseMs = AgcPolicy.NormalizeReleaseMs(settings.AgcReleaseMs);
+            _agcDecayMs = AgcPolicy.NormalizeDecayMs(settings.AgcDecayMs);
 
             _compressorEnabled = settings.CompressorEnabled;
             _compressorThresholdDb = Math.Clamp(settings.CompressorThresholdDb, -60.0, 0.0);
@@ -2722,6 +2844,10 @@ public partial class MainWindow : Window
             WaterfallContrastSlider.Value = Math.Clamp(settings.WaterfallContrast, 0.5, 2.0);
             WaterfallBrightnessSlider.Value = Math.Clamp(settings.WaterfallBrightness, -100.0, 100.0);
             WaterfallSensitivitySlider.Value = Math.Clamp(settings.WaterfallSensitivity, -100.0, -10.0);
+            _autoNoiseFloorEnabled = settings.AutoNoiseFloorEnabled;
+            AutoNoiseFloorSwitch.IsChecked = _autoNoiseFloorEnabled;
+            _noiseFloorTracker.Reset();
+            UpdateAutoNoiseFloorUi();
             ApplyDisplayAppearance();
 
             var workArea = SystemParameters.WorkArea;
@@ -2740,8 +2866,12 @@ public partial class MainWindow : Window
 
             Topmost = settings.AlwaysOnTop;
 
-            UpdateSsbOffsetUi();
+            UpdateSsbPassbandUi();
+            UpdateCwUi();
             UpdateFmStereoUi();
+            UpdateAgcSettingsUi();
+            _rdsState = RdsState.Empty;
+            UpdateRdsUi();
             UpdateFrequencyReadouts(_currentCenter, _currentVfo);
             UpdateSpectrumInfo();
             UpdateSignalDisplay(_lastSignalDbfs);
@@ -2854,9 +2984,23 @@ public partial class MainWindow : Window
                 SwapIq = _swapIq,
                 FmStereoEnabled = _fmStereoEnabled,
                 FmDeEmphasis = _fmDeEmphasis,
+                FmPilotLockThresholdPercent = _fmPilotLockThresholdPercent,
+                FmStereoBlendPercent = _fmStereoBlendPercent,
                 SsbOffsetHz = _ssbOffsetHz,
+                SsbLowCutHz = _ssbLowCutHz,
+                SsbHighCutHz = _ssbHighCutHz,
+                FmNoiseReductionPercent = _fmNoiseReductionPercent,
+                CwPitchHz = _cwPitchHz,
+                CwBandwidthHz = _cwBandwidthHz,
+                CwDecoderEnabled = _cwDecoderEnabled,
+                CwDecoderWpm = _cwWpm,
+                CwDecoderThresholdPercent = _cwThresholdPercent,
                 AutoModeEnabled = _autoModeEnabled,
                 AgcMode = _agcMode,
+                AgcTargetLevelPercent = _agcTargetLevelPercent,
+                AgcAttackMs = _agcAttackMs,
+                AgcReleaseMs = _agcReleaseMs,
+                AgcDecayMs = _agcDecayMs,
                 CompressorEnabled = _compressorEnabled,
                 CompressorThresholdDb = _compressorThresholdDb,
                 CompressorRatio = _compressorRatio,
@@ -2895,6 +3039,7 @@ public partial class MainWindow : Window
                 WaterfallContrast = WaterfallContrastSlider.Value,
                 WaterfallBrightness = WaterfallBrightnessSlider.Value,
                 WaterfallSensitivity = WaterfallSensitivitySlider.Value,
+                AutoNoiseFloorEnabled = _autoNoiseFloorEnabled,
                 WindowWidth = width,
                 WindowHeight = height,
                 WindowMaximized = maximized,
@@ -3067,7 +3212,6 @@ public partial class MainWindow : Window
             DeviceOpenRetries = _deviceOpenRetries,
             DeviceOpenTimeoutMs = _deviceOpenTimeoutMs,
             ClockSource = _clockSource,
-            AgcMode = _agcMode,
             CompressorEnabled = _compressorEnabled,
             CompressorThresholdDb = _compressorThresholdDb,
             CompressorRatio = _compressorRatio,
@@ -3081,8 +3225,22 @@ public partial class MainWindow : Window
             DcOffsetManualQ = _dcOffsetManualQ,
             FmStereoEnabled = _fmStereoEnabled,
             FmDeEmphasis = _fmDeEmphasis,
+            FmPilotLockThresholdPercent = _fmPilotLockThresholdPercent,
+            FmStereoBlendPercent = _fmStereoBlendPercent,
             SsbOffsetHz = _ssbOffsetHz,
+            SsbLowCutHz = _ssbLowCutHz,
+            SsbHighCutHz = _ssbHighCutHz,
+            FmNoiseReductionPercent = _fmNoiseReductionPercent,
+            CwPitchHz = _cwPitchHz,
+            CwDecoderEnabled = _cwDecoderEnabled,
+            CwDecoderWpm = _cwWpm,
+            CwDecoderThresholdPercent = _cwThresholdPercent,
             AutoModeEnabled = _autoModeEnabled,
+            AgcMode = _agcMode,
+            AgcTargetLevelPercent = _agcTargetLevelPercent,
+            AgcAttackMs = _agcAttackMs,
+            AgcReleaseMs = _agcReleaseMs,
+            AgcDecayMs = _agcDecayMs,
             NbEnabled = _nbEnabled,
             NbLevel = _nbLevel,
             AnlEnabled = _anlEnabled,
@@ -3131,7 +3289,16 @@ public partial class MainWindow : Window
         _swapIq = status.SwapIq;
         _fmStereoEnabled = status.FmStereoEnabled;
         _fmDeEmphasis = status.FmDeEmphasis;
+        _fmPilotLockThresholdPercent = status.FmPilotLockThresholdPercent;
+        _fmStereoBlendPercent = status.FmStereoBlendPercent;
         _ssbOffsetHz = status.SsbOffsetHz;
+        _ssbLowCutHz = status.SsbLowCutHz;
+        _ssbHighCutHz = status.SsbHighCutHz;
+        _fmNoiseReductionPercent = status.FmNoiseReductionPercent;
+        _cwPitchHz = status.CwPitchHz;
+        _cwDecoderEnabled = status.CwDecoderEnabled;
+        _cwWpm = status.CwDecoderWpm;
+        _cwThresholdPercent = status.CwDecoderThresholdPercent;
         _autoModeEnabled = status.AutoModeEnabled;
         _rtlAgcSupported = status.RtlAgcSupported;
         _directSamplingMode = status.DirectSampling;
@@ -3139,6 +3306,11 @@ public partial class MainWindow : Window
         _clockSources = status.ClockSources;
         _clockSource = string.IsNullOrWhiteSpace(status.ClockSource) ? "Internal" : status.ClockSource;
         _agcMode = status.AgcMode;
+        _agcTargetLevelPercent = status.AgcTargetLevelPercent;
+        _agcAttackMs = status.AgcAttackMs;
+        _agcReleaseMs = status.AgcReleaseMs;
+        _agcDecayMs = status.AgcDecayMs;
+        _rdsState = status.RdsState;
         _compressorEnabled = status.CompressorEnabled;
         _compressorThresholdDb = status.CompressorThresholdDb;
         _compressorRatio = status.CompressorRatio;
@@ -3189,7 +3361,19 @@ public partial class MainWindow : Window
         OffsetTuningSwitch.IsChecked = _offsetTuningEnabled;
         OffsetTuningSlider.Value = Math.Clamp(_offsetTuningHz / 1000.0, OffsetTuningSlider.Minimum, OffsetTuningSlider.Maximum);
         SwapIqSwitch.IsChecked = _swapIq;
-        SsbOffsetSlider.Value = Math.Clamp(_ssbOffsetHz / 1000.0, SsbOffsetSlider.Minimum, SsbOffsetSlider.Maximum);
+        _updatingSsbPassband = true;
+        SsbLowCutSlider.Value = _ssbLowCutHz;
+        SsbHighCutSlider.Value = _ssbHighCutHz;
+        _updatingSsbPassband = false;
+        UpdateSsbPassbandLabels();
+        _updatingFmNr = true;
+        FmNrSlider.Value = Math.Clamp(_fmNoiseReductionPercent, FmNrSlider.Minimum, FmNrSlider.Maximum);
+        _updatingFmNr = false;
+        UpdateFmNrLabel();
+        _updatingCw = true;
+        CwPitchSlider.Value = _cwPitchHz;
+        _updatingCw = false;
+        UpdateCwPitchLabel();
         FmStereoSwitch.IsChecked = _fmStereoEnabled;
         DeEmphasisCombo.SelectedIndex = _fmDeEmphasis switch
         {
@@ -3217,8 +3401,11 @@ public partial class MainWindow : Window
         TunerBadgeText.Text = ShortTunerName(status.TunerName);
         TunerInfoText.Text = $"Tuner: {status.TunerName} · {status.TunerGainsTenthDb.Length} gain steps";
         UpdateGainUi();
-        UpdateSsbOffsetUi();
+        UpdateSsbPassbandUi();
+        UpdateCwUi();
         UpdateFmStereoUi();
+        UpdateAgcSettingsUi();
+        UpdateRdsUi();
         UpdateFrequencyReadouts(_currentCenter, _currentVfo);
         UpdateSpectrumInfo();
         ClearSpectrumHistory();
@@ -3252,6 +3439,10 @@ public partial class MainWindow : Window
 
         _engine.Stop();
         _running = false;
+        _rdsState = RdsState.Empty;
+        UpdateRdsUi();
+        _cwDecoderWindow?.ClearDecodedText();
+        _cwDecoderWindow?.UpdateDecoded(string.Empty, false, false, 0, _cwDecoderEnabled);
 
         _initializing = true;
         RecordToggle.IsChecked = false;
@@ -3459,6 +3650,17 @@ public partial class MainWindow : Window
 
         UpdateSignalDisplay(status.SignalDbfs);
         UpdateStereoIndicator(status.StereoLocked);
+        if (!ReferenceEquals(_rdsState, status.RdsState))
+        {
+            _rdsState = status.RdsState;
+            UpdateRdsUi();
+        }
+
+        if (_cwDecoderWindow != null)
+        {
+            var cw = status.CwState;
+            _cwDecoderWindow.UpdateDecoded(cw.Text, cw.Keyed, cw.SignalPresent, cw.CharactersDecoded, status.CwDecoderEnabled);
+        }
 
         if (!status.AudioAvailable && !_audioErrorShown)
         {
@@ -3498,6 +3700,7 @@ public partial class MainWindow : Window
 
             Display.UpdateFrame(_displaySpectrum, _peakSpectrum);
             if (_scanAutoThreshold) UpdateAutoThresholdEstimate();
+            if (_autoNoiseFloorEnabled) UpdateAutoNoiseFloor();
         }
 
         if (_scanning)
@@ -3844,6 +4047,7 @@ public partial class MainWindow : Window
             case DemodMode.AM: ModeAm.IsChecked = true; break;
             case DemodMode.USB: ModeUsb.IsChecked = true; break;
             case DemodMode.LSB: ModeLsb.IsChecked = true; break;
+            case DemodMode.CW: ModeCw.IsChecked = true; break;
         }
     }
 
@@ -3859,12 +4063,35 @@ public partial class MainWindow : Window
 
     private void ConfigureBandwidthForMode(DemodMode mode, double? explicitBandwidthHz)
     {
-        var targetKHz = SetBandwidthUiForMode(mode, explicitBandwidthHz);
-        _currentBandwidth = targetKHz * 1000.0;
-        UpdateBandwidthLabel();
-        Display.BandwidthHz = _currentBandwidth;
-        _engine.SetMode(mode, _currentBandwidth);
-        UpdateSsbOffsetUi();
+        if (mode is DemodMode.USB or DemodMode.LSB)
+        {
+            var cuts = SsbPassbandPolicy.Normalize(_ssbLowCutHz, _ssbHighCutHz);
+            _ssbLowCutHz = cuts.LowCutHz;
+            _ssbHighCutHz = cuts.HighCutHz;
+            _ssbOffsetHz = (_ssbLowCutHz + _ssbHighCutHz) * 0.5;
+            _currentBandwidth = _ssbHighCutHz - _ssbLowCutHz;
+            UpdateBandwidthLabel();
+            Display.BandwidthHz = _currentBandwidth;
+            _engine.SetSsbPassband(_ssbLowCutHz, _ssbHighCutHz);
+            _engine.SetMode(mode, _currentBandwidth);
+        }
+        else
+        {
+            if (mode == DemodMode.CW && !explicitBandwidthHz.HasValue)
+            {
+                explicitBandwidthHz = _cwBandwidthHz;
+            }
+
+            var targetKHz = SetBandwidthUiForMode(mode, explicitBandwidthHz);
+            _currentBandwidth = targetKHz * 1000.0;
+            if (mode == DemodMode.CW) _cwBandwidthHz = _currentBandwidth;
+            UpdateBandwidthLabel();
+            Display.BandwidthHz = _currentBandwidth;
+            _engine.SetMode(mode, _currentBandwidth);
+        }
+
+        UpdateSsbPassbandUi();
+        UpdateCwUi();
         UpdateFmStereoUi();
     }
 
@@ -3875,6 +4102,7 @@ public partial class MainWindow : Window
             DemodMode.WFM => (100.0, 250.0, 200.0),
             DemodMode.NFM => (5.0, 25.0, 12.5),
             DemodMode.AM => (4.0, 20.0, 10.0),
+            DemodMode.CW => (CwPolicy.MinBandwidthHz / 1000.0, CwPolicy.MaxBandwidthHz / 1000.0, CwPolicy.DefaultBandwidthHz / 1000.0),
             _ => (1.0, 6.0, 2.4),
         };
 
@@ -3885,6 +4113,8 @@ public partial class MainWindow : Window
         _updatingBandwidthSlider = true;
         BandwidthSlider.Minimum = minKHz;
         BandwidthSlider.Maximum = maxKHz;
+        BandwidthSlider.SmallChange = mode == DemodMode.CW ? 0.01 : 1.0;
+        BandwidthSlider.LargeChange = mode == DemodMode.CW ? 0.1 : 10.0;
         BandwidthSlider.Value = targetKHz;
         _updatingBandwidthSlider = false;
         return targetKHz;
@@ -3893,16 +4123,33 @@ public partial class MainWindow : Window
     private void ApplyDetectedMode(DemodMode mode, double bandwidthHz)
     {
         _currentMode = mode;
-        var targetKHz = SetBandwidthUiForMode(mode, bandwidthHz);
-        _currentBandwidth = targetKHz * 1000.0;
-        UpdateBandwidthLabel();
-        Display.BandwidthHz = _currentBandwidth;
+        if (mode is DemodMode.USB or DemodMode.LSB)
+        {
+            var cuts = SsbPassbandPolicy.Normalize(_ssbLowCutHz, _ssbHighCutHz);
+            _ssbLowCutHz = cuts.LowCutHz;
+            _ssbHighCutHz = cuts.HighCutHz;
+            _ssbOffsetHz = (_ssbLowCutHz + _ssbHighCutHz) * 0.5;
+            _currentBandwidth = _ssbHighCutHz - _ssbLowCutHz;
+            UpdateBandwidthLabel();
+            Display.BandwidthHz = _currentBandwidth;
+            _engine.SetSsbPassband(_ssbLowCutHz, _ssbHighCutHz);
+            _engine.SetMode(mode, _currentBandwidth);
+        }
+        else
+        {
+            var targetKHz = SetBandwidthUiForMode(mode, bandwidthHz);
+            _currentBandwidth = targetKHz * 1000.0;
+            if (mode == DemodMode.CW) _cwBandwidthHz = _currentBandwidth;
+            UpdateBandwidthLabel();
+            Display.BandwidthHz = _currentBandwidth;
+        }
 
         _initializing = true;
         SetModeRadio(mode);
         _initializing = false;
 
-        UpdateSsbOffsetUi();
+        UpdateSsbPassbandUi();
+        UpdateCwUi();
         UpdateFmStereoUi();
         ShowToast($"Auto mode: {mode} · {BandwidthValue.Text}");
     }
@@ -3912,10 +4159,12 @@ public partial class MainWindow : Window
         if (_initializing || _updatingBandwidthSlider || _autoModeEnabled) return;
         StopScan(found: false);
         _currentBandwidth = BandwidthSlider.Value * 1000.0;
+        if (_currentMode == DemodMode.CW) _cwBandwidthHz = _currentBandwidth;
         UpdateBandwidthLabel();
         Display.BandwidthHz = _currentBandwidth;
         _engine.SetMode(_currentMode, _currentBandwidth);
-        UpdateSsbOffsetUi();
+        UpdateFmIfBandwidthUi();
+        UpdateCwUi();
     }
 
     private void UpdateAutoModeUi()
@@ -3929,7 +4178,9 @@ public partial class MainWindow : Window
         ModeAm.IsEnabled = manual;
         ModeUsb.IsEnabled = manual;
         ModeLsb.IsEnabled = manual;
+        ModeCw.IsEnabled = manual;
         BandwidthSlider.IsEnabled = manual;
+        FmIfBandwidthCombo.IsEnabled = manual;
         _updatingAutoMode = false;
     }
 
@@ -3946,41 +4197,74 @@ public partial class MainWindow : Window
         ShowToast(_autoModeEnabled ? "Auto mode enabled — detecting waveform" : "Auto mode disabled — manual mode");
     }
 
-    private void UpdateSsbOffsetUi()
+    private void UpdateSsbPassbandUi()
     {
         var isSsb = _currentMode is DemodMode.USB or DemodMode.LSB;
-        SsbOffsetPanel.Visibility = isSsb ? Visibility.Visible : Visibility.Collapsed;
+        BandwidthPanel.Visibility = isSsb ? Visibility.Collapsed : Visibility.Visible;
+        SsbPassbandPanel.Visibility = isSsb ? Visibility.Visible : Visibility.Collapsed;
         if (!isSsb) return;
 
-        var minKHz = Math.Max(0.5, _currentBandwidth / 2000.0);
-        var clamped = Math.Clamp(_ssbOffsetHz, minKHz * 1000.0, 5000.0);
-        var changed = Math.Abs(clamped - _ssbOffsetHz) > 0.01;
-        _ssbOffsetHz = clamped;
+        var normalized = SsbPassbandPolicy.Normalize(_ssbLowCutHz, _ssbHighCutHz);
+        var changed = Math.Abs(normalized.LowCutHz - _ssbLowCutHz) > 0.01 ||
+                      Math.Abs(normalized.HighCutHz - _ssbHighCutHz) > 0.01;
+        _ssbLowCutHz = normalized.LowCutHz;
+        _ssbHighCutHz = normalized.HighCutHz;
+        _ssbOffsetHz = (_ssbLowCutHz + _ssbHighCutHz) * 0.5;
 
-        _updatingSsbOffset = true;
-        SsbOffsetSlider.Minimum = minKHz;
-        SsbOffsetSlider.Maximum = 5.0;
-        SsbOffsetSlider.Value = _ssbOffsetHz / 1000.0;
-        _updatingSsbOffset = false;
-
-        UpdateSsbOffsetLabel();
+        _updatingSsbPassband = true;
+        SsbLowCutSlider.Value = _ssbLowCutHz;
+        SsbHighCutSlider.Value = _ssbHighCutHz;
+        _updatingSsbPassband = false;
+        UpdateSsbPassbandLabels();
         if (changed && _running)
         {
-            _engine.SetSsbOffset(_ssbOffsetHz);
+            _engine.SetSsbPassband(_ssbLowCutHz, _ssbHighCutHz);
         }
     }
 
-    private void SsbOffsetSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    private void UpdateSsbPassbandLabels()
     {
-        if (_initializing || _updatingSsbOffset) return;
-        _ssbOffsetHz = SsbOffsetSlider.Value * 1000.0;
-        UpdateSsbOffsetLabel();
-        _engine.SetSsbOffset(_ssbOffsetHz);
+        SsbLowCutValue.Text = FormatBandwidth(_ssbLowCutHz);
+        SsbHighCutValue.Text = FormatBandwidth(_ssbHighCutHz);
+        SsbPassbandValue.Text = $"{_ssbLowCutHz:0}-{_ssbHighCutHz:0} Hz";
     }
 
-    private void UpdateSsbOffsetLabel()
+    private void ApplySsbPassband(double lowCutHz, double highCutHz)
     {
-        SsbOffsetValue.Text = $"{_ssbOffsetHz / 1000.0:0.0#} kHz";
+        var normalized = SsbPassbandPolicy.Normalize(lowCutHz, highCutHz);
+        _ssbLowCutHz = normalized.LowCutHz;
+        _ssbHighCutHz = normalized.HighCutHz;
+        _ssbOffsetHz = (_ssbLowCutHz + _ssbHighCutHz) * 0.5;
+        _currentBandwidth = _ssbHighCutHz - _ssbLowCutHz;
+
+        _updatingSsbPassband = true;
+        SsbLowCutSlider.Value = _ssbLowCutHz;
+        SsbHighCutSlider.Value = _ssbHighCutHz;
+        _updatingSsbPassband = false;
+        UpdateSsbPassbandLabels();
+        UpdateBandwidthLabel();
+        Display.BandwidthHz = _currentBandwidth;
+        if (_running)
+        {
+            _engine.SetSsbPassband(_ssbLowCutHz, _ssbHighCutHz);
+        }
+    }
+
+    private void SsbLowCutSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_initializing || _updatingSsbPassband) return;
+        var low = Math.Clamp(SsbLowCutSlider.Value, SsbPassbandPolicy.MinLowCutHz, SsbPassbandPolicy.MaxLowCutHz);
+        var high = Math.Max(_ssbHighCutHz, low + SsbPassbandPolicy.MinWidthHz);
+        ApplySsbPassband(low, high);
+    }
+
+    private void SsbHighCutSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_initializing || _updatingSsbPassband) return;
+        var high = Math.Clamp(SsbHighCutSlider.Value, SsbPassbandPolicy.MinHighCutHz, SsbPassbandPolicy.MaxHighCutHz);
+        var low = Math.Clamp(Math.Min(_ssbLowCutHz, high - SsbPassbandPolicy.MinWidthHz),
+            SsbPassbandPolicy.MinLowCutHz, SsbPassbandPolicy.MaxLowCutHz);
+        ApplySsbPassband(low, high);
     }
 
     private void AutoTuneButton_Click(object sender, RoutedEventArgs e)
@@ -3992,16 +4276,280 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (_engine.TryAutoTuneSsbOffset(out var offsetHz))
+        if (_engine.TryAutoTuneSsbPassband(out var lowCutHz, out var highCutHz))
         {
-            _ssbOffsetHz = offsetHz;
-            UpdateSsbOffsetUi();
-            ShowToast($"SSB offset auto-tuned to {_ssbOffsetHz / 1000.0:0.0#} kHz");
+            ApplySsbPassband(lowCutHz, highCutHz);
+            ShowToast($"SSB passband auto-tuned to {_ssbLowCutHz:0}-{_ssbHighCutHz:0} Hz");
         }
         else
         {
             ShowToast("No SSB signal found to auto-tune.", error: true);
         }
+    }
+
+    private void UpdateFmIfBandwidthUi()
+    {
+        var isFm = _currentMode is DemodMode.WFM or DemodMode.NFM;
+        FmIfBandwidthPanel.Visibility = isFm ? Visibility.Visible : Visibility.Collapsed;
+        if (!isFm)
+        {
+            _lastFmIfMode = _currentMode;
+            return;
+        }
+
+        _updatingFmIfBandwidth = true;
+        if (_lastFmIfMode != _currentMode || FmIfBandwidthCombo.Items.Count == 0)
+        {
+            _lastFmIfMode = _currentMode;
+            FmIfBandwidthCombo.Items.Clear();
+            foreach (var preset in FmIfBandwidthPolicy.PresetsFor(_currentMode))
+            {
+                FmIfBandwidthCombo.Items.Add(new ComboBoxItem
+                {
+                    Content = FmIfBandwidthPolicy.FormatPreset(preset),
+                    Tag = preset.ToString("0.###", CultureInfo.InvariantCulture),
+                });
+            }
+
+            FmIfBandwidthCombo.Items.Add(new ComboBoxItem { Content = "Custom", Tag = "custom" });
+        }
+
+        ComboBoxItem? selected = null;
+        ComboBoxItem? custom = null;
+        foreach (var entry in FmIfBandwidthCombo.Items)
+        {
+            if (entry is not ComboBoxItem item) continue;
+            if (item.Tag is not string tag) continue;
+            if (tag == "custom")
+            {
+                custom = item;
+                continue;
+            }
+
+            if (double.TryParse(tag, NumberStyles.Float, CultureInfo.InvariantCulture, out var presetHz) &&
+                Math.Abs(presetHz - _currentBandwidth) < 1.0)
+            {
+                selected = item;
+            }
+        }
+
+        FmIfBandwidthCombo.SelectedItem = selected ?? custom;
+        _updatingFmIfBandwidth = false;
+    }
+
+    private void FmIfBandwidthCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing || _updatingFmIfBandwidth || _autoModeEnabled) return;
+        if (_currentMode is not (DemodMode.WFM or DemodMode.NFM)) return;
+        if (FmIfBandwidthCombo.SelectedItem is not ComboBoxItem { Tag: string tag }) return;
+        if (tag == "custom") return;
+        if (!double.TryParse(tag, NumberStyles.Float, CultureInfo.InvariantCulture, out var bandwidthHz)) return;
+
+        _currentBandwidth = bandwidthHz;
+        _updatingBandwidthSlider = true;
+        BandwidthSlider.Value = Math.Clamp(bandwidthHz / 1000.0, BandwidthSlider.Minimum, BandwidthSlider.Maximum);
+        _updatingBandwidthSlider = false;
+        UpdateBandwidthLabel();
+        Display.BandwidthHz = _currentBandwidth;
+        _engine.SetMode(_currentMode, _currentBandwidth);
+        UpdateFmStereoUi();
+        ShowToast($"{_currentMode} IF bandwidth: {FmIfBandwidthPolicy.FormatPreset(bandwidthHz)}");
+    }
+
+    private void UpdateFmNrUi()
+    {
+        var isFm = _currentMode is DemodMode.WFM or DemodMode.NFM;
+        FmNrPanel.Visibility = isFm ? Visibility.Visible : Visibility.Collapsed;
+        if (!isFm) return;
+
+        _updatingFmNr = true;
+        FmNrSlider.Value = Math.Clamp(_fmNoiseReductionPercent, FmNrSlider.Minimum, FmNrSlider.Maximum);
+        _updatingFmNr = false;
+        UpdateFmNrLabel();
+    }
+
+    private void UpdateFmNrLabel()
+    {
+        FmNrValue.Text = _fmNoiseReductionPercent <= 0.5
+            ? "Off"
+            : _fmNoiseReductionPercent.ToString("0", CultureInfo.InvariantCulture) + "%";
+    }
+
+    private void FmNrSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_initializing || _updatingFmNr) return;
+        _fmNoiseReductionPercent = FmNoiseReductionPolicy.NormalizePercent(FmNrSlider.Value);
+        UpdateFmNrLabel();
+        if (_running)
+        {
+            _engine.SetFmNoiseReduction(_fmNoiseReductionPercent);
+        }
+    }
+
+    private void CwPitchSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_initializing || _updatingCw) return;
+        _cwPitchHz = CwPolicy.NormalizePitchHz(CwPitchSlider.Value);
+        UpdateCwPitchLabel();
+        ApplyCwSettings();
+        UpdateCwDecoderWindowSettings();
+    }
+
+    private void UpdateCwPitchLabel()
+    {
+        CwPitchValue.Text = _cwPitchHz.ToString("0", CultureInfo.InvariantCulture) + " Hz";
+    }
+
+    private void CwDecoderButton_Click(object sender, RoutedEventArgs e)
+    {
+        _cwDecoderUserHidden = false;
+        var window = EnsureCwDecoderWindow();
+        UpdateCwDecoderWindowSettings();
+        window.ShowWindow(activate: true);
+    }
+
+    private void ApplyCwSettings()
+    {
+        if (_running)
+        {
+            _engine.SetCwSettings(_cwPitchHz, _cwWpm, _cwThresholdPercent, _cwDecoderEnabled);
+        }
+    }
+
+    private void UpdateCwUi()
+    {
+        var isCw = _currentMode == DemodMode.CW;
+        var decoderAvailable = _currentMode is DemodMode.CW or DemodMode.NFM;
+        CwPitchPanel.Visibility = isCw ? Visibility.Visible : Visibility.Collapsed;
+        CwDecoderButton.Visibility = decoderAvailable ? Visibility.Visible : Visibility.Collapsed;
+        _updatingCw = true;
+        CwPitchSlider.Value = Math.Clamp(_cwPitchHz, CwPitchSlider.Minimum, CwPitchSlider.Maximum);
+        _updatingCw = false;
+        UpdateCwPitchLabel();
+        UpdateCwDecoderWindowSettings();
+        UpdateCwDecoderWindowVisibility();
+    }
+
+    private void UpdateCwDecoderWindowSettings()
+    {
+        if (_cwDecoderWindow == null) return;
+        _cwDecoderWindow.UpdateSettings(
+            _cwPitchHz,
+            _cwBandwidthHz,
+            _cwWpm,
+            _cwThresholdPercent,
+            _cwDecoderEnabled,
+            _currentMode == DemodMode.CW);
+    }
+
+    private void UpdateCwDecoderWindowVisibility()
+    {
+        if (_shuttingDown) return;
+        if (_currentMode != _lastCwAutoMode)
+        {
+            _lastCwAutoMode = _currentMode;
+            _cwDecoderUserHidden = false;
+        }
+
+        var allowed = _currentMode is DemodMode.CW or DemodMode.NFM;
+        var mainVisible = IsVisible && !_miniMode && !_fullScreen && WindowState != WindowState.Minimized;
+        if (!allowed || !mainVisible || _cwDecoderUserHidden)
+        {
+            if (_cwDecoderWindow?.IsVisible == true)
+            {
+                _cwDecoderWindow.Hide();
+            }
+
+            return;
+        }
+
+        var window = EnsureCwDecoderWindow();
+        window.Topmost = Topmost;
+        UpdateCwDecoderWindowSettings();
+        if (!window.IsVisible)
+        {
+            window.ShowWindow(activate: false);
+        }
+    }
+
+    private CwDecoderWindow EnsureCwDecoderWindow()
+    {
+        if (_cwDecoderWindow != null) return _cwDecoderWindow;
+        var window = new CwDecoderWindow(Icon)
+        {
+            Owner = this,
+            Topmost = Topmost,
+        };
+        window.PitchChanged += (_, value) => CwPitchChangedFromWindow(value);
+        window.BandwidthChanged += (_, value) => CwBandwidthChangedFromWindow(value);
+        window.WpmChanged += (_, value) => CwWpmChangedFromWindow(value);
+        window.ThresholdChanged += (_, value) => CwThresholdChangedFromWindow(value);
+        window.DecoderEnabledChanged += (_, value) => CwDecoderEnabledChangedFromWindow(value);
+        window.ClearRequested += (_, _) => CwClearRequestedFromWindow();
+        window.HiddenByUser += (_, _) => _cwDecoderUserHidden = true;
+        _cwDecoderWindow = window;
+        UpdateCwDecoderWindowSettings();
+        return window;
+    }
+
+    private void CwPitchChangedFromWindow(double pitchHz)
+    {
+        _cwPitchHz = CwPolicy.NormalizePitchHz(pitchHz);
+        _updatingCw = true;
+        CwPitchSlider.Value = Math.Clamp(_cwPitchHz, CwPitchSlider.Minimum, CwPitchSlider.Maximum);
+        _updatingCw = false;
+        UpdateCwPitchLabel();
+        ApplyCwSettings();
+        UpdateCwDecoderWindowSettings();
+    }
+
+    private void CwBandwidthChangedFromWindow(double bandwidthHz)
+    {
+        if (_currentMode != DemodMode.CW) return;
+        var targetKHz = Math.Clamp(bandwidthHz / 1000.0, BandwidthSlider.Minimum, BandwidthSlider.Maximum);
+        _currentBandwidth = targetKHz * 1000.0;
+        _cwBandwidthHz = _currentBandwidth;
+        _updatingBandwidthSlider = true;
+        BandwidthSlider.Value = targetKHz;
+        _updatingBandwidthSlider = false;
+        UpdateBandwidthLabel();
+        Display.BandwidthHz = _currentBandwidth;
+        _engine.SetMode(_currentMode, _currentBandwidth);
+        UpdateCwDecoderWindowSettings();
+    }
+
+    private void CwWpmChangedFromWindow(double wpm)
+    {
+        _cwWpm = CwPolicy.NormalizeWpm(wpm);
+        ApplyCwSettings();
+        UpdateCwDecoderWindowSettings();
+    }
+
+    private void CwThresholdChangedFromWindow(double thresholdPercent)
+    {
+        _cwThresholdPercent = CwPolicy.NormalizeThresholdPercent(thresholdPercent);
+        ApplyCwSettings();
+        UpdateCwDecoderWindowSettings();
+    }
+
+    private void CwDecoderEnabledChangedFromWindow(bool enabled)
+    {
+        _cwDecoderEnabled = enabled;
+        ApplyCwSettings();
+        UpdateCwDecoderWindowSettings();
+    }
+
+    private void CwClearRequestedFromWindow()
+    {
+        _engine.ClearCwDecodedText();
+        _cwDecoderWindow?.ClearDecodedText();
+        _cwDecoderWindow?.UpdateDecoded(string.Empty, false, false, 0, _cwDecoderEnabled);
+    }
+
+    private void CloseCwDecoderWindowForShutdown()
+    {
+        _cwDecoderWindow?.CloseForShutdown();
+        _cwDecoderWindow = null;
     }
 
     private void UpdateFmStereoUi()
@@ -4018,6 +4566,13 @@ public partial class MainWindow : Window
         FmStereoSwitch.ToolTip = applicable
             ? "Toggle stereo or mono decoding for the FM broadcast band"
             : "Available only for WFM in the 87.5–108 MHz broadcast band";
+        FmStereoSettingsPanel.IsEnabled = applicable;
+        FmStereoSettingsPanel.Opacity = applicable ? 1.0 : 0.45;
+        FmPilotThresholdSlider.Value = Math.Clamp(_fmPilotLockThresholdPercent, FmPilotThresholdSlider.Minimum, FmPilotThresholdSlider.Maximum);
+        FmStereoBlendSlider.Value = Math.Clamp(_fmStereoBlendPercent, FmStereoBlendSlider.Minimum, FmStereoBlendSlider.Maximum);
+        FmPilotThresholdValue.Text = _fmPilotLockThresholdPercent.ToString("0.0#", CultureInfo.InvariantCulture) + "%";
+        FmStereoBlendValue.Text = _fmStereoBlendPercent.ToString("0", CultureInfo.InvariantCulture) + "%";
+        RdsPanel.Visibility = applicable ? Visibility.Visible : Visibility.Collapsed;
         var deEmphasisApplicable = _currentMode == DemodMode.WFM;
         DeEmphasisCombo.IsEnabled = deEmphasisApplicable;
         DeEmphasisLabel.Opacity = deEmphasisApplicable ? 1.0 : 0.45;
@@ -4025,6 +4580,66 @@ public partial class MainWindow : Window
             ? "FM de-emphasis: 50 us, 75 us, or Off"
             : "Available only for WFM";
         _updatingFmStereo = false;
+        UpdateFmIfBandwidthUi();
+        UpdateFmNrUi();
+    }
+
+    private void UpdateAgcSettingsLabels()
+    {
+        AgcTargetValue.Text = _agcTargetLevelPercent.ToString("0.#", CultureInfo.InvariantCulture) + "%";
+        AgcAttackValue.Text = _agcAttackMs.ToString("0.#", CultureInfo.InvariantCulture) + " ms";
+        AgcReleaseValue.Text = _agcReleaseMs.ToString("0.#", CultureInfo.InvariantCulture) + " ms";
+        AgcDecayValue.Text = _agcDecayMs.ToString("0.#", CultureInfo.InvariantCulture) + " ms";
+    }
+
+    private void UpdateAgcSettingsUi()
+    {
+        _updatingAgcSettings = true;
+        AgcTargetSlider.Value = Math.Clamp(_agcTargetLevelPercent, AgcTargetSlider.Minimum, AgcTargetSlider.Maximum);
+        AgcAttackSlider.Value = Math.Clamp(_agcAttackMs, AgcAttackSlider.Minimum, AgcAttackSlider.Maximum);
+        AgcReleaseSlider.Value = Math.Clamp(_agcReleaseMs, AgcReleaseSlider.Minimum, AgcReleaseSlider.Maximum);
+        AgcDecaySlider.Value = Math.Clamp(_agcDecayMs, AgcDecaySlider.Minimum, AgcDecaySlider.Maximum);
+        UpdateAgcSettingsLabels();
+        _updatingAgcSettings = false;
+    }
+
+    private void UpdateRdsUi()
+    {
+        var state = _rdsState;
+        RdsStatusText.Text = state.Synced ? "Synced" : "No RDS";
+        RdsStationText.Text = state.Synced && state.ProgramService.Length > 0 ? state.ProgramService : "—";
+        RdsStationText.ToolTip = state.Synced ? $"PI 0x{state.PiCode:X4}" : null;
+        RdsPtyText.Text = state.Synced && state.ProgramTypeName.Length > 0 ? $"{state.ProgramTypeName} ({state.ProgramType})" : "—";
+        RdsClockText.Text = state.Clock.HasValue ? state.Clock.Value.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) : "—";
+        RdsClockText.ToolTip = state.Clock.HasValue ? $"RDS local time (UTC{state.Clock.Value.ToString("zzz", CultureInfo.InvariantCulture)})" : null;
+        RdsRadioTextText.Text = state.Synced && state.RadioText.Length > 0 ? state.RadioText : "—";
+    }
+
+    private void FmPilotThresholdSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_initializing || _updatingFmStereo) return;
+        _fmPilotLockThresholdPercent = FmStereoPolicy.NormalizePilotLockThresholdPercent(FmPilotThresholdSlider.Value);
+        FmPilotThresholdValue.Text = _fmPilotLockThresholdPercent.ToString("0.0#", CultureInfo.InvariantCulture) + "%";
+        if (_running) _engine.SetFmStereoSettings(_fmPilotLockThresholdPercent, _fmStereoBlendPercent);
+    }
+
+    private void FmStereoBlendSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_initializing || _updatingFmStereo) return;
+        _fmStereoBlendPercent = FmStereoPolicy.NormalizeStereoBlendPercent(FmStereoBlendSlider.Value);
+        FmStereoBlendValue.Text = _fmStereoBlendPercent.ToString("0", CultureInfo.InvariantCulture) + "%";
+        if (_running) _engine.SetFmStereoSettings(_fmPilotLockThresholdPercent, _fmStereoBlendPercent);
+    }
+
+    private void AgcSettingsSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_initializing || _updatingAgcSettings) return;
+        _agcTargetLevelPercent = AgcPolicy.NormalizeTargetPercent(AgcTargetSlider.Value);
+        _agcAttackMs = AgcPolicy.NormalizeAttackMs(AgcAttackSlider.Value);
+        _agcReleaseMs = AgcPolicy.NormalizeReleaseMs(AgcReleaseSlider.Value);
+        _agcDecayMs = AgcPolicy.NormalizeDecayMs(AgcDecaySlider.Value);
+        UpdateAgcSettingsLabels();
+        if (_running) _engine.SetAgcSettings(_agcTargetLevelPercent, _agcAttackMs, _agcReleaseMs, _agcDecayMs);
     }
 
     private void DeEmphasisCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -4202,7 +4817,7 @@ public partial class MainWindow : Window
 
     private void DisplayAppearanceSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (_initializing) return;
+        if (_initializing || _updatingAutoNoiseFloor) return;
         ApplyDisplayAppearance();
     }
 
@@ -4234,9 +4849,65 @@ public partial class MainWindow : Window
         WaterfallContrastSlider.Value = 1;
         WaterfallBrightnessSlider.Value = 0;
         WaterfallSensitivitySlider.Value = -100;
+        _autoNoiseFloorEnabled = false;
+        AutoNoiseFloorSwitch.IsChecked = false;
+        _noiseFloorTracker.Reset();
         _initializing = false;
+        UpdateAutoNoiseFloorUi();
         ApplyDisplayAppearance();
         ShowToast("Display appearance reset");
+    }
+
+    private void AutoNoiseFloorSwitch_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        _autoNoiseFloorEnabled = AutoNoiseFloorSwitch.IsChecked == true;
+        if (_autoNoiseFloorEnabled)
+        {
+            _noiseFloorTracker.Reset();
+            if (_lastSpectrumVersion >= 0) UpdateAutoNoiseFloor();
+            else UpdateAutoNoiseFloorUi();
+        }
+        else
+        {
+            UpdateAutoNoiseFloorUi();
+        }
+
+        ShowToast(_autoNoiseFloorEnabled ? "Auto noise floor enabled" : "Auto noise floor disabled");
+    }
+
+    private void UpdateAutoNoiseFloor()
+    {
+        if (!_autoNoiseFloorEnabled || _lastSpectrumVersion < 0) return;
+        var changed = _noiseFloorTracker.Update(_displaySpectrum);
+        if (changed && _noiseFloorTracker.HasEstimate)
+        {
+            var reference = _noiseFloorTracker.ReferenceFloorDb;
+            _updatingAutoNoiseFloor = true;
+            SpectrumSensitivitySlider.Value = Math.Clamp(reference, SpectrumSensitivitySlider.Minimum, SpectrumSensitivitySlider.Maximum);
+            WaterfallSensitivitySlider.Value = Math.Clamp(reference, WaterfallSensitivitySlider.Minimum, WaterfallSensitivitySlider.Maximum);
+            _updatingAutoNoiseFloor = false;
+            ApplyDisplayAppearance();
+        }
+
+        UpdateAutoNoiseFloorUi();
+    }
+
+    private void UpdateAutoNoiseFloorUi()
+    {
+        if (AutoNoiseFloorValue == null) return;
+        AutoNoiseFloorValue.Text = !_autoNoiseFloorEnabled
+            ? "Off"
+            : _noiseFloorTracker.HasEstimate
+                ? $"{_noiseFloorTracker.NoiseFloorDb:0.0} dBFS"
+                : "Tracking…";
+        AutoNoiseFloorHint.Text = !_autoNoiseFloorEnabled
+            ? "Tracks noise floor and adjusts display reference"
+            : _noiseFloorTracker.HasEstimate
+                ? $"Noise floor {_noiseFloorTracker.NoiseFloorDb:0.0} dBFS · reference {_noiseFloorTracker.ReferenceFloorDb:0} dB"
+                : "Waiting for spectrum…";
+        SpectrumSensitivitySlider.IsEnabled = !_autoNoiseFloorEnabled;
+        WaterfallSensitivitySlider.IsEnabled = !_autoNoiseFloorEnabled;
     }
 
     private void CompressorSwitch_Changed(object sender, RoutedEventArgs e)
@@ -4623,7 +5294,24 @@ public partial class MainWindow : Window
             "slow" => AgcMode.Slow,
             _ => AgcMode.Medium,
         };
-        if (_running) _engine.SetAgcMode(_agcMode);
+        if (_agcMode != AgcMode.Off)
+        {
+            var preset = AgcPolicy.Preset(_agcMode);
+            _agcTargetLevelPercent = AgcPolicy.NormalizeTargetPercent(preset.TargetRms * 100.0);
+            _agcAttackMs = preset.AttackMs;
+            _agcReleaseMs = preset.ReleaseMs;
+            _agcDecayMs = preset.DecayMs;
+            UpdateAgcSettingsUi();
+        }
+
+        if (_running)
+        {
+            _engine.SetAgcMode(_agcMode);
+            if (_agcMode != AgcMode.Off)
+            {
+                _engine.SetAgcSettings(_agcTargetLevelPercent, _agcAttackMs, _agcReleaseMs, _agcDecayMs);
+            }
+        }
     }
 
     private void PopulateClockSourceCombo(IReadOnlyList<string> sources, string current, bool supported)

@@ -117,9 +117,23 @@ public sealed class AppSettings
     public bool SwapIq { get; set; }
     public bool FmStereoEnabled { get; set; } = true;
     public FmDeEmphasisMode FmDeEmphasis { get; set; } = FmDeEmphasisMode.Us50;
+    public double FmPilotLockThresholdPercent { get; set; } = FmStereoPolicy.DefaultPilotLockThresholdPercent;
+    public double FmStereoBlendPercent { get; set; } = FmStereoPolicy.DefaultStereoBlendPercent;
+    public double FmNoiseReductionPercent { get; set; } = FmNoiseReductionPolicy.DefaultPercent;
     public double SsbOffsetHz { get; set; } = 1500.0;
+    public double SsbLowCutHz { get; set; } = SsbPassbandPolicy.DefaultLowCutHz;
+    public double SsbHighCutHz { get; set; } = SsbPassbandPolicy.DefaultHighCutHz;
+    public double CwPitchHz { get; set; } = CwPolicy.DefaultPitchHz;
+    public double CwBandwidthHz { get; set; } = CwPolicy.DefaultBandwidthHz;
+    public bool CwDecoderEnabled { get; set; } = true;
+    public double CwDecoderWpm { get; set; } = CwPolicy.DefaultWpm;
+    public double CwDecoderThresholdPercent { get; set; } = CwPolicy.DefaultThresholdPercent;
     public bool AutoModeEnabled { get; set; }
     public AgcMode AgcMode { get; set; } = AgcMode.Medium;
+    public double AgcTargetLevelPercent { get; set; } = AgcPolicy.DefaultTargetPercent;
+    public double AgcAttackMs { get; set; } = 25.0;
+    public double AgcReleaseMs { get; set; } = 300.0;
+    public double AgcDecayMs { get; set; } = 500.0;
     public bool CompressorEnabled { get; set; }
     public double CompressorThresholdDb { get; set; } = -18.0;
     public double CompressorRatio { get; set; } = 4.0;
@@ -158,6 +172,7 @@ public sealed class AppSettings
     public double WaterfallContrast { get; set; } = 1.0;
     public double WaterfallBrightness { get; set; }
     public double WaterfallSensitivity { get; set; } = -100.0;
+    public bool AutoNoiseFloorEnabled { get; set; }
     public double WindowWidth { get; set; } = 1480.0;
     public double WindowHeight { get; set; } = 980.0;
     public bool WindowMaximized { get; set; }

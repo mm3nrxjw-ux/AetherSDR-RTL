@@ -53,9 +53,15 @@ public class ConfigFileTests
         SwapIq = true,
         FmStereoEnabled = false,
         FmDeEmphasis = FmDeEmphasisMode.Us75,
+        FmPilotLockThresholdPercent = 2.5,
+        FmStereoBlendPercent = 80,
         SsbOffsetHz = 1800,
         AutoModeEnabled = true,
         AgcMode = AgcMode.Slow,
+        AgcTargetLevelPercent = 18,
+        AgcAttackMs = 40,
+        AgcReleaseMs = 500,
+        AgcDecayMs = 900,
         CompressorEnabled = true,
         CompressorThresholdDb = -24,
         CompressorRatio = 8,
@@ -127,7 +133,13 @@ public class ConfigFileTests
             Assert.Contains("VfoFrequencyHz=145500000", text);
             Assert.Contains("Mode=NFM", text);
             Assert.Contains("AgcMode=Slow", text);
+            Assert.Contains("AgcTargetLevelPercent=18", text);
+            Assert.Contains("AgcAttackMs=40", text);
+            Assert.Contains("AgcReleaseMs=500", text);
+            Assert.Contains("AgcDecayMs=900", text);
             Assert.Contains("FmDeEmphasis=Us75", text);
+            Assert.Contains("FmPilotLockThresholdPercent=2.5", text);
+            Assert.Contains("FmStereoBlendPercent=80", text);
             Assert.Contains("DirectSampling=Q", text);
             Assert.Contains("Theme=HighContrast", text);
             Assert.Contains("AccentColor=Purple", text);
@@ -288,6 +300,12 @@ public class ConfigFileTests
             Assert.Contains("\"VfoFrequencyHz\": 145500000", text);
             Assert.Contains("\"Mode\": \"NFM\"", text);
             Assert.Contains("\"AgcMode\": \"Slow\"", text);
+            Assert.Contains("\"AgcTargetLevelPercent\": 18", text);
+            Assert.Contains("\"AgcAttackMs\": 40", text);
+            Assert.Contains("\"AgcReleaseMs\": 500", text);
+            Assert.Contains("\"AgcDecayMs\": 900", text);
+            Assert.Contains("\"FmPilotLockThresholdPercent\": 2.5", text);
+            Assert.Contains("\"FmStereoBlendPercent\": 80", text);
             Assert.Contains("\"AccentColor\": \"Purple\"", text);
             Assert.Contains("\"WheelMode\": \"Step5kHz\"", text);
             Assert.Contains("\"DpiAwareness\": \"PerMonitor\"", text);

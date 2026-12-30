@@ -139,6 +139,7 @@ public static class BandPlanStore
         DemodMode.WFM => 200_000,
         DemodMode.NFM => 12_500,
         DemodMode.AM => 10_000,
+        DemodMode.CW => CwPolicy.DefaultBandwidthHz,
         _ => 2_400,
     };
 
@@ -149,6 +150,7 @@ public static class BandPlanStore
             DemodMode.WFM => (100_000.0, 250_000.0, 200_000.0),
             DemodMode.NFM => (5_000.0, 25_000.0, 12_500.0),
             DemodMode.AM => (4_000.0, 20_000.0, 10_000.0),
+            DemodMode.CW => (CwPolicy.MinBandwidthHz, CwPolicy.MaxBandwidthHz, CwPolicy.DefaultBandwidthHz),
             _ => (1_000.0, 6_000.0, 2_400.0),
         };
         return double.IsFinite(bandwidthHz) && bandwidthHz > 0

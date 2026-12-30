@@ -18,7 +18,11 @@ public static class UpdateChecker
         var current = ParseVersion(currentVersion);
         var latest = ParseVersion(latestVersion);
         if (current == null || latest == null) return false;
-        return latest > current;
+        var comparison = latest.Value.Version.CompareTo(current.Value.Version);
+        if (comparison != 0) return comparison > 0;
+        if (latest.Value.IsPrerelease != current.Value.IsPrerelease) return !latest.Value.IsPrerelease;
+        if (!latest.Value.IsPrerelease) return false;
+        return string.Compare(latest.Value.Suffix, current.Value.Suffix, StringComparison.Ordinal) > 0;
     }
 
     public static async Task<UpdateCheckResult> CheckAsync(
@@ -51,9 +55,25 @@ public static class UpdateChecker
         return cut >= 0 ? text[..cut] : text;
     }
 
-    private static Version? ParseVersion(string? value)
+    private static ParsedVersion? ParseVersion(string? value)
     {
         var text = NormalizeVersion(value);
-        return Version.TryParse(text, out var version) ? version : null;
+        if (text.Length == 0) return null;
+        var numericLength = 0;
+        while (numericLength < text.Length && (char.IsDigit(text[numericLength]) || text[numericLength] == '.'))
+        {
+            numericLength++;
+        }
+
+        var numeric = text[..numericLength];
+        var suffix = text[numericLength..];
+        if (!Version.TryParse(numeric, out var version)) return null;
+        if (suffix.Length > 0 && !suffix.All(char.IsLetter)) return null;
+        return new ParsedVersion(version, suffix.ToLowerInvariant());
+    }
+
+    private readonly record struct ParsedVersion(Version Version, string Suffix)
+    {
+        public bool IsPrerelease => Suffix.Length > 0;
     }
 }
