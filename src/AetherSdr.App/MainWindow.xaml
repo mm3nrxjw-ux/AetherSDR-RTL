@@ -17,6 +17,9 @@
         Loaded="Window_Loaded"
         Closing="Window_Closing"
         StateChanged="Window_StateChanged"
+        LocationChanged="Window_LocationChanged"
+        SizeChanged="Window_SizeChanged"
+        DpiChanged="Window_DpiChanged"
         PreviewKeyDown="Window_PreviewKeyDown">
     <Grid>
         <Grid.Background>
@@ -62,7 +65,7 @@
                 </StackPanel>
 
                 <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Button x:Name="ViewButton" AutomationProperties.Name="View" AutomationProperties.HelpText="Open window view options: mini mode, full screen, themes, accent color, panels, status bar, and mouse wheel." Content="View" Style="{StaticResource SecondaryButton}" Height="30" Padding="10,0" FontSize="11" Margin="0,0,8,0" Click="ViewButton_Click" ToolTip="Window view options">
+                    <Button x:Name="ViewButton" AutomationProperties.Name="View" AutomationProperties.HelpText="Open window view options: mini mode, full screen, themes, accent color, panels, panel layouts, detached windows, status bar, mouse wheel, high-DPI scaling, font scale, and keyboard shortcuts." Content="View" Style="{StaticResource SecondaryButton}" Height="30" Padding="10,0" FontSize="11" Margin="0,0,8,0" Click="ViewButton_Click" ToolTip="Window view options">
                         <Button.ContextMenu>
                             <ContextMenu Opened="ViewMenu_Opened">
                                 <MenuItem Header="Mini mode" IsCheckable="True" Click="MiniModeMenuItem_Click" InputGestureText="Ctrl+Shift+M"/>
@@ -96,6 +99,26 @@
                                     <Separator/>
                                     <MenuItem Header="Show all panels" Click="ShowAllPanelsMenuItem_Click"/>
                                 </MenuItem>
+                                <MenuItem x:Name="PanelLayoutsMenu" Header="Panel layouts" ToolTip="Save or restore panel visibility, dock widths, and detached windows.">
+                                    <MenuItem Header="Default layout" Click="DefaultPanelLayoutMenuItem_Click" ToolTip="Show all panels, reset dock widths, and dock all detached windows."/>
+                                    <Separator x:Name="PanelLayoutsSavedSeparator" Visibility="Collapsed"/>
+                                    <MenuItem Header="Save current layout..." Click="SavePanelLayoutMenuItem_Click"/>
+                                    <MenuItem Header="Delete saved preset..." Click="DeletePanelLayoutMenuItem_Click"/>
+                                </MenuItem>
+                                <MenuItem Header="Detached windows" ToolTip="Move panels into separate windows or dock them back.">
+                                    <MenuItem Header="Spectrum &amp; waterfall" IsCheckable="True" Click="DetachedPanelMenuItem_Click" Tag="Spectrum"/>
+                                    <MenuItem Header="Frequency" IsCheckable="True" Click="DetachedPanelMenuItem_Click" Tag="Frequency"/>
+                                    <MenuItem Header="Demodulation" IsCheckable="True" Click="DetachedPanelMenuItem_Click" Tag="Demodulation"/>
+                                    <MenuItem Header="Noise reduction" IsCheckable="True" Click="DetachedPanelMenuItem_Click" Tag="NoiseReduction"/>
+                                    <MenuItem Header="Compressor" IsCheckable="True" Click="DetachedPanelMenuItem_Click" Tag="Compressor"/>
+                                    <MenuItem Header="Audio" IsCheckable="True" Click="DetachedPanelMenuItem_Click" Tag="Audio"/>
+                                    <MenuItem Header="Hardware" IsCheckable="True" Click="DetachedPanelMenuItem_Click" Tag="Hardware"/>
+                                    <MenuItem Header="Band presets" IsCheckable="True" Click="DetachedPanelMenuItem_Click" Tag="BandPresets"/>
+                                    <MenuItem Header="Band scanner" IsCheckable="True" Click="DetachedPanelMenuItem_Click" Tag="BandScanner"/>
+                                    <MenuItem Header="Display controls" IsCheckable="True" Click="DetachedPanelMenuItem_Click" Tag="DisplayControls"/>
+                                    <Separator/>
+                                    <MenuItem Header="Dock all panels" Click="DockAllPanelsMenuItem_Click"/>
+                                </MenuItem>
                                 <MenuItem Header="Mouse wheel">
                                     <MenuItem Header="Selected step" IsCheckable="True" Click="MouseWheelMenuItem_Click" Tag="SelectedStep"/>
                                     <MenuItem Header="1 kHz" IsCheckable="True" Click="MouseWheelMenuItem_Click" Tag="Step1kHz"/>
@@ -117,6 +140,25 @@
                                     <Separator/>
                                     <MenuItem Header="Show all status items" Click="ShowAllStatusMenuItem_Click"/>
                                 </MenuItem>
+                                <MenuItem Header="High-DPI scaling" ToolTip="Choose how AetherSDR scales on high-DPI and per-monitor displays. Changes take effect after restart.">
+                                    <MenuItem Header="Per-monitor v2 (recommended)" IsCheckable="True" Click="DpiAwarenessMenuItem_Click" Tag="PerMonitorV2" ToolTip="Crisp scaling on every monitor; follows Windows display scaling when moved between displays."/>
+                                    <MenuItem Header="Per-monitor" IsCheckable="True" Click="DpiAwarenessMenuItem_Click" Tag="PerMonitor" ToolTip="Legacy per-monitor DPI scaling."/>
+                                    <MenuItem Header="System DPI" IsCheckable="True" Click="DpiAwarenessMenuItem_Click" Tag="System" ToolTip="Scale once using the primary display's DPI; other monitors may look stretched."/>
+                                    <MenuItem Header="Windows scaling (unaware)" IsCheckable="True" Click="DpiAwarenessMenuItem_Click" Tag="Unaware" ToolTip="Let Windows bitmap-scale the app; can look blurry on high-DPI displays."/>
+                                    <Separator/>
+                                    <MenuItem Header="Restart to apply" Click="RestartForDpiMenuItem_Click" ToolTip="Restart AetherSDR to apply the selected high-DPI scaling mode."/>
+                                </MenuItem>
+                                <MenuItem Header="Font scale" ToolTip="Scale UI text independently of Windows DPI scaling.">
+                                    <MenuItem Header="80%" IsCheckable="True" Click="FontScaleMenuItem_Click" Tag="80"/>
+                                    <MenuItem Header="90%" IsCheckable="True" Click="FontScaleMenuItem_Click" Tag="90"/>
+                                    <MenuItem Header="100% (default)" IsCheckable="True" Click="FontScaleMenuItem_Click" Tag="100"/>
+                                    <MenuItem Header="110%" IsCheckable="True" Click="FontScaleMenuItem_Click" Tag="110"/>
+                                    <MenuItem Header="120%" IsCheckable="True" Click="FontScaleMenuItem_Click" Tag="120"/>
+                                    <MenuItem Header="130%" IsCheckable="True" Click="FontScaleMenuItem_Click" Tag="130"/>
+                                    <MenuItem Header="140%" IsCheckable="True" Click="FontScaleMenuItem_Click" Tag="140"/>
+                                    <MenuItem Header="150%" IsCheckable="True" Click="FontScaleMenuItem_Click" Tag="150"/>
+                                </MenuItem>
+                                <MenuItem Header="Keyboard shortcuts..." Click="KeyboardShortcutsMenuItem_Click"/>
                                 <Separator/>
                                 <MenuItem Header="Minimize to tray" Click="MinimizeToTrayMenuItem_Click" InputGestureText="Ctrl+Shift+W"/>
                             </ContextMenu>
@@ -148,13 +190,34 @@
         <Grid x:Name="MainContent" Grid.Row="1" Margin="16,14,16,10">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition x:Name="LeftColumn" Width="320"/>
+                <ColumnDefinition x:Name="LeftSplitterColumn" Width="10"/>
                 <ColumnDefinition x:Name="CenterColumn" Width="*"/>
+                <ColumnDefinition x:Name="RightSplitterColumn" Width="10"/>
                 <ColumnDefinition x:Name="RightColumn" Width="312"/>
             </Grid.ColumnDefinitions>
 
+            <GridSplitter x:Name="LeftSplitter" Grid.Column="1" Width="10" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" Background="Transparent" Focusable="False" Cursor="SizeWE" DragCompleted="PanelSplitter_DragCompleted" AutomationProperties.Name="Resize left panel" AutomationProperties.HelpText="Drag to resize the left control panel." ToolTip="Drag to resize the left panel">
+                <GridSplitter.Template>
+                    <ControlTemplate TargetType="GridSplitter">
+                        <Grid Background="Transparent">
+                            <Border Width="2" HorizontalAlignment="Center" Background="{DynamicResource DividerBrush}" CornerRadius="1" Opacity="0.75"/>
+                        </Grid>
+                    </ControlTemplate>
+                </GridSplitter.Template>
+            </GridSplitter>
+            <GridSplitter x:Name="RightSplitter" Grid.Column="3" Width="10" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" Background="Transparent" Focusable="False" Cursor="SizeWE" DragCompleted="PanelSplitter_DragCompleted" AutomationProperties.Name="Resize right panel" AutomationProperties.HelpText="Drag to resize the right control panel." ToolTip="Drag to resize the right panel">
+                <GridSplitter.Template>
+                    <ControlTemplate TargetType="GridSplitter">
+                        <Grid Background="Transparent">
+                            <Border Width="2" HorizontalAlignment="Center" Background="{DynamicResource DividerBrush}" CornerRadius="1" Opacity="0.75"/>
+                        </Grid>
+                    </ControlTemplate>
+                </GridSplitter.Template>
+            </GridSplitter>
+
             <!-- Left column -->
             <ScrollViewer x:Name="LeftPanel" Grid.Column="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
-                <StackPanel Margin="0,0,6,0">
+                <StackPanel x:Name="LeftPanelStack" Margin="0,0,6,0">
                     <!-- Frequency -->
                     <Border x:Name="FrequencyCard" Style="{StaticResource Card}">
                         <StackPanel>
@@ -432,8 +495,8 @@
             </ScrollViewer>
 
             <!-- Center display -->
-            <Border x:Name="CenterPanel" Grid.Column="1" Margin="14,0" Background="{DynamicResource CenterPanelBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="12" ClipToBounds="True">
-                <Grid>
+            <Border x:Name="CenterPanel" Grid.Column="2" Margin="14,0" Background="{DynamicResource CenterPanelBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="12" ClipToBounds="True">
+                <Grid x:Name="CenterPanelGrid">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="*"/>
@@ -539,9 +602,17 @@
                 </Grid>
             </Border>
 
+            <Border x:Name="DetachedSpectrumPlaceholder" Grid.Column="2" Margin="14,0" Background="{DynamicResource CenterPanelBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="12" Visibility="Collapsed">
+                <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <TextBlock Text="SPECTRUM &amp; WATERFALL" Style="{StaticResource SectionTitle}" HorizontalAlignment="Center"/>
+                    <TextBlock x:Name="DetachedSpectrumHint" Text="Detached to a separate window." Style="{StaticResource MutedText}" HorizontalAlignment="Center" Margin="0,0,0,12"/>
+                    <Button x:Name="DockSpectrumButton" AutomationProperties.Name="Dock spectrum" AutomationProperties.HelpText="Dock the spectrum and waterfall back into the main window." Content="Dock spectrum" Style="{StaticResource SecondaryButton}" Height="30" Padding="12,0" HorizontalAlignment="Center" Click="DockSpectrumButton_Click" ToolTip="Dock spectrum and waterfall back into the main window"/>
+                </StackPanel>
+            </Border>
+
             <!-- Right column -->
-            <ScrollViewer x:Name="RightPanel" Grid.Column="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
-                <StackPanel Margin="6,0,0,0">
+            <ScrollViewer x:Name="RightPanel" Grid.Column="4" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                <StackPanel x:Name="RightPanelStack" Margin="6,0,0,0">
                     <!-- Hardware -->
                     <Border x:Name="HardwareCard" Style="{StaticResource Card}" Padding="12,6">
                         <StackPanel>
@@ -644,6 +715,8 @@
                                 <CheckBox x:Name="AutoGainSwitch" AutomationProperties.Name="Auto gain" AutomationProperties.HelpText="Automatically control tuner gain." Style="{StaticResource ToggleSwitch}" HorizontalAlignment="Right" IsChecked="True" Checked="AutoGainSwitch_Changed" Unchecked="AutoGainSwitch_Changed"/>
                             </Grid>
                             <Slider x:Name="GainSlider" AutomationProperties.Name="Tuner gain" AutomationProperties.HelpText="Manual tuner gain from 0 to 28." Style="{StaticResource DarkSlider}" Minimum="0" Maximum="28" Value="14" IsSnapToTickEnabled="True" TickFrequency="1" IsEnabled="False" Margin="0,4,0,0" ValueChanged="GainSlider_ValueChanged"/>
+                            <Button x:Name="GainCalibrationButton" Content="Gain calibration..." Style="{StaticResource SecondaryButton}" HorizontalAlignment="Stretch" Margin="0,6,0,0" Click="GainCalibrationButton_Click" AutomationProperties.Name="Gain calibration table" AutomationProperties.HelpText="Open the per-band signal gain correction table."/>
+                            <TextBlock x:Name="GainCalibrationSummary" Text="Calibration: +0 dB on FM Broadcast" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,4,0,0"/>
 
                             <Grid Margin="0,4,0,0">
                                 <TextBlock Text="PPM CORRECTION" Style="{StaticResource FieldLabel}" Margin="0"/>
@@ -686,7 +759,12 @@
                         <StackPanel>
                             <TextBlock Text="BAND SCANNER" Style="{StaticResource SectionTitle}"/>
                             <TextBlock x:Name="ScanInfoText" Text="FM Broadcast · 87.5 – 108.0 MHz · 100 kHz step" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,8"/>
-                            <Grid>
+                            <Grid Margin="0,0,0,0">
+                                <TextBlock Text="DWELL TIME" Style="{StaticResource FieldLabel}" Margin="0"/>
+                                <TextBlock x:Name="ScanDwellValue" Text="140 ms" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right"/>
+                            </Grid>
+                            <Slider x:Name="ScanDwellSlider" AutomationProperties.Name="Scan dwell time" AutomationProperties.HelpText="How long the scanner pauses on each channel, from 50 to 2000 ms." Style="{StaticResource DarkSlider}" Minimum="50" Maximum="2000" Value="140" IsSnapToTickEnabled="True" TickFrequency="10" SmallChange="10" LargeChange="50" Margin="0,4,0,0" ValueChanged="ScanDwellSlider_ValueChanged"/>
+                            <Grid Margin="0,8,0,0">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="*"/>
@@ -694,7 +772,7 @@
                                 <ToggleButton x:Name="ScanToggle" AutomationProperties.HelpText="Start or stop scanning the selected band for signals above squelch." Grid.Column="0" Style="{StaticResource ScanToggle}" Content="Start Scan" MinWidth="104" Checked="ScanToggle_Changed" Unchecked="ScanToggle_Changed"/>
                                 <TextBlock x:Name="ScanStatusText" Grid.Column="1" Text="Idle" Style="{StaticResource MutedText}" Margin="10,0,0,0" VerticalAlignment="Center"/>
                             </Grid>
-                            <TextBlock Text="Stops on signals above squelch, or above -55 dBFS when squelch is off." Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                            <TextBlock x:Name="ScanHintText" Text="Pauses 140 ms per channel. Stops on signals above squelch, or above -55 dBFS when squelch is off." Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,8,0,0"/>
                         </StackPanel>
                     </Border>
                 </StackPanel>
@@ -760,7 +838,7 @@
                             <TextBlock x:Name="MiniSignalText" Text="-100.0 dBFS" Style="{StaticResource ValueLabel}" Margin="12,0,0,0" VerticalAlignment="Center"/>
                             <TextBlock x:Name="MiniStatusText" Text="2.048 MS/s" Style="{StaticResource MutedText}" Margin="12,0,0,0" VerticalAlignment="Center"/>
                         </StackPanel>
-                        <TextBlock Text="F11 full screen · Esc restore" Style="{StaticResource MutedText}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="MiniShortcutHintText" Text="F11 full screen · Esc restore" Style="{StaticResource MutedText}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                     </Grid>
                 </Grid>
             </Border>

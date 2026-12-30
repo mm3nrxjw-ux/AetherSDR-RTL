@@ -785,6 +785,17 @@ public sealed class SdrDisplay : FrameworkElement
         _vfoLabel = MakeText($"{_vfoFrequency / 1e6:F3} MHz", 11.5, _amberTextBrush, MonoTypeface);
     }
 
+    public void RefreshFontScale()
+    {
+        _stoppedTitle = null;
+        _stoppedSubtitle = null;
+        _hoverLabel = null;
+        RebuildDbLabels();
+        RebuildFrequencyLabels();
+        RebuildVfoLabel();
+        InvalidateVisual();
+    }
+
     private FormattedText MakeText(string text, double size, Brush brush, Typeface typeface)
     {
         return new FormattedText(
@@ -792,7 +803,7 @@ public sealed class SdrDisplay : FrameworkElement
             CultureInfo.InvariantCulture,
             FlowDirection.LeftToRight,
             typeface,
-            size,
+            size * UiFontScale.Scale,
             brush,
             _pixelsPerDip);
     }

@@ -1,0 +1,29 @@
+<Window x:Class="AetherSdr.App.Dialogs.PanelLayoutsDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Saved panel layouts"
+        Width="420"
+        SizeToContent="Height"
+        WindowStartupLocation="CenterOwner"
+        ResizeMode="NoResize"
+        ShowInTaskbar="False"
+        Background="{DynamicResource PanelBrush}"
+        Foreground="{DynamicResource TextBrush}"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Display"
+        TextOptions.TextRenderingMode="ClearType"
+        AutomationProperties.AutomationId="PanelLayoutsDialog">
+    <Border Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" Padding="20">
+        <StackPanel>
+            <TextBlock x:Name="TitleText" Text="Saved panel layouts" FontSize="16" FontWeight="Bold" Foreground="{DynamicResource TextBrush}" Margin="0,0,0,10" AutomationProperties.AutomationId="PanelLayoutsTitle"/>
+            <TextBlock Text="Select a saved layout to delete. Saved layouts can be restored from View → Panel layouts." FontSize="12.5" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,0,0,12"/>
+            <ComboBox x:Name="PresetCombo" Style="{StaticResource DarkComboBox}" AutomationProperties.Name="Saved panel layouts" AutomationProperties.HelpText="Select a saved panel layout to delete." AutomationProperties.AutomationId="PanelLayoutsCombo" SelectionChanged="PresetCombo_SelectionChanged" Margin="0,0,0,8"/>
+            <TextBlock x:Name="StatusText" Text="" FontSize="11.5" Foreground="{DynamicResource MutedBrush}" MinHeight="18" Margin="0,0,0,8" AutomationProperties.AutomationId="PanelLayoutsStatus"/>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button x:Name="DeleteButton" Content="Delete" Style="{StaticResource DangerButton}" Width="96" Margin="0,0,8,0" Click="DeleteButton_Click" IsEnabled="False" AutomationProperties.AutomationId="DeleteLayoutPresetButton" AutomationProperties.HelpText="Delete the selected saved panel layout."/>
+                <Button x:Name="CloseButton" Content="Close" Style="{StaticResource SecondaryButton}" Width="96" Click="CloseButton_Click" IsCancel="True" AutomationProperties.AutomationId="CloseLayoutsDialogButton"/>
+            </StackPanel>
+        </StackPanel>
+    </Border>
+</Window>

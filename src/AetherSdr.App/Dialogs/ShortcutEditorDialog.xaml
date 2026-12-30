@@ -1,0 +1,47 @@
+<Window x:Class="AetherSdr.App.Dialogs.ShortcutEditorDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Keyboard shortcuts"
+        Width="720"
+        Height="720"
+        MinWidth="600"
+        MinHeight="480"
+        WindowStartupLocation="CenterOwner"
+        ResizeMode="CanResizeWithGrip"
+        ShowInTaskbar="False"
+        Background="{DynamicResource PanelBrush}"
+        Foreground="{DynamicResource TextBrush}"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Display"
+        TextOptions.TextRenderingMode="ClearType"
+        PreviewKeyDown="Window_PreviewKeyDown"
+        AutomationProperties.AutomationId="ShortcutEditorDialog">
+    <Border Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" Padding="20">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <StackPanel Grid.Row="0">
+                <TextBlock x:Name="TitleText" Text="Keyboard shortcuts" FontSize="18" FontWeight="Bold" Foreground="{DynamicResource TextBrush}" AutomationProperties.AutomationId="ShortcutEditorTitle"/>
+                <TextBlock x:Name="SubtitleText" Text="Select Change, then press the new key combination. Press Esc to cancel capture. Shortcuts work while AetherSDR is focused." FontSize="11.5" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,5,0,12" AutomationProperties.AutomationId="ShortcutEditorSubtitle"/>
+            </StackPanel>
+            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="0,0,0,10">
+                <StackPanel x:Name="RowsPanel"/>
+            </ScrollViewer>
+            <TextBlock x:Name="StatusText" Grid.Row="2" Text="" FontSize="11.5" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,0,0,12" MinHeight="18" AutomationProperties.AutomationId="ShortcutEditorStatus"/>
+            <Grid Grid.Row="3">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Left">
+                    <Button x:Name="ResetAllButton" Content="Reset all" Style="{StaticResource SecondaryButton}" MinWidth="96" Click="ResetAllButton_Click" AutomationProperties.AutomationId="ShortcutResetAllButton" AutomationProperties.HelpText="Reset every shortcut to its default."/>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <Button x:Name="CancelButton" Content="Cancel" Style="{StaticResource SecondaryButton}" Width="96" Margin="0,0,8,0" Click="CancelButton_Click" IsCancel="True" AutomationProperties.AutomationId="ShortcutCancelButton"/>
+                    <Button x:Name="SaveButton" Content="Save" Style="{StaticResource PrimaryButton}" Width="96" Click="SaveButton_Click" AutomationProperties.AutomationId="ShortcutSaveButton"/>
+                </StackPanel>
+            </Grid>
+        </Grid>
+    </Border>
+</Window>

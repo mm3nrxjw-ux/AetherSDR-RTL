@@ -34,12 +34,22 @@ public enum WheelBehavior
     Zoom,
 }
 
+public enum DpiAwarenessMode
+{
+    PerMonitorV2,
+    PerMonitor,
+    System,
+    Unaware,
+}
+
 public sealed class AppSettings
 {
     public int Version { get; set; } = 1;
     public AppTheme Theme { get; set; } = AppTheme.Dark;
     public AppAccent AccentColor { get; set; } = AppAccent.Cyan;
     public WheelBehavior WheelMode { get; set; } = WheelBehavior.SelectedStep;
+    public DpiAwarenessMode DpiAwareness { get; set; } = DpiAwarenessMode.PerMonitorV2;
+    public int FontScalePercent { get; set; } = 100;
     public bool ShowFrequencyPanel { get; set; } = true;
     public bool ShowDemodulationPanel { get; set; } = true;
     public bool ShowNoiseReductionPanel { get; set; } = true;
@@ -56,6 +66,20 @@ public sealed class AppSettings
     public bool ShowStatusHint { get; set; } = true;
     public bool ShowStatusAudio { get; set; } = true;
     public bool ShowStatusBuffer { get; set; } = true;
+    public string ShortcutStepUp { get; set; } = "Up";
+    public string ShortcutStepDown { get; set; } = "Down";
+    public string ShortcutStepPageUp { get; set; } = "PageUp";
+    public string ShortcutStepPageDown { get; set; } = "PageDown";
+    public string ShortcutToggleRecord { get; set; } = "Ctrl+R";
+    public string ShortcutToggleMute { get; set; } = "Ctrl+M";
+    public string ShortcutZoomIn { get; set; } = "Ctrl++";
+    public string ShortcutZoomOut { get; set; } = "Ctrl+-";
+    public string ShortcutResetZoom { get; set; } = "Ctrl+0";
+    public string ShortcutRefreshDevices { get; set; } = "F5";
+    public string ShortcutToggleFullScreen { get; set; } = "F11";
+    public string ShortcutToggleMiniMode { get; set; } = "Ctrl+Shift+M";
+    public string ShortcutToggleAlwaysOnTop { get; set; } = "Ctrl+Shift+T";
+    public string ShortcutMinimizeToTray { get; set; } = "Ctrl+Shift+W";
     public int SelectedDeviceIndex { get; set; }
     public string? SelectedAudioDeviceId { get; set; }
     public uint SelectedSampleRate { get; set; } = 2_048_000;
@@ -92,6 +116,7 @@ public sealed class AppSettings
     public double CompressorReleaseMs { get; set; } = 150.0;
     public bool SignalScaleSPoints { get; set; }
     public double SignalMeterOffsetDb { get; set; }
+    public string GainCalibrationTable { get; set; } = string.Empty;
     public bool NbEnabled { get; set; }
     public double NbLevel { get; set; } = 50.0;
     public bool AnlEnabled { get; set; }
@@ -102,6 +127,7 @@ public sealed class AppSettings
     public double AutoNotchLevel { get; set; } = 50.0;
     public int BandIndex { get; set; }
     public double StepHz { get; set; } = 100_000.0;
+    public int ScanDwellMs { get; set; } = 140;
     public double SpectrumHue { get; set; } = 188.0;
     public double SpectrumContrast { get; set; } = 1.0;
     public double SpectrumBrightness { get; set; }
@@ -113,6 +139,13 @@ public sealed class AppSettings
     public double WindowWidth { get; set; } = 1480.0;
     public double WindowHeight { get; set; } = 980.0;
     public bool WindowMaximized { get; set; }
+    public string LastMonitorId { get; set; } = string.Empty;
+    public string MonitorLayouts { get; set; } = string.Empty;
+    public string DetachedPanels { get; set; } = string.Empty;
+    public string DetachedPanelLayouts { get; set; } = string.Empty;
+    public double LeftPanelWidth { get; set; } = 320;
+    public double RightPanelWidth { get; set; } = 312;
+    public string PanelLayoutPresets { get; set; } = string.Empty;
     public bool AlwaysOnTop { get; set; }
     public bool MiniMode { get; set; }
 }

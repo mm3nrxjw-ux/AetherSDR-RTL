@@ -11,12 +11,18 @@ public class ConfigFileTests
         Theme = AppTheme.HighContrast,
         AccentColor = AppAccent.Purple,
         WheelMode = WheelBehavior.Step5kHz,
+        DpiAwareness = DpiAwarenessMode.PerMonitor,
+        FontScalePercent = 120,
         ShowFrequencyPanel = false,
         ShowAudioPanel = false,
         ShowStatusReceiver = false,
         ShowStatusTuner = false,
         ShowStatusHint = false,
         ShowStatusBuffer = false,
+        ShortcutStepUp = "K",
+        ShortcutToggleRecord = "Ctrl+Shift+R",
+        ShortcutZoomIn = "Ctrl+Alt+P",
+        ShortcutMinimizeToTray = "Ctrl+Shift+H",
         SelectedDeviceIndex = 2,
         SelectedAudioDeviceId = "audio-device",
         SelectedSampleRate = 1_800_000,
@@ -53,6 +59,7 @@ public class ConfigFileTests
         CompressorReleaseMs = 250,
         SignalScaleSPoints = true,
         SignalMeterOffsetDb = 6,
+        GainCalibrationTable = "{\"FM Broadcast\":-1.5,\"2m Ham\":3}",
         NbEnabled = true,
         NbLevel = 70,
         AnlEnabled = true,
@@ -63,6 +70,7 @@ public class ConfigFileTests
         AutoNotchLevel = 80,
         BandIndex = 4,
         StepHz = 12_500,
+        ScanDwellMs = 850,
         SpectrumHue = 210,
         SpectrumContrast = 1.4,
         SpectrumBrightness = 12,
@@ -74,6 +82,13 @@ public class ConfigFileTests
         WindowWidth = 1600,
         WindowHeight = 900,
         WindowMaximized = true,
+        LastMonitorId = "\\\\.\\DISPLAY2",
+        MonitorLayouts = "\\\\.\\DISPLAY1|-1920|0|1400|900|0;\\\\.\\DISPLAY2|0|0|1600|900|1",
+        DetachedPanels = "Frequency;Spectrum",
+        DetachedPanelLayouts = "Frequency|\\\\.\\DISPLAY1|100|80|360|300|0;Spectrum|\\\\.\\DISPLAY2|-1920|40|1000|680|1",
+        LeftPanelWidth = 280,
+        RightPanelWidth = 360,
+        PanelLayoutPresets = "[{\"Name\":\"Tuning\"}]",
         AlwaysOnTop = true,
         MiniMode = true,
     };
@@ -92,6 +107,7 @@ public class ConfigFileTests
             Assert.Contains("[Audio]", text);
             Assert.Contains("[NoiseReduction]", text);
             Assert.Contains("[Display]", text);
+            Assert.Contains("[Shortcuts]", text);
             Assert.Contains("[Window]", text);
             Assert.Contains("VfoFrequencyHz=145500000", text);
             Assert.Contains("Mode=NFM", text);
@@ -101,10 +117,24 @@ public class ConfigFileTests
             Assert.Contains("Theme=HighContrast", text);
             Assert.Contains("AccentColor=Purple", text);
             Assert.Contains("WheelMode=Step5kHz", text);
+            Assert.Contains("DpiAwareness=PerMonitor", text);
+            Assert.Contains("FontScalePercent=120", text);
             Assert.Contains("ShowFrequencyPanel=false", text);
             Assert.Contains("ShowStatusReceiver=false", text);
             Assert.Contains("ShowStatusBuffer=false", text);
+            Assert.Contains("ShortcutStepUp=K", text);
+            Assert.Contains("ShortcutToggleRecord=Ctrl+Shift+R", text);
+            Assert.Contains("ShortcutZoomIn=Ctrl+Alt+P", text);
+            Assert.Contains("ShortcutMinimizeToTray=Ctrl+Shift+H", text);
             Assert.Contains("WindowMaximized=true", text);
+            Assert.Contains("LastMonitorId=\\\\.\\DISPLAY2", text);
+            Assert.Contains("MonitorLayouts=\\\\.\\DISPLAY1|-1920|0|1400|900|0;\\\\.\\DISPLAY2|0|0|1600|900|1", text);
+            Assert.Contains("DetachedPanels=Frequency;Spectrum", text);
+            Assert.Contains("DetachedPanelLayouts=Frequency|\\\\.\\DISPLAY1|100|80|360|300|0;Spectrum|\\\\.\\DISPLAY2|-1920|40|1000|680|1", text);
+            Assert.Contains("LeftPanelWidth=280", text);
+            Assert.Contains("RightPanelWidth=360", text);
+            Assert.Contains("PanelLayoutPresets=", text);
+            Assert.Contains("GainCalibrationTable={\"FM Broadcast\":-1.5,\"2m Ham\":3}", text);
             Assert.Contains("AlwaysOnTop=true", text);
             Assert.Contains("MiniMode=true", text);
 
@@ -112,12 +142,18 @@ public class ConfigFileTests
             Assert.Equal(settings.Theme, loaded.Theme);
             Assert.Equal(settings.AccentColor, loaded.AccentColor);
             Assert.Equal(settings.WheelMode, loaded.WheelMode);
+            Assert.Equal(settings.DpiAwareness, loaded.DpiAwareness);
+            Assert.Equal(settings.FontScalePercent, loaded.FontScalePercent);
             Assert.Equal(settings.ShowFrequencyPanel, loaded.ShowFrequencyPanel);
             Assert.Equal(settings.ShowAudioPanel, loaded.ShowAudioPanel);
             Assert.Equal(settings.ShowStatusReceiver, loaded.ShowStatusReceiver);
             Assert.Equal(settings.ShowStatusTuner, loaded.ShowStatusTuner);
             Assert.Equal(settings.ShowStatusHint, loaded.ShowStatusHint);
             Assert.Equal(settings.ShowStatusBuffer, loaded.ShowStatusBuffer);
+            Assert.Equal(settings.ShortcutStepUp, loaded.ShortcutStepUp);
+            Assert.Equal(settings.ShortcutToggleRecord, loaded.ShortcutToggleRecord);
+            Assert.Equal(settings.ShortcutZoomIn, loaded.ShortcutZoomIn);
+            Assert.Equal(settings.ShortcutMinimizeToTray, loaded.ShortcutMinimizeToTray);
             Assert.Equal(settings.SelectedDeviceIndex, loaded.SelectedDeviceIndex);
             Assert.Equal(settings.SelectedAudioDeviceId, loaded.SelectedAudioDeviceId);
             Assert.Equal(settings.SelectedSampleRate, loaded.SelectedSampleRate);
@@ -164,6 +200,8 @@ public class ConfigFileTests
             Assert.Equal(settings.AutoNotchLevel, loaded.AutoNotchLevel);
             Assert.Equal(settings.BandIndex, loaded.BandIndex);
             Assert.Equal(settings.StepHz, loaded.StepHz);
+            Assert.Contains("ScanDwellMs=850", text);
+            Assert.Equal(settings.ScanDwellMs, loaded.ScanDwellMs);
             Assert.Equal(settings.SpectrumHue, loaded.SpectrumHue);
             Assert.Equal(settings.SpectrumContrast, loaded.SpectrumContrast);
             Assert.Equal(settings.SpectrumBrightness, loaded.SpectrumBrightness);
@@ -175,6 +213,15 @@ public class ConfigFileTests
             Assert.Equal(settings.WindowWidth, loaded.WindowWidth);
             Assert.Equal(settings.WindowHeight, loaded.WindowHeight);
             Assert.Equal(settings.WindowMaximized, loaded.WindowMaximized);
+            Assert.Equal(settings.LastMonitorId, loaded.LastMonitorId);
+            Assert.Equal(settings.MonitorLayouts, loaded.MonitorLayouts);
+            Assert.Equal(settings.DetachedPanels, loaded.DetachedPanels);
+            Assert.Equal(settings.DetachedPanelLayouts, loaded.DetachedPanelLayouts);
+            Assert.Equal(settings.LeftPanelWidth, loaded.LeftPanelWidth);
+            Assert.Equal(settings.RightPanelWidth, loaded.RightPanelWidth);
+            Assert.Equal(settings.PanelLayoutPresets, loaded.PanelLayoutPresets);
+            Assert.Equal(settings.GainCalibrationTable, loaded.GainCalibrationTable);
+            Assert.Equal(settings.ScanDwellMs, loaded.ScanDwellMs);
             Assert.Equal(settings.AlwaysOnTop, loaded.AlwaysOnTop);
             Assert.Equal(settings.MiniMode, loaded.MiniMode);
         }
@@ -199,6 +246,13 @@ public class ConfigFileTests
             Assert.Contains("\"AgcMode\": \"Slow\"", text);
             Assert.Contains("\"AccentColor\": \"Purple\"", text);
             Assert.Contains("\"WheelMode\": \"Step5kHz\"", text);
+            Assert.Contains("\"DpiAwareness\": \"PerMonitor\"", text);
+            Assert.Contains("\"FontScalePercent\": 120", text);
+            Assert.Contains("\"LastMonitorId\": \"\\\\\\\\.\\\\DISPLAY2\"", text);
+            Assert.Contains("\"ShortcutStepUp\": \"K\"", text);
+            Assert.Contains("\"ShortcutToggleRecord\": \"Ctrl+Shift+R\"", text);
+            Assert.Contains("GainCalibrationTable", text);
+            Assert.Contains("\"ScanDwellMs\": 850", text);
 
             var loaded = ConfigFile.Load(path);
             Assert.Equal(settings.VfoFrequencyHz, loaded.VfoFrequencyHz);
@@ -207,10 +261,25 @@ public class ConfigFileTests
             Assert.Equal(settings.FmDeEmphasis, loaded.FmDeEmphasis);
             Assert.Equal(settings.AccentColor, loaded.AccentColor);
             Assert.Equal(settings.WheelMode, loaded.WheelMode);
+            Assert.Equal(settings.DpiAwareness, loaded.DpiAwareness);
+            Assert.Equal(settings.FontScalePercent, loaded.FontScalePercent);
             Assert.Equal(settings.ShowFrequencyPanel, loaded.ShowFrequencyPanel);
             Assert.Equal(settings.ShowStatusReceiver, loaded.ShowStatusReceiver);
             Assert.Equal(settings.ShowStatusBuffer, loaded.ShowStatusBuffer);
+            Assert.Equal(settings.ShortcutStepUp, loaded.ShortcutStepUp);
+            Assert.Equal(settings.ShortcutToggleRecord, loaded.ShortcutToggleRecord);
+            Assert.Equal(settings.ShortcutZoomIn, loaded.ShortcutZoomIn);
+            Assert.Equal(settings.ShortcutMinimizeToTray, loaded.ShortcutMinimizeToTray);
             Assert.Equal(settings.WindowMaximized, loaded.WindowMaximized);
+            Assert.Equal(settings.LastMonitorId, loaded.LastMonitorId);
+            Assert.Equal(settings.MonitorLayouts, loaded.MonitorLayouts);
+            Assert.Equal(settings.DetachedPanels, loaded.DetachedPanels);
+            Assert.Equal(settings.DetachedPanelLayouts, loaded.DetachedPanelLayouts);
+            Assert.Equal(settings.LeftPanelWidth, loaded.LeftPanelWidth);
+            Assert.Equal(settings.RightPanelWidth, loaded.RightPanelWidth);
+            Assert.Equal(settings.PanelLayoutPresets, loaded.PanelLayoutPresets);
+            Assert.Equal(settings.GainCalibrationTable, loaded.GainCalibrationTable);
+            Assert.Equal(settings.ScanDwellMs, loaded.ScanDwellMs);
             Assert.Equal(settings.AlwaysOnTop, loaded.AlwaysOnTop);
             Assert.Equal(settings.MiniMode, loaded.MiniMode);
         }
@@ -318,6 +387,7 @@ public class ConfigFileTests
             Mode=42
             [Display]
             WheelMode=NotAWheelMode
+            DpiAwareness=NotADpiMode
             """;
 
         var settings = IniSettings.Parse(text);
@@ -326,6 +396,7 @@ public class ConfigFileTests
         Assert.Equal(AppAccent.Cyan, settings.AccentColor);
         Assert.Equal(DemodMode.WFM, settings.Mode);
         Assert.Equal(WheelBehavior.SelectedStep, settings.WheelMode);
+        Assert.Equal(DpiAwarenessMode.PerMonitorV2, settings.DpiAwareness);
     }
 
     [Fact]

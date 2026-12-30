@@ -689,6 +689,7 @@
             <Style TargetType="{x:Type ScrollBar}" BasedOn="{StaticResource DarkScrollBar}"/>
 
             <Style TargetType="{x:Type ToolTip}">
+                <EventSetter Event="Opened" Handler="ToolTip_Opened"/>
                 <Setter Property="Background" Value="{DynamicResource ToolTipBackgroundBrush}"/>
                 <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
                 <Setter Property="BorderBrush" Value="{DynamicResource ToolTipBorderBrush}"/>

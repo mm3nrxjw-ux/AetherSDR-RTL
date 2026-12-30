@@ -8,14 +8,17 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using AetherSdr.App.Controls;
 using AetherSdr.App.Dialogs;
+using AetherSdr.App.Input;
 using AetherSdr.App.Interop;
 using AetherSdr.App.Models;
 using AetherSdr.App.Themes;
+using AetherSdr.App.Windows;
 using AetherSdr.Core.Diagnostics;
 using AetherSdr.Core.Dsp;
 using AetherSdr.Core.Engine;
@@ -50,6 +53,7 @@ public partial class MainWindow : Window
     private bool _running;
     private bool _recording;
     private bool _scanning;
+    private int _scanDwellMs = ScanDwellPolicy.DefaultDwellMs;
     private bool _audioErrorShown;
     private long _lastSpectrumVersion = -1;
     private double _lastCenterFrequency = -1;
@@ -103,6 +107,8 @@ public partial class MainWindow : Window
     private double _compressorReleaseMs = 150.0;
     private bool _signalScaleSPoints;
     private double _signalMeterOffsetDb;
+    private Dictionary<string, double> _gainCalibration = new(StringComparer.OrdinalIgnoreCase);
+    private string _gainCalibrationSummary = string.Empty;
     private double _lastSignalDbfs = -120.0;
     private bool _nbEnabled;
     private double _nbLevel = 50.0;
@@ -120,6 +126,35 @@ public partial class MainWindow : Window
     private AppTheme _theme = AppTheme.Dark;
     private AppAccent _accent = AppAccent.Cyan;
     private WheelBehavior _wheelMode = WheelBehavior.SelectedStep;
+    private DpiAwarenessMode _dpiAwareness = DpiAwarenessMode.PerMonitorV2;
+    private int _fontScalePercent = 100;
+    private double _leftPanelWidth = PanelLayoutPresetStore.DefaultLeftPanelWidth;
+    private double _rightPanelWidth = PanelLayoutPresetStore.DefaultRightPanelWidth;
+    private List<PanelLayoutPreset> _panelLayoutPresets = new();
+    private readonly List<MenuItem> _panelLayoutPresetMenuItems = new();
+    private double _normalMinWidth = 1200;
+    private double _normalMinHeight = 760;
+    private Dictionary<string, MonitorLayout> _monitorLayouts = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, DetachedPanelLayout> _detachedPanelLayouts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _detachedPanelIds = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, DetachedPanelWindow> _detachedWindows = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, DetachablePanel> _detachablePanels = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, DockedPanelSlot> _dockedPanelSlots = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _panelIdByVisibilityKey = new(StringComparer.Ordinal);
+    private static readonly string[] DetachedPanelOrder =
+    {
+        "Spectrum", "Frequency", "Demodulation", "NoiseReduction", "Compressor", "Audio",
+        "Hardware", "BandPresets", "BandScanner", "DisplayControls",
+    };
+    private bool _fullScreenReattachSpectrum;
+    private bool _shuttingDown;
+    private string _lastMonitorId = string.Empty;
+    private string _trackedMonitorId = string.Empty;
+    private MonitorLayout? _trackedLayout;
+    private bool _applyingMonitorLayout;
+    private bool _inSizeMove;
+    private bool _pendingMonitorLayoutApply;
+    private readonly DispatcherTimer _monitorLayoutTimer;
     private bool _exitConfirmed;
     private readonly Dictionary<string, bool> _panelVisible = new(StringComparer.Ordinal)
     {
@@ -143,6 +178,8 @@ public partial class MainWindow : Window
         ["Audio output"] = true,
         ["Buffer status"] = true,
     };
+    private Dictionary<ShortcutAction, string> _shortcuts = KeyboardShortcuts.Defaults();
+    private Dictionary<string, ShortcutAction> _shortcutActions = new(StringComparer.OrdinalIgnoreCase);
     private string _lastTunerShort = string.Empty;
     private bool _lastAudioAvailable = true;
     private long _lastDroppedBytes;
@@ -165,6 +202,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        InitializeDetachablePanels();
 
         _uiTimer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(40) };
         _uiTimer.Tick += UiTimer_Tick;
@@ -172,6 +210,8 @@ public partial class MainWindow : Window
         _ppmTimer.Tick += PpmTimer_Tick;
         _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3.2) };
         _toastTimer.Tick += ToastTimer_Tick;
+        _monitorLayoutTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+        _monitorLayoutTimer.Tick += MonitorLayoutTimer_Tick;
 
         Display.TuneRequested += Display_TuneRequested;
         Display.RecenterRequested += Display_RecenterRequested;
@@ -180,6 +220,7 @@ public partial class MainWindow : Window
 
         BuildBandButtons();
         InitializeDefaults();
+        ApplyShortcutMap();
 
         _uiTimer.Start();
     }
@@ -245,6 +286,8 @@ public partial class MainWindow : Window
         AgcCombo.SelectedIndex = 2;
         _signalScaleSPoints = false;
         _signalMeterOffsetDb = 0.0;
+        _gainCalibration.Clear();
+        _gainCalibrationSummary = string.Empty;
         _lastSignalDbfs = -120.0;
         SignalScaleCombo.SelectedIndex = 0;
         SignalSensitivitySlider.Value = 0;
@@ -286,6 +329,9 @@ public partial class MainWindow : Window
         MuteToggle.IsChecked = false;
         RecordToggle.IsChecked = false;
         ScanToggle.IsChecked = false;
+        _scanDwellMs = ScanDwellPolicy.DefaultDwellMs;
+        ScanDwellSlider.Value = _scanDwellMs;
+        UpdateScanDwellUi();
         ModeWfm.IsChecked = true;
         InitializeReceiverSelectors();
 
@@ -394,12 +440,42 @@ public partial class MainWindow : Window
             _exitConfirmed = true;
         }
 
+        _shuttingDown = true;
         SaveSettings();
+        CloseDetachedWindowsForShutdown();
         _uiTimer.Stop();
         _ppmTimer.Stop();
         _toastTimer.Stop();
+        _monitorLayoutTimer.Stop();
         DisposeTrayIcon();
         _engine.Dispose();
+    }
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        var handle = new WindowInteropHelper(this).Handle;
+        if (handle != IntPtr.Zero)
+        {
+            HwndSource.FromHwnd(handle)?.AddHook(WindowMessageHook);
+        }
+    }
+
+    private IntPtr WindowMessageHook(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        const int WmEnterSizeMove = 0x0231;
+        const int WmExitSizeMove = 0x0232;
+        if (message == WmEnterSizeMove)
+        {
+            _inSizeMove = true;
+        }
+        else if (message == WmExitSizeMove)
+        {
+            _inSizeMove = false;
+            OnWindowMoveCompleted();
+        }
+
+        return IntPtr.Zero;
     }
 
     private void Window_StateChanged(object? sender, EventArgs e)
@@ -407,7 +483,178 @@ public partial class MainWindow : Window
         if (WindowState == WindowState.Minimized)
         {
             MinimizeToTray();
+            return;
         }
+
+        HandleWindowGeometryChanged();
+    }
+
+    private void Window_LocationChanged(object? sender, EventArgs e) => HandleWindowGeometryChanged();
+
+    private void Window_SizeChanged(object sender, SizeChangedEventArgs e) => HandleWindowGeometryChanged();
+
+    private void MonitorLayoutTimer_Tick(object? sender, EventArgs e)
+    {
+        _monitorLayoutTimer.Stop();
+        if (_inSizeMove) return;
+        OnWindowMoveCompleted();
+    }
+
+    private void HandleWindowGeometryChanged()
+    {
+        if (_initializing || _applyingMonitorLayout || _miniMode || _fullScreen) return;
+        if (WindowState == WindowState.Minimized) return;
+        var handle = new WindowInteropHelper(this).Handle;
+        if (handle == IntPtr.Zero) return;
+        if (!MonitorLayoutInterop.TryCaptureLayout(handle, out var monitor, out var layout)) return;
+
+        if (!string.Equals(_trackedMonitorId, monitor.DeviceId, StringComparison.OrdinalIgnoreCase))
+        {
+            if (!string.IsNullOrEmpty(_trackedMonitorId) && _trackedLayout != null)
+            {
+                _monitorLayouts[_trackedMonitorId] = _trackedLayout;
+            }
+
+            _trackedMonitorId = monitor.DeviceId;
+            _trackedLayout = layout;
+            _lastMonitorId = monitor.DeviceId;
+            _pendingMonitorLayoutApply = true;
+            _monitorLayoutTimer.Stop();
+            _monitorLayoutTimer.Start();
+            return;
+        }
+
+        _trackedLayout = layout;
+        _lastMonitorId = monitor.DeviceId;
+        if (_pendingMonitorLayoutApply && !_inSizeMove)
+        {
+            _monitorLayoutTimer.Stop();
+            _monitorLayoutTimer.Start();
+        }
+    }
+
+    private void OnWindowMoveCompleted()
+    {
+        if (_initializing || _applyingMonitorLayout || _miniMode || _fullScreen) return;
+        if (!_pendingMonitorLayoutApply) return;
+        _pendingMonitorLayoutApply = false;
+        _monitorLayoutTimer.Stop();
+
+        var handle = new WindowInteropHelper(this).Handle;
+        if (handle == IntPtr.Zero) return;
+        if (!MonitorLayoutInterop.TryGetMonitorForWindow(handle, out var monitor)) return;
+        if (!string.Equals(_trackedMonitorId, monitor.DeviceId, StringComparison.OrdinalIgnoreCase))
+        {
+            if (!string.IsNullOrEmpty(_trackedMonitorId) && _trackedLayout != null)
+            {
+                _monitorLayouts[_trackedMonitorId] = _trackedLayout;
+            }
+
+            _trackedMonitorId = monitor.DeviceId;
+        }
+
+        if (_monitorLayouts.TryGetValue(monitor.DeviceId, out var saved))
+        {
+            var bounds = MonitorLayoutInterop.ClampToWorkArea(saved, monitor);
+            ApplyWindowPlacement(bounds, saved.Maximized, monitor);
+        }
+        else if (MonitorLayoutInterop.TryCaptureLayout(handle, out _, out var current))
+        {
+            _trackedLayout = current;
+            _lastMonitorId = monitor.DeviceId;
+            _monitorLayouts[monitor.DeviceId] = current;
+        }
+    }
+
+    private bool TryRestoreMonitorLayout(out bool maximized)
+    {
+        maximized = false;
+        var handle = new WindowInteropHelper(this).Handle;
+        if (handle == IntPtr.Zero) return false;
+
+        MonitorInfo monitor;
+        MonitorLayout? layout = null;
+        if (!string.IsNullOrWhiteSpace(_lastMonitorId) &&
+            MonitorLayoutInterop.TryGetMonitorById(_lastMonitorId, out monitor))
+        {
+            _monitorLayouts.TryGetValue(_lastMonitorId, out layout);
+        }
+        else if (MonitorLayoutInterop.TryGetPrimaryMonitor(out monitor))
+        {
+            _monitorLayouts.TryGetValue(monitor.DeviceId, out layout);
+            if (layout != null) _lastMonitorId = monitor.DeviceId;
+        }
+        else
+        {
+            return false;
+        }
+
+        if (layout == null) return false;
+        var bounds = MonitorLayoutInterop.ClampToWorkArea(layout, monitor);
+        ApplyWindowPlacement(bounds, layout.Maximized, monitor);
+        maximized = layout.Maximized;
+        return true;
+    }
+
+    private void ApplyWindowPlacement(PixelRect bounds, bool maximized, MonitorInfo monitor)
+    {
+        var handle = new WindowInteropHelper(this).Handle;
+        if (handle == IntPtr.Zero) return;
+        _applyingMonitorLayout = true;
+        try
+        {
+            if (WindowState != WindowState.Normal)
+            {
+                WindowState = WindowState.Normal;
+            }
+
+            MonitorLayoutInterop.MoveWindow(handle, bounds);
+            _trackedMonitorId = monitor.DeviceId;
+            _lastMonitorId = monitor.DeviceId;
+            _trackedLayout = new MonitorLayout(
+                monitor.DeviceId,
+                bounds.Left,
+                bounds.Top,
+                bounds.Width,
+                bounds.Height,
+                maximized);
+            _monitorLayouts[monitor.DeviceId] = _trackedLayout;
+            if (maximized)
+            {
+                WindowState = WindowState.Maximized;
+            }
+        }
+        finally
+        {
+            _applyingMonitorLayout = false;
+        }
+    }
+
+    private void CaptureCurrentLayoutCandidate()
+    {
+        var handle = new WindowInteropHelper(this).Handle;
+        if (handle == IntPtr.Zero) return;
+        if (WindowState == WindowState.Minimized) return;
+        if (!MonitorLayoutInterop.TryCaptureLayout(handle, out var monitor, out var layout)) return;
+        if (!string.Equals(_trackedMonitorId, monitor.DeviceId, StringComparison.OrdinalIgnoreCase))
+        {
+            if (!string.IsNullOrEmpty(_trackedMonitorId) && _trackedLayout != null)
+            {
+                _monitorLayouts[_trackedMonitorId] = _trackedLayout;
+            }
+
+            _trackedMonitorId = monitor.DeviceId;
+        }
+
+        _trackedLayout = layout;
+        _lastMonitorId = monitor.DeviceId;
+    }
+
+    private void SaveTrackedLayout()
+    {
+        if (string.IsNullOrEmpty(_trackedMonitorId) || _trackedLayout == null) return;
+        _monitorLayouts[_trackedMonitorId] = _trackedLayout;
+        _lastMonitorId = _trackedMonitorId;
     }
 
     private void InitializeTrayIcon()
@@ -527,6 +774,7 @@ public partial class MainWindow : Window
         if (_trayIcon != null) _trayIcon.Visible = true;
         ShowInTaskbar = false;
         Hide();
+        UpdateDetachedWindowVisibility();
     }
 
     private void RestoreFromTray()
@@ -536,6 +784,7 @@ public partial class MainWindow : Window
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         Activate();
         Focus();
+        UpdateDetachedWindowVisibility();
     }
 
     private void ViewButton_Click(object sender, RoutedEventArgs e)
@@ -548,10 +797,15 @@ public partial class MainWindow : Window
         menu.IsOpen = true;
     }
 
-    private void ViewMenu_Opened(object sender, RoutedEventArgs e) => UpdateViewMenuState();
+    private void ViewMenu_Opened(object sender, RoutedEventArgs e)
+    {
+        if (sender is ContextMenu menu) UiFontScale.ApplyToElement(menu);
+        UpdateViewMenuState();
+    }
 
     private void UpdateViewMenuState()
     {
+        RebuildPanelLayoutsMenu();
         var menu = ViewButton.ContextMenu;
         if (menu == null) return;
         foreach (var item in menu.Items)
@@ -602,6 +856,17 @@ public partial class MainWindow : Window
                         }
                     }
                     break;
+                case "Detached windows":
+                    foreach (var detachedItem in menuItem.Items)
+                    {
+                        if (detachedItem is MenuItem detachedMenuItem &&
+                            detachedMenuItem.Tag is string panelId &&
+                            _detachablePanels.ContainsKey(panelId))
+                        {
+                            detachedMenuItem.IsChecked = IsPanelDetached(panelId);
+                        }
+                    }
+                    break;
                 case "Mouse wheel":
                     foreach (var wheelItem in menuItem.Items)
                     {
@@ -624,6 +889,32 @@ public partial class MainWindow : Window
                         }
                     }
                     break;
+                case "High-DPI scaling":
+                    foreach (var dpiItem in menuItem.Items)
+                    {
+                        if (dpiItem is not MenuItem dpiMenuItem) continue;
+                        if (dpiMenuItem.Tag is string dpiTag &&
+                            Enum.TryParse<DpiAwarenessMode>(dpiTag, out var dpiMode))
+                        {
+                            dpiMenuItem.IsChecked = dpiMode == _dpiAwareness;
+                        }
+                        else if (string.Equals(dpiMenuItem.Header?.ToString(), "Restart to apply", StringComparison.Ordinal))
+                        {
+                            dpiMenuItem.IsEnabled = _dpiAwareness != DpiAwareness.ActiveMode;
+                        }
+                    }
+                    break;
+                case "Font scale":
+                    foreach (var fontItem in menuItem.Items)
+                    {
+                        if (fontItem is MenuItem fontMenuItem &&
+                            fontMenuItem.Tag is string fontTag &&
+                            int.TryParse(fontTag, out var fontPercent))
+                        {
+                            fontMenuItem.IsChecked = fontPercent == _fontScalePercent;
+                        }
+                    }
+                    break;
             }
         }
     }
@@ -639,6 +930,10 @@ public partial class MainWindow : Window
     private void SetAlwaysOnTop(bool enabled, bool showToast = true)
     {
         Topmost = enabled;
+        foreach (var window in _detachedWindows.Values)
+        {
+            window.Topmost = enabled;
+        }
         UpdateViewMenuState();
         UpdateTrayMenuState();
         UpdateMiniView();
@@ -658,6 +953,10 @@ public partial class MainWindow : Window
         _theme = theme;
         ThemeManager.Apply(theme, _accent);
         DwmInterop.ApplyTheme(this, theme);
+        foreach (var window in _detachedWindows.Values)
+        {
+            DwmInterop.ApplyTheme(window, theme);
+        }
         Display.ApplyTheme();
         SignalMeter.ApplyTheme();
         UpdateViewMenuState();
@@ -688,6 +987,11 @@ public partial class MainWindow : Window
     {
         if (sender is MenuItem { Tag: string key } && _panelVisible.ContainsKey(key))
         {
+            if (_panelIdByVisibilityKey.TryGetValue(key, out var detachedId) && IsPanelDetached(detachedId))
+            {
+                ShowToast($"{key} is detached in its own window");
+                return;
+            }
             _panelVisible[key] = !_panelVisible[key];
             ApplyPanelVisibility();
             UpdateViewMenuState();
@@ -709,33 +1013,553 @@ public partial class MainWindow : Window
 
     private void ApplyPanelVisibility()
     {
-        FrequencyCard.Visibility = PanelVisibility("Frequency");
-        DemodulationCard.Visibility = PanelVisibility("Demodulation");
-        NoiseReductionCard.Visibility = PanelVisibility("Noise reduction");
-        CompressorCard.Visibility = PanelVisibility("Compressor");
-        AudioCard.Visibility = PanelVisibility("Audio");
-        HardwareCard.Visibility = PanelVisibility("Hardware");
-        BandPresetsCard.Visibility = PanelVisibility("Band presets");
-        BandScannerCard.Visibility = PanelVisibility("Band scanner");
+        ApplyCardVisibility(FrequencyCard, "Frequency", "Frequency");
+        ApplyCardVisibility(DemodulationCard, "Demodulation", "Demodulation");
+        ApplyCardVisibility(NoiseReductionCard, "NoiseReduction", "Noise reduction");
+        ApplyCardVisibility(CompressorCard, "Compressor", "Compressor");
+        ApplyCardVisibility(AudioCard, "Audio", "Audio");
+        ApplyCardVisibility(HardwareCard, "Hardware", "Hardware");
+        ApplyCardVisibility(BandPresetsCard, "BandPresets", "Band presets");
+        ApplyCardVisibility(BandScannerCard, "BandScanner", "Band scanner");
+        ApplyCardVisibility(DisplayControlsPanel, "DisplayControls", "Display controls");
         if (_fullScreen) return;
 
-        var anyLeft = _panelVisible["Frequency"] ||
-                      _panelVisible["Demodulation"] ||
-                      _panelVisible["Noise reduction"] ||
-                      _panelVisible["Compressor"] ||
-                      _panelVisible["Audio"];
-        var anyRight = _panelVisible["Hardware"] ||
-                       _panelVisible["Band presets"] ||
-                       _panelVisible["Band scanner"];
+        var anyLeft = IsPanelDockedAndVisible("Frequency", "Frequency") ||
+                      IsPanelDockedAndVisible("Demodulation", "Demodulation") ||
+                      IsPanelDockedAndVisible("NoiseReduction", "Noise reduction") ||
+                      IsPanelDockedAndVisible("Compressor", "Compressor") ||
+                      IsPanelDockedAndVisible("Audio", "Audio");
+        var anyRight = IsPanelDockedAndVisible("Hardware", "Hardware") ||
+                       IsPanelDockedAndVisible("BandPresets", "Band presets") ||
+                       IsPanelDockedAndVisible("BandScanner", "Band scanner");
         LeftPanel.Visibility = anyLeft ? Visibility.Visible : Visibility.Collapsed;
-        LeftColumn.Width = new GridLength(anyLeft ? 320 : 0);
+        LeftColumn.MinWidth = anyLeft ? PanelLayoutPresetStore.MinPanelWidth : 0;
+        LeftColumn.MaxWidth = anyLeft ? PanelLayoutPresetStore.MaxPanelWidth : double.PositiveInfinity;
+        LeftColumn.Width = new GridLength(anyLeft ? _leftPanelWidth : 0);
+        LeftSplitterColumn.Width = new GridLength(anyLeft ? 10 : 0);
+        LeftSplitter.Visibility = anyLeft ? Visibility.Visible : Visibility.Collapsed;
         RightPanel.Visibility = anyRight ? Visibility.Visible : Visibility.Collapsed;
-        RightColumn.Width = new GridLength(anyRight ? 312 : 0);
-        DisplayControlsPanel.Visibility = _panelVisible["Display controls"] ? Visibility.Visible : Visibility.Collapsed;
+        RightColumn.MinWidth = anyRight ? PanelLayoutPresetStore.MinPanelWidth : 0;
+        RightColumn.MaxWidth = anyRight ? PanelLayoutPresetStore.MaxPanelWidth : double.PositiveInfinity;
+        RightColumn.Width = new GridLength(anyRight ? _rightPanelWidth : 0);
+        RightSplitterColumn.Width = new GridLength(anyRight ? 10 : 0);
+        RightSplitter.Visibility = anyRight ? Visibility.Visible : Visibility.Collapsed;
+        CenterColumn.Width = new GridLength(1, GridUnitType.Star);
+        DetachedSpectrumPlaceholder.Visibility = IsPanelDetached("Spectrum") ? Visibility.Visible : Visibility.Collapsed;
+        DisplayControlsPanel.Visibility = IsPanelDetached("DisplayControls")
+            ? Visibility.Visible
+            : PanelVisibility("Display controls");
     }
+
+    private void ApplyCardVisibility(FrameworkElement element, string panelId, string visibilityKey)
+    {
+        element.Visibility = IsPanelDetached(panelId) ? Visibility.Visible : PanelVisibility(visibilityKey);
+    }
+
+    private bool IsPanelDockedAndVisible(string panelId, string visibilityKey) =>
+        !IsPanelDetached(panelId) &&
+        _panelVisible.TryGetValue(visibilityKey, out var visible) &&
+        visible;
 
     private Visibility PanelVisibility(string key) =>
         _panelVisible.TryGetValue(key, out var visible) && visible ? Visibility.Visible : Visibility.Collapsed;
+
+    private void PanelSplitter_DragCompleted(object sender, DragCompletedEventArgs e)
+    {
+        UpdatePanelWidthsFromColumns();
+        ApplyPanelVisibility();
+    }
+
+    private void UpdatePanelWidthsFromColumns()
+    {
+        if (_fullScreen) return;
+        if (LeftColumn.Width.IsAbsolute && LeftColumn.Width.Value > 0)
+        {
+            _leftPanelWidth = PanelLayoutPresetStore.NormalizeWidth(LeftColumn.Width.Value, _leftPanelWidth);
+        }
+
+        if (RightColumn.Width.IsAbsolute && RightColumn.Width.Value > 0)
+        {
+            _rightPanelWidth = PanelLayoutPresetStore.NormalizeWidth(RightColumn.Width.Value, _rightPanelWidth);
+        }
+    }
+
+    private void RebuildPanelLayoutsMenu()
+    {
+        if (PanelLayoutsMenu == null) return;
+        foreach (var item in _panelLayoutPresetMenuItems)
+        {
+            PanelLayoutsMenu.Items.Remove(item);
+        }
+
+        _panelLayoutPresetMenuItems.Clear();
+        if (PanelLayoutsSavedSeparator != null)
+        {
+            PanelLayoutsSavedSeparator.Visibility = _panelLayoutPresets.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        for (var i = 0; i < _panelLayoutPresets.Count; i++)
+        {
+            var preset = _panelLayoutPresets[i];
+            var item = new MenuItem
+            {
+                Header = preset.Name,
+                Tag = preset,
+                ToolTip = $"Restore saved panel layout '{preset.Name}'",
+            };
+            item.Click += SavedPanelLayoutMenuItem_Click;
+            PanelLayoutsMenu.Items.Insert(1 + i, item);
+            _panelLayoutPresetMenuItems.Add(item);
+        }
+    }
+
+    private void DefaultPanelLayoutMenuItem_Click(object sender, RoutedEventArgs e) => ApplyDefaultPanelLayout();
+
+    private void ApplyDefaultPanelLayout()
+    {
+        foreach (var key in _panelVisible.Keys.ToArray())
+        {
+            _panelVisible[key] = true;
+        }
+
+        _leftPanelWidth = PanelLayoutPresetStore.DefaultLeftPanelWidth;
+        _rightPanelWidth = PanelLayoutPresetStore.DefaultRightPanelWidth;
+        RedockAllDetachedPanels();
+        _detachedPanelLayouts.Clear();
+        ApplyPanelVisibility();
+        UpdateViewMenuState();
+        SaveSettings();
+        ShowToast("Default layout applied");
+    }
+
+    private void SavePanelLayoutMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        var defaultName = "Layout 1";
+        for (var i = 2; _panelLayoutPresets.Any(preset => string.Equals(preset.Name, defaultName, StringComparison.OrdinalIgnoreCase)); i++)
+        {
+            defaultName = $"Layout {i}";
+        }
+
+        var name = LayoutPresetDialog.Show(this, defaultName);
+        if (string.IsNullOrWhiteSpace(name)) return;
+        var normalized = PanelLayoutPresetStore.NormalizeName(name);
+        var existing = _panelLayoutPresets.FirstOrDefault(preset =>
+            string.Equals(preset.Name, normalized, StringComparison.OrdinalIgnoreCase));
+        if (existing != null &&
+            !ConfirmDialog.Show(this, "Replace panel layout?", $"A layout preset named \"{normalized}\" already exists. Replace it?", "Replace"))
+        {
+            return;
+        }
+
+        var captured = CapturePanelLayoutPreset(normalized);
+        if (existing != null)
+        {
+            _panelLayoutPresets[_panelLayoutPresets.IndexOf(existing)] = captured;
+        }
+        else
+        {
+            _panelLayoutPresets.Add(captured);
+        }
+
+        SaveSettings();
+        RebuildPanelLayoutsMenu();
+        UpdateViewMenuState();
+        ShowToast($"Layout saved: {normalized}");
+    }
+
+    private void DeletePanelLayoutMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (_panelLayoutPresets.Count == 0)
+        {
+            ShowToast("No saved layouts");
+            return;
+        }
+
+        var dialog = new PanelLayoutsDialog(_panelLayoutPresets.Select(preset => preset.Name).ToList())
+        {
+            Owner = this,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+        };
+        dialog.ShowDialog();
+        var deleted = dialog.DeletedNames;
+        if (deleted.Count == 0) return;
+        foreach (var name in deleted)
+        {
+            _panelLayoutPresets.RemoveAll(preset => string.Equals(preset.Name, name, StringComparison.OrdinalIgnoreCase));
+        }
+
+        SaveSettings();
+        RebuildPanelLayoutsMenu();
+        UpdateViewMenuState();
+        ShowToast(deleted.Count == 1 ? $"Layout deleted: {deleted[0]}" : $"{deleted.Count} layouts deleted");
+    }
+
+    private void SavedPanelLayoutMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem { Tag: PanelLayoutPreset preset })
+        {
+            ApplyPanelLayoutPreset(preset);
+        }
+    }
+
+    private PanelLayoutPreset CapturePanelLayoutPreset(string name)
+    {
+        foreach (var id in _detachedWindows.Keys.ToArray())
+        {
+            CaptureDetachedWindowLayout(id);
+        }
+
+        return new PanelLayoutPreset
+        {
+            Name = PanelLayoutPresetStore.NormalizeName(name),
+            ShowFrequencyPanel = _panelVisible["Frequency"],
+            ShowDemodulationPanel = _panelVisible["Demodulation"],
+            ShowNoiseReductionPanel = _panelVisible["Noise reduction"],
+            ShowCompressorPanel = _panelVisible["Compressor"],
+            ShowAudioPanel = _panelVisible["Audio"],
+            ShowHardwarePanel = _panelVisible["Hardware"],
+            ShowBandPresetsPanel = _panelVisible["Band presets"],
+            ShowBandScannerPanel = _panelVisible["Band scanner"],
+            ShowDisplayControlsPanel = _panelVisible["Display controls"],
+            LeftPanelWidth = _leftPanelWidth,
+            RightPanelWidth = _rightPanelWidth,
+            DetachedPanels = SerializeDetachedPanels(),
+            DetachedPanelLayouts = DetachedPanelLayoutStore.Serialize(_detachedPanelLayouts),
+        };
+    }
+
+    private void ApplyPanelLayoutPreset(PanelLayoutPreset preset)
+    {
+        var name = PanelLayoutPresetStore.NormalizeName(preset.Name);
+        RedockAllDetachedPanels();
+        _panelVisible["Frequency"] = preset.ShowFrequencyPanel;
+        _panelVisible["Demodulation"] = preset.ShowDemodulationPanel;
+        _panelVisible["Noise reduction"] = preset.ShowNoiseReductionPanel;
+        _panelVisible["Compressor"] = preset.ShowCompressorPanel;
+        _panelVisible["Audio"] = preset.ShowAudioPanel;
+        _panelVisible["Hardware"] = preset.ShowHardwarePanel;
+        _panelVisible["Band presets"] = preset.ShowBandPresetsPanel;
+        _panelVisible["Band scanner"] = preset.ShowBandScannerPanel;
+        _panelVisible["Display controls"] = preset.ShowDisplayControlsPanel;
+        _leftPanelWidth = PanelLayoutPresetStore.NormalizeWidth(preset.LeftPanelWidth, PanelLayoutPresetStore.DefaultLeftPanelWidth);
+        _rightPanelWidth = PanelLayoutPresetStore.NormalizeWidth(preset.RightPanelWidth, PanelLayoutPresetStore.DefaultRightPanelWidth);
+        _detachedPanelLayouts = DetachedPanelLayoutStore.Parse(preset.DetachedPanelLayouts);
+        ApplyPanelVisibility();
+        var targetDetached = ParseDetachedPanelIds(preset.DetachedPanels);
+        foreach (var id in DetachedPanelOrder)
+        {
+            if (targetDetached.Contains(id)) DetachPanel(id, showToast: false);
+        }
+
+        ApplyPanelVisibility();
+        UpdateViewMenuState();
+        SaveSettings();
+        ShowToast($"Layout applied: {name}");
+    }
+
+    private bool RedockAllDetachedPanels()
+    {
+        var dockedAny = false;
+        foreach (var id in DetachedPanelOrder)
+        {
+            if (!IsPanelDetached(id) && !_detachedWindows.ContainsKey(id)) continue;
+            RedockPanel(id, showToast: false);
+            dockedAny = true;
+        }
+
+        return dockedAny;
+    }
+
+    private HashSet<string> ParseDetachedPanelIds(string? text)
+    {
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        if (string.IsNullOrWhiteSpace(text)) return ids;
+        foreach (var raw in text.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (_detachablePanels.ContainsKey(raw)) ids.Add(raw);
+        }
+
+        return ids;
+    }
+
+    private void InitializeDetachablePanels()
+    {
+        AddDetachablePanel(new DetachablePanel("Spectrum", "Spectrum & waterfall", null, CenterPanel, 1000, 680, 560, 360, false));
+        AddDetachablePanel(new DetachablePanel("Frequency", "Frequency", "Frequency", FrequencyCard, 360, 300, 320, 220, true));
+        AddDetachablePanel(new DetachablePanel("Demodulation", "Demodulation", "Demodulation", DemodulationCard, 360, 620, 320, 320, true));
+        AddDetachablePanel(new DetachablePanel("NoiseReduction", "Noise reduction", "Noise reduction", NoiseReductionCard, 360, 360, 320, 240, true));
+        AddDetachablePanel(new DetachablePanel("Compressor", "Compressor", "Compressor", CompressorCard, 360, 420, 320, 280, true));
+        AddDetachablePanel(new DetachablePanel("Audio", "Audio", "Audio", AudioCard, 360, 320, 320, 240, true));
+        AddDetachablePanel(new DetachablePanel("Hardware", "Hardware", "Hardware", HardwareCard, 380, 760, 340, 360, true));
+        AddDetachablePanel(new DetachablePanel("BandPresets", "Band presets", "Band presets", BandPresetsCard, 360, 360, 320, 240, true));
+        AddDetachablePanel(new DetachablePanel("BandScanner", "Band scanner", "Band scanner", BandScannerCard, 360, 260, 320, 240, true));
+        AddDetachablePanel(new DetachablePanel("DisplayControls", "Display controls", "Display controls", DisplayControlsPanel, 900, 220, 560, 240, true));
+    }
+
+    private void AddDetachablePanel(DetachablePanel panel)
+    {
+        _detachablePanels[panel.Id] = panel;
+        if (panel.VisibilityKey != null) _panelIdByVisibilityKey[panel.VisibilityKey] = panel.Id;
+        DependencyObject? parent = LogicalTreeHelper.GetParent(panel.Element) ?? VisualTreeHelper.GetParent(panel.Element);
+        if (parent == null) return;
+        var index = parent is Panel panelParent ? panelParent.Children.IndexOf(panel.Element) : -1;
+        _dockedPanelSlots[panel.Id] = new DockedPanelSlot(parent, panel.Element, index);
+    }
+
+    private bool IsPanelDetached(string panelId) => _detachedPanelIds.Contains(panelId);
+
+    private void DetachedPanelMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem { Tag: string id } && _detachablePanels.ContainsKey(id))
+        {
+            if (IsPanelDetached(id) || _detachedWindows.ContainsKey(id)) RedockPanel(id);
+            else DetachPanel(id);
+        }
+    }
+
+    private void DockAllPanelsMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        var dockedAny = false;
+        foreach (var id in DetachedPanelOrder)
+        {
+            if (!IsPanelDetached(id) && !_detachedWindows.ContainsKey(id)) continue;
+            RedockPanel(id, showToast: false);
+            dockedAny = true;
+        }
+
+        if (dockedAny)
+        {
+            ApplyPanelVisibility();
+            UpdateViewMenuState();
+            ShowToast("All panels docked");
+        }
+    }
+
+    private void DockSpectrumButton_Click(object sender, RoutedEventArgs e) => RedockPanel("Spectrum");
+
+    private void DetachPanel(string id, bool showToast = true)
+    {
+        if (!_detachablePanels.TryGetValue(id, out var def)) return;
+        if (_detachedWindows.ContainsKey(id)) return;
+        if (def.VisibilityKey != null && _panelVisible.TryGetValue(def.VisibilityKey, out var visible) && !visible)
+        {
+            _panelVisible[def.VisibilityKey] = true;
+        }
+
+        if (!RemoveFromDock(def)) return;
+        _detachedPanelIds.Add(id);
+        var window = new DetachedPanelWindow(
+            id,
+            def.Title,
+            def.Element,
+            def.ScrollContent,
+            def.Width,
+            def.Height,
+            def.MinWidth,
+            def.MinHeight,
+            Icon)
+        {
+            Owner = this,
+            Topmost = Topmost,
+            SuppressLayoutCapture = true,
+        };
+        window.RedockRequested += (_, _) => RedockPanel(id);
+        window.PreviewKeyDown += (_, args) => Window_PreviewKeyDown(this, args);
+        window.LocationChanged += (_, _) => CaptureDetachedWindowLayout(id);
+        window.SizeChanged += (_, _) => CaptureDetachedWindowLayout(id);
+        window.StateChanged += (_, _) => CaptureDetachedWindowLayout(id);
+        _detachedWindows[id] = window;
+        window.Show();
+        PositionDetachedWindow(window, id, def);
+        Dispatcher.BeginInvoke(new Action(() => window.SuppressLayoutCapture = false), DispatcherPriority.ApplicationIdle);
+        ApplyPanelVisibility();
+        UpdateViewMenuState();
+        UpdateDetachedWindowVisibility();
+        if (showToast) ShowToast($"{def.Title} detached");
+    }
+
+    private void RedockPanel(string id, bool showToast = true)
+    {
+        if (!_detachablePanels.TryGetValue(id, out var def)) return;
+        if (!_detachedPanelIds.Contains(id) && !_detachedWindows.ContainsKey(id)) return;
+        if (_detachedWindows.TryGetValue(id, out var window))
+        {
+            CaptureDetachedWindowLayout(id);
+            _detachedWindows.Remove(id);
+            try
+            {
+                window.ReleaseContent();
+                window.CloseForRedock();
+            }
+            catch
+            {
+                // Best-effort cleanup of the detached window.
+            }
+        }
+
+        _detachedPanelIds.Remove(id);
+        RestoreToDock(def);
+        ApplyPanelVisibility();
+        UpdateViewMenuState();
+        if (showToast) ShowToast($"{def.Title} docked");
+    }
+
+    private bool RemoveFromDock(DetachablePanel def)
+    {
+        if (!_dockedPanelSlots.TryGetValue(def.Id, out var slot)) return false;
+        if (slot.Parent is Panel panel)
+        {
+            if (panel.Children.Contains(def.Element)) panel.Children.Remove(def.Element);
+        }
+        else if (slot.Parent is ContentControl contentControl && ReferenceEquals(contentControl.Content, def.Element))
+        {
+            contentControl.Content = null;
+        }
+        else if (slot.Parent is Decorator decorator && ReferenceEquals(decorator.Child, def.Element))
+        {
+            decorator.Child = null;
+        }
+
+        return true;
+    }
+
+    private void RestoreToDock(DetachablePanel def)
+    {
+        if (!_dockedPanelSlots.TryGetValue(def.Id, out var slot)) return;
+        var element = def.Element;
+        if (slot.Parent is Panel panel)
+        {
+            if (panel.Children.Contains(element)) return;
+            var index = Math.Clamp(slot.Index, 0, panel.Children.Count);
+            panel.Children.Insert(index, element);
+        }
+        else if (slot.Parent is ContentControl contentControl)
+        {
+            if (!ReferenceEquals(contentControl.Content, element)) contentControl.Content = element;
+        }
+        else if (slot.Parent is Decorator decorator)
+        {
+            if (!ReferenceEquals(decorator.Child, element)) decorator.Child = element;
+        }
+    }
+
+    private void CaptureDetachedWindowLayout(string id)
+    {
+        if (!_detachedWindows.TryGetValue(id, out var window)) return;
+        if (window.SuppressLayoutCapture) return;
+        if (window.WindowState == WindowState.Minimized) return;
+        var hwnd = new WindowInteropHelper(window).Handle;
+        if (hwnd == IntPtr.Zero) return;
+        if (!MonitorLayoutInterop.TryCaptureLayout(hwnd, out _, out var layout)) return;
+        _detachedPanelLayouts[id] = new DetachedPanelLayout(
+            id,
+            layout.MonitorId,
+            layout.Left,
+            layout.Top,
+            layout.Width,
+            layout.Height,
+            layout.Maximized);
+    }
+
+    private void PositionDetachedWindow(DetachedPanelWindow window, string id, DetachablePanel def)
+    {
+        var hwnd = new WindowInteropHelper(window).Handle;
+        if (hwnd == IntPtr.Zero) return;
+        MonitorInfo monitor;
+        if (_detachedPanelLayouts.TryGetValue(id, out var saved))
+        {
+            if (!MonitorLayoutInterop.TryGetMonitorById(saved.MonitorId, out monitor) &&
+                !MonitorLayoutInterop.TryGetPrimaryMonitor(out monitor))
+            {
+                return;
+            }
+
+            var savedLayout = new MonitorLayout(saved.MonitorId, saved.Left, saved.Top, saved.Width, saved.Height, saved.Maximized);
+            var bounds = MonitorLayoutInterop.ClampToWorkArea(savedLayout, monitor);
+            MonitorLayoutInterop.MoveWindow(hwnd, bounds);
+            if (saved.Maximized) window.WindowState = WindowState.Maximized;
+            return;
+        }
+
+        if (!MonitorLayoutInterop.TryGetMonitorForWindow(new WindowInteropHelper(this).Handle, out monitor) &&
+            !MonitorLayoutInterop.TryGetPrimaryMonitor(out monitor))
+        {
+            return;
+        }
+
+        var dpi = VisualTreeHelper.GetDpi(window);
+        var work = monitor.WorkArea;
+        var width = (int)Math.Round(Math.Min(Math.Max(def.MinWidth, def.Width) * dpi.DpiScaleX, work.Width));
+        var height = (int)Math.Round(Math.Min(Math.Max(def.MinHeight, def.Height) * dpi.DpiScaleY, work.Height));
+        var cascade = 32 * (Math.Max(0, _detachedWindows.Count - 1) % 6);
+        var left = work.Left + Math.Max(0, (work.Width - width) / 2) + cascade;
+        var top = work.Top + Math.Max(0, (work.Height - height) / 2) + cascade;
+        var layout = new MonitorLayout(monitor.DeviceId, left, top, width, height, false);
+        var clamped = MonitorLayoutInterop.ClampToWorkArea(layout, monitor);
+        MonitorLayoutInterop.MoveWindow(hwnd, clamped);
+    }
+
+    private void UpdateDetachedWindowVisibility()
+    {
+        if (_shuttingDown) return;
+        var visible = IsVisible && !_miniMode && !_fullScreen && WindowState != WindowState.Minimized;
+        foreach (var window in _detachedWindows.Values)
+        {
+            if (visible)
+            {
+                if (!window.IsVisible) window.Show();
+            }
+            else if (window.IsVisible)
+            {
+                window.Hide();
+            }
+        }
+    }
+
+    private void CloseDetachedWindowsForShutdown()
+    {
+        foreach (var window in _detachedWindows.Values.ToArray())
+        {
+            try
+            {
+                window.CloseForShutdown();
+            }
+            catch
+            {
+                // Best-effort cleanup of detached windows.
+            }
+        }
+
+        _detachedWindows.Clear();
+    }
+
+    private string SerializeDetachedPanels()
+    {
+        var ids = new HashSet<string>(_detachedPanelIds, StringComparer.Ordinal);
+        if (_fullScreen && _fullScreenReattachSpectrum) ids.Add("Spectrum");
+        return string.Join(";", DetachedPanelOrder.Where(ids.Contains));
+    }
+
+    private void LoadDetachedPanels(string? text)
+    {
+        _detachedPanelIds.Clear();
+        if (string.IsNullOrWhiteSpace(text)) return;
+        foreach (var raw in text.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (_detachablePanels.ContainsKey(raw)) _detachedPanelIds.Add(raw);
+        }
+    }
+
+    private void RestoreDetachedPanels()
+    {
+        if (_detachedPanelIds.Count == 0) return;
+        foreach (var id in DetachedPanelOrder.ToArray())
+        {
+            if (_detachedPanelIds.Contains(id)) DetachPanel(id, showToast: false);
+        }
+
+        UpdateDetachedWindowVisibility();
+    }
 
     private void MouseWheelMenuItem_Click(object sender, RoutedEventArgs e)
     {
@@ -811,6 +1635,232 @@ public partial class MainWindow : Window
         ShowToast("All status items shown");
     }
 
+    private void DpiAwarenessMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem { Tag: string tag } && Enum.TryParse<DpiAwarenessMode>(tag, out var mode))
+        {
+            ApplyDpiAwareness(mode);
+        }
+    }
+
+    private void ApplyDpiAwareness(DpiAwarenessMode mode, bool showToast = true)
+    {
+        _dpiAwareness = mode;
+        SaveSettings();
+        UpdateViewMenuState();
+        if (showToast)
+        {
+            var name = DpiAwareness.DisplayName(mode);
+            ShowToast(mode == DpiAwareness.ActiveMode
+                ? $"High-DPI scaling: {name}"
+                : $"High-DPI scaling: {name} — restart to apply");
+        }
+    }
+
+    private void RestartForDpiMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (_dpiAwareness == DpiAwareness.ActiveMode) return;
+        SaveSettings();
+        if (Application.Current is App app) app.RestartRequested = true;
+        SuppressExitConfirmation = true;
+        Close();
+    }
+
+    private void Window_DpiChanged(object sender, DpiChangedEventArgs e)
+    {
+        Display?.InvalidateVisual();
+        SignalMeter?.InvalidateVisual();
+        HandleWindowGeometryChanged();
+        UpdateViewMenuState();
+    }
+
+    private void FontScaleMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem { Tag: string tag } && int.TryParse(tag, out var percent))
+        {
+            ApplyFontScale(percent);
+        }
+    }
+
+    private void ApplyFontScale(int percent, bool showToast = true)
+    {
+        _fontScalePercent = UiFontScale.NormalizePercent(percent);
+        UiFontScale.Apply(_fontScalePercent / 100.0);
+        UiFontScale.ApplyToElement(ViewButton?.ContextMenu);
+        Display.RefreshFontScale();
+        SaveSettings();
+        UpdateViewMenuState();
+        if (showToast) ShowToast($"Font scale: {_fontScalePercent}%");
+    }
+
+    private void KeyboardShortcutsMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        var result = ShortcutEditorDialog.Show(this, _shortcuts);
+        if (result == null) return;
+        _shortcuts = KeyboardShortcuts.Normalize(result.ToDictionary(pair => pair.Key, pair => (string?)pair.Value));
+        ApplyShortcutMap();
+        SaveSettings();
+        ShowToast("Keyboard shortcuts saved");
+    }
+
+    private void ApplyShortcutMap()
+    {
+        _shortcutActions = new Dictionary<string, ShortcutAction>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pair in _shortcuts)
+        {
+            if (KeyboardShortcuts.TryNormalize(pair.Value, out var canonical))
+            {
+                _shortcutActions[canonical] = pair.Key;
+            }
+        }
+
+        UpdateShortcutHints();
+    }
+
+    private string ShortcutText(ShortcutAction action) =>
+        _shortcuts.TryGetValue(action, out var shortcut) && !string.IsNullOrWhiteSpace(shortcut)
+            ? shortcut
+            : string.Empty;
+
+    private void SetShortcutToolTip(FrameworkElement? element, string baseText, ShortcutAction action)
+    {
+        if (element == null) return;
+        var shortcut = ShortcutText(action);
+        element.ToolTip = string.IsNullOrEmpty(shortcut) ? baseText : $"{baseText} ({shortcut})";
+    }
+
+    private void UpdateShortcutHints()
+    {
+        var menu = ViewButton?.ContextMenu;
+        if (menu != null)
+        {
+            foreach (var item in menu.Items)
+            {
+                if (item is not MenuItem menuItem) continue;
+                switch (menuItem.Header?.ToString())
+                {
+                    case "Mini mode":
+                        menuItem.InputGestureText = ShortcutText(ShortcutAction.ToggleMiniMode);
+                        break;
+                    case "Always on top":
+                        menuItem.InputGestureText = ShortcutText(ShortcutAction.ToggleAlwaysOnTop);
+                        break;
+                    case "Full screen":
+                        menuItem.InputGestureText = ShortcutText(ShortcutAction.ToggleFullScreen);
+                        break;
+                    case "Minimize to tray":
+                        menuItem.InputGestureText = ShortcutText(ShortcutAction.MinimizeToTray);
+                        break;
+                }
+            }
+        }
+
+        var fullScreen = ShortcutText(ShortcutAction.ToggleFullScreen);
+        if (ExitFullScreenButton != null)
+        {
+            ExitFullScreenButton.Content = string.IsNullOrEmpty(fullScreen) ? "Exit full screen" : $"Exit full screen ({fullScreen})";
+            ExitFullScreenButton.ToolTip = string.IsNullOrEmpty(fullScreen) ? "Exit full screen (Esc)" : $"Exit full screen ({fullScreen} or Esc)";
+            System.Windows.Automation.AutomationProperties.SetHelpText(ExitFullScreenButton,
+                string.IsNullOrEmpty(fullScreen)
+                    ? "Exit full screen and restore the normal window. Escape."
+                    : $"Exit full screen and restore the normal window. {fullScreen} or Escape.");
+        }
+
+        if (MiniShortcutHintText != null)
+        {
+            MiniShortcutHintText.Text = string.IsNullOrEmpty(fullScreen)
+                ? "Esc restore"
+                : $"{fullScreen} full screen · Esc restore";
+        }
+
+        SetShortcutToolTip(ZoomInButton, "Zoom in", ShortcutAction.ZoomIn);
+        SetShortcutToolTip(ZoomOutButton, "Zoom out", ShortcutAction.ZoomOut);
+        SetShortcutToolTip(ZoomResetButton, "Reset zoom", ShortcutAction.ResetZoom);
+        SetShortcutToolTip(StepUpButton, "Step up", ShortcutAction.StepUp);
+        SetShortcutToolTip(StepDownButton, "Step down", ShortcutAction.StepDown);
+        SetShortcutToolTip(MuteToggle, "Mute audio", ShortcutAction.ToggleMute);
+        SetShortcutToolTip(RecordToggle, "Record demodulated audio to WAV", ShortcutAction.ToggleRecord);
+        SetShortcutToolTip(RefreshDevicesButton, "Refresh device list", ShortcutAction.RefreshDevices);
+        SetShortcutToolTip(MiniStepUpButton, "Step up", ShortcutAction.StepUp);
+        SetShortcutToolTip(MiniStepDownButton, "Step down", ShortcutAction.StepDown);
+
+        var recordShortcut = ShortcutText(ShortcutAction.ToggleRecord);
+        if (RecordToggle != null)
+        {
+            System.Windows.Automation.AutomationProperties.SetHelpText(RecordToggle,
+                string.IsNullOrEmpty(recordShortcut)
+                    ? "Start or stop WAV recording of demodulated audio."
+                    : $"Start or stop WAV recording of demodulated audio. {recordShortcut}.");
+        }
+
+        var muteShortcut = ShortcutText(ShortcutAction.ToggleMute);
+        if (MuteToggle != null)
+        {
+            System.Windows.Automation.AutomationProperties.SetHelpText(MuteToggle,
+                string.IsNullOrEmpty(muteShortcut) ? "Mute or unmute audio output." : $"Mute or unmute audio output. {muteShortcut}.");
+        }
+
+        var refreshShortcut = ShortcutText(ShortcutAction.RefreshDevices);
+        if (RefreshDevicesButton != null)
+        {
+            System.Windows.Automation.AutomationProperties.SetHelpText(RefreshDevicesButton,
+                string.IsNullOrEmpty(refreshShortcut)
+                    ? "Refresh the SDR device list."
+                    : $"Refresh the SDR device list. {refreshShortcut}.");
+        }
+    }
+
+    private bool ExecuteShortcut(ShortcutAction action)
+    {
+        switch (action)
+        {
+            case ShortcutAction.StepUp:
+                StepFrequency(1);
+                return true;
+            case ShortcutAction.StepDown:
+                StepFrequency(-1);
+                return true;
+            case ShortcutAction.StepPageUp:
+                StepFrequency(10);
+                return true;
+            case ShortcutAction.StepPageDown:
+                StepFrequency(-10);
+                return true;
+            case ShortcutAction.ToggleRecord:
+                RecordToggle.IsChecked = !(RecordToggle.IsChecked == true);
+                return true;
+            case ShortcutAction.ToggleMute:
+                MuteToggle.IsChecked = !(MuteToggle.IsChecked == true);
+                return true;
+            case ShortcutAction.ZoomIn:
+                Display.ZoomIn();
+                return true;
+            case ShortcutAction.ZoomOut:
+                Display.ZoomOut();
+                return true;
+            case ShortcutAction.ResetZoom:
+                Display.ResetZoom();
+                return true;
+            case ShortcutAction.RefreshDevices:
+                RefreshDevicesButton_Click(this, new RoutedEventArgs());
+                return true;
+            case ShortcutAction.ToggleFullScreen:
+                SetFullScreen(!_fullScreen);
+                return true;
+            case ShortcutAction.ToggleMiniMode:
+                SetMiniMode(!_miniMode);
+                return true;
+            case ShortcutAction.ToggleAlwaysOnTop:
+                SetAlwaysOnTop(!Topmost);
+                return true;
+            case ShortcutAction.MinimizeToTray:
+                MinimizeToTray();
+                return true;
+            default:
+                return false;
+        }
+    }
+
     private void ApplyStatusVisibility()
     {
         StatusCenterText.Visibility = _statusVisible["Hint"] ? Visibility.Visible : Visibility.Collapsed;
@@ -849,6 +1899,7 @@ public partial class MainWindow : Window
         {
             if (_fullScreen) ExitFullScreen();
             SaveNormalWindowState();
+            CaptureCurrentLayoutCandidate();
             _miniMode = true;
             WindowState = WindowState.Normal;
             MinWidth = 420;
@@ -860,7 +1911,13 @@ public partial class MainWindow : Window
             StatusBar.Visibility = Visibility.Collapsed;
             MiniView.Visibility = Visibility.Visible;
             UpdateMiniView();
-            if (showToast) ShowToast("Mini mode — press Esc or Ctrl+Shift+M to restore");
+            if (showToast)
+            {
+                var shortcut = ShortcutText(ShortcutAction.ToggleMiniMode);
+                ShowToast(string.IsNullOrEmpty(shortcut)
+                    ? "Mini mode — press Esc to restore"
+                    : $"Mini mode — press Esc or {shortcut} to restore");
+            }
         }
         else
         {
@@ -869,12 +1926,13 @@ public partial class MainWindow : Window
             TopBar.Visibility = Visibility.Visible;
             MainContent.Visibility = Visibility.Visible;
             StatusBar.Visibility = Visibility.Visible;
-            MinWidth = 1200;
-            MinHeight = 760;
+            MinWidth = _normalMinWidth;
+            MinHeight = _normalMinHeight;
             RestoreNormalWindowState();
             UpdateMiniView();
         }
 
+        UpdateDetachedWindowVisibility();
         UpdateViewMenuState();
         UpdateTrayMenuState();
     }
@@ -918,12 +1976,15 @@ public partial class MainWindow : Window
     {
         if (_fullScreen) return;
         if (_miniMode) SetMiniMode(false);
+        _fullScreenReattachSpectrum = IsPanelDetached("Spectrum");
+        if (_fullScreenReattachSpectrum) RedockPanel("Spectrum", showToast: false);
         _preFullScreenWindowState = WindowState;
         _preFullScreenWindowStyle = WindowStyle;
         _preFullScreenResizeMode = ResizeMode;
         _preFullScreenBounds = WindowState == WindowState.Maximized && !RestoreBounds.IsEmpty
             ? RestoreBounds
             : new Rect(Left, Top, Width, Height);
+        CaptureCurrentLayoutCandidate();
         _fullScreen = true;
         WindowState = WindowState.Normal;
         WindowStyle = WindowStyle.None;
@@ -934,6 +1995,10 @@ public partial class MainWindow : Window
         StatusBar.Visibility = Visibility.Collapsed;
         LeftColumn.Width = new GridLength(0);
         RightColumn.Width = new GridLength(0);
+        LeftSplitterColumn.Width = new GridLength(0);
+        RightSplitterColumn.Width = new GridLength(0);
+        LeftSplitter.Visibility = Visibility.Collapsed;
+        RightSplitter.Visibility = Visibility.Collapsed;
         CenterColumn.Width = new GridLength(1, GridUnitType.Star);
         LeftPanel.Visibility = Visibility.Collapsed;
         RightPanel.Visibility = Visibility.Collapsed;
@@ -946,10 +2011,14 @@ public partial class MainWindow : Window
         CenterPanel.BorderThickness = new Thickness(0);
         FullScreenOverlay.Visibility = Visibility.Visible;
         WindowState = WindowState.Maximized;
+        UpdateDetachedWindowVisibility();
         UpdateMiniView();
         UpdateViewMenuState();
         UpdateTrayMenuState();
-        ShowToast("Full screen — press F11 or Esc to exit");
+        var fullScreenShortcut = ShortcutText(ShortcutAction.ToggleFullScreen);
+        ShowToast(string.IsNullOrEmpty(fullScreenShortcut)
+            ? "Full screen — press Esc to exit"
+            : $"Full screen — press {fullScreenShortcut} or Esc to exit");
     }
 
     private void ExitFullScreen()
@@ -964,8 +2033,12 @@ public partial class MainWindow : Window
         StatusRow.Height = new GridLength(30);
         TopBar.Visibility = Visibility.Visible;
         StatusBar.Visibility = Visibility.Visible;
-        LeftColumn.Width = new GridLength(320);
-        RightColumn.Width = new GridLength(312);
+        LeftColumn.Width = new GridLength(_leftPanelWidth);
+        RightColumn.Width = new GridLength(_rightPanelWidth);
+        LeftSplitterColumn.Width = new GridLength(10);
+        RightSplitterColumn.Width = new GridLength(10);
+        LeftSplitter.Visibility = Visibility.Visible;
+        RightSplitter.Visibility = Visibility.Visible;
         CenterColumn.Width = new GridLength(1, GridUnitType.Star);
         LeftPanel.Visibility = Visibility.Visible;
         RightPanel.Visibility = Visibility.Visible;
@@ -982,6 +2055,12 @@ public partial class MainWindow : Window
         Height = _preFullScreenBounds.Height;
         if (_preFullScreenWindowState == WindowState.Maximized) WindowState = WindowState.Maximized;
         ApplyPanelVisibility();
+        if (_fullScreenReattachSpectrum)
+        {
+            _fullScreenReattachSpectrum = false;
+            DetachPanel("Spectrum", showToast: false);
+        }
+        UpdateDetachedWindowVisibility();
         UpdateMiniView();
         UpdateViewMenuState();
         UpdateTrayMenuState();
@@ -990,7 +2069,7 @@ public partial class MainWindow : Window
     private void UpdateMiniView()
     {
         if (MiniFrequencyReadout == null) return;
-        var adjusted = _lastSignalDbfs + _signalMeterOffsetDb;
+        var adjusted = _lastSignalDbfs + GetEffectiveSignalOffsetDb();
         var signalText = _signalScaleSPoints ? SignalScale.FormatSPoints(adjusted) : SignalScale.FormatDbfs(adjusted);
         var modeText = $"{_currentMode} · {FormatBandwidth(_currentBandwidth)}";
         MiniFrequencyReadout.Text = FormatFrequencySpaced(_currentVfo);
@@ -1178,10 +2257,18 @@ public partial class MainWindow : Window
         sb.AppendLine($"Executable: {Environment.ProcessPath}");
         sb.AppendLine($"Base directory: {AppContext.BaseDirectory}");
         sb.AppendLine($"Settings path: {SettingsStore.DefaultPath}");
+        var dpi = VisualTreeHelper.GetDpi(this);
+        var windowDpiMode = DpiAwareness.GetWindowMode(new WindowInteropHelper(this).Handle);
+        sb.AppendLine($"High-DPI scaling: configured={DpiAwareness.DisplayName(_dpiAwareness)}, active={DpiAwareness.DisplayName(windowDpiMode)}");
+        sb.AppendLine($"Display scale: {dpi.DpiScaleX * 100:0}% ({dpi.PixelsPerInchX:0} DPI)");
+        sb.AppendLine($"Font scale: {_fontScalePercent}%");
+        var detachedText = SerializeDetachedPanels();
+        sb.AppendLine($"Detached panels: {(string.IsNullOrEmpty(detachedText) ? "none" : detachedText)}");
         sb.AppendLine($"Running: {_running}");
         sb.AppendLine($"Receiver: {_selectedManufacturer} / {SdrReceiverCatalog.Get(_selectedModelId).Model}");
         sb.AppendLine($"VFO: {_currentVfo / 1e6:F6} MHz");
         sb.AppendLine($"Center: {_currentCenter / 1e6:F6} MHz");
+        sb.AppendLine($"Scan dwell: {_scanDwellMs} ms");
         sb.AppendLine($"Mode: {_currentMode}");
         sb.AppendLine($"Bandwidth: {_currentBandwidth:0} Hz");
         sb.AppendLine($"Sample rate requested: {GetRequestedSampleRate()} Hz, actual: {_actualSampleRate} Hz");
@@ -1199,7 +2286,11 @@ public partial class MainWindow : Window
         sb.AppendLine($"RTL AGC: {_rtlAgc}, Bias-T: {_biasTee}, Swap I/Q: {_swapIq}");
         sb.AppendLine($"FM stereo: {_fmStereoEnabled}, SSB offset: {_ssbOffsetHz:0} Hz");
         sb.AppendLine($"Noise reduction: NB={_nbEnabled}/{_nbLevel:0} ANL={_anlEnabled}/{_anlLevel:0} Notch={_notchEnabled}/{_notchFrequencyHz:0} AutoNotch={_autoNotchEnabled}/{_autoNotchLevel:0}");
-        sb.AppendLine($"Signal scale: {(_signalScaleSPoints ? "S Points" : "dBFS")}, sensitivity offset: {_signalMeterOffsetDb:0} dB");
+        var calibrationBand = GetActiveCalibrationBand();
+        var calibrationCorrection = calibrationBand == null ? 0.0 : GainCalibrationStore.GetCorrection(_gainCalibration, calibrationBand.Name);
+        var calibrationText = GainCalibrationStore.Serialize(_gainCalibration);
+        sb.AppendLine($"Signal scale: {(_signalScaleSPoints ? "S Points" : "dBFS")}, sensitivity offset: {_signalMeterOffsetDb:0} dB, band correction: {FormatSignedDb(calibrationCorrection)} ({calibrationBand?.Name ?? "outside band presets"})");
+        sb.AppendLine($"Gain calibration: {(string.IsNullOrEmpty(calibrationText) ? "flat" : calibrationText)}");
         sb.AppendLine($"Device open retries: {_deviceOpenRetries}, timeout: {_deviceOpenTimeoutMs} ms");
         return sb.ToString();
     }
@@ -1288,6 +2379,16 @@ public partial class MainWindow : Window
         _theme = settings.Theme;
         _accent = settings.AccentColor;
         _wheelMode = settings.WheelMode;
+        _dpiAwareness = settings.DpiAwareness;
+        _fontScalePercent = UiFontScale.NormalizePercent(settings.FontScalePercent);
+        _monitorLayouts = MonitorLayoutStore.Parse(settings.MonitorLayouts);
+        _lastMonitorId = settings.LastMonitorId ?? string.Empty;
+        _detachedPanelLayouts = DetachedPanelLayoutStore.Parse(settings.DetachedPanelLayouts);
+        LoadDetachedPanels(settings.DetachedPanels);
+        _leftPanelWidth = PanelLayoutPresetStore.NormalizeWidth(settings.LeftPanelWidth, PanelLayoutPresetStore.DefaultLeftPanelWidth);
+        _rightPanelWidth = PanelLayoutPresetStore.NormalizeWidth(settings.RightPanelWidth, PanelLayoutPresetStore.DefaultRightPanelWidth);
+        _panelLayoutPresets = PanelLayoutPresetStore.Parse(settings.PanelLayoutPresets);
+        _shortcuts = KeyboardShortcuts.Read(settings);
         _panelVisible["Frequency"] = settings.ShowFrequencyPanel;
         _panelVisible["Demodulation"] = settings.ShowDemodulationPanel;
         _panelVisible["Noise reduction"] = settings.ShowNoiseReductionPanel;
@@ -1305,6 +2406,11 @@ public partial class MainWindow : Window
         _statusVisible["Audio output"] = settings.ShowStatusAudio;
         _statusVisible["Buffer status"] = settings.ShowStatusBuffer;
         Display.MouseWheelMode = _wheelMode;
+        ApplyShortcutMap();
+        UiFontScale.Initialize();
+        UiFontScale.Apply(_fontScalePercent / 100.0);
+        UiFontScale.ApplyToElement(ViewButton?.ContextMenu);
+        Display.RefreshFontScale();
         ThemeManager.Apply(_theme, _accent);
         DwmInterop.ApplyTheme(this, _theme);
         Display.ApplyTheme();
@@ -1343,6 +2449,9 @@ public partial class MainWindow : Window
             _currentMode = settings.Mode;
             _currentBandwidth = Math.Clamp(settings.BandwidthHz, 500.0, 300000.0);
             _currentBand = BandPresets.All[Math.Clamp(settings.BandIndex, 0, BandPresets.All.Count - 1)];
+            _scanDwellMs = ScanDwellPolicy.Normalize(settings.ScanDwellMs);
+            ScanDwellSlider.Value = _scanDwellMs;
+            UpdateScanDwellUi();
             SetModeRadio(_currentMode);
             var targetKHz = SetBandwidthUiForMode(_currentMode, _currentBandwidth);
             _currentBandwidth = targetKHz * 1000.0;
@@ -1420,6 +2529,8 @@ public partial class MainWindow : Window
             _signalScaleSPoints = settings.SignalScaleSPoints;
             SignalScaleCombo.SelectedIndex = _signalScaleSPoints ? 1 : 0;
             _signalMeterOffsetDb = Math.Clamp(settings.SignalMeterOffsetDb, -100.0, 30.0);
+            _gainCalibration = GainCalibrationStore.Parse(settings.GainCalibrationTable);
+            _gainCalibrationSummary = string.Empty;
             SignalSensitivitySlider.Value = _signalMeterOffsetDb;
             UpdateSignalScaleUi();
             UpdateSignalSensitivityLabel();
@@ -1492,9 +2603,19 @@ public partial class MainWindow : Window
             ApplyDisplayAppearance();
 
             var workArea = SystemParameters.WorkArea;
-            Width = Math.Clamp(settings.WindowWidth, 1100.0, Math.Max(1100.0, workArea.Width));
-            Height = Math.Clamp(settings.WindowHeight, 700.0, Math.Max(700.0, workArea.Height));
-            if (settings.WindowMaximized) WindowState = WindowState.Maximized;
+            _normalMinWidth = Math.Min(1200.0, Math.Max(320.0, workArea.Width));
+            _normalMinHeight = Math.Min(760.0, Math.Max(200.0, workArea.Height));
+            MinWidth = _normalMinWidth;
+            MinHeight = _normalMinHeight;
+            if (!TryRestoreMonitorLayout(out _))
+            {
+                Width = Math.Clamp(settings.WindowWidth, _normalMinWidth, Math.Max(_normalMinWidth, workArea.Width));
+                Height = Math.Clamp(settings.WindowHeight, _normalMinHeight, Math.Max(_normalMinHeight, workArea.Height));
+                if (settings.WindowMaximized) WindowState = WindowState.Maximized;
+                UpdateLayout();
+                CaptureCurrentLayoutCandidate();
+            }
+
             Topmost = settings.AlwaysOnTop;
 
             UpdateSsbOffsetUi();
@@ -1514,10 +2635,24 @@ public partial class MainWindow : Window
         {
             _initializing = false;
         }
+
+        RestoreDetachedPanels();
     }
 
     private AppSettings CaptureSettings()
     {
+        UpdatePanelWidthsFromColumns();
+        foreach (var id in _detachedWindows.Keys.ToArray())
+        {
+            CaptureDetachedWindowLayout(id);
+        }
+
+        if (!_miniMode && !_fullScreen)
+        {
+            CaptureCurrentLayoutCandidate();
+        }
+
+        SaveTrackedLayout();
         var bandIndex = 0;
         for (var i = 0; i < BandPresets.All.Count; i++)
         {
@@ -1544,11 +2679,13 @@ public partial class MainWindow : Window
             height = _preFullScreenBounds.Height;
         }
 
-        return new AppSettings
+        var settings = new AppSettings
         {
                 Theme = _theme,
                 AccentColor = _accent,
                 WheelMode = _wheelMode,
+                DpiAwareness = _dpiAwareness,
+                FontScalePercent = _fontScalePercent,
                 ShowFrequencyPanel = _panelVisible["Frequency"],
                 ShowDemodulationPanel = _panelVisible["Demodulation"],
                 ShowNoiseReductionPanel = _panelVisible["Noise reduction"],
@@ -1601,6 +2738,7 @@ public partial class MainWindow : Window
                 CompressorReleaseMs = _compressorReleaseMs,
                 SignalScaleSPoints = _signalScaleSPoints,
                 SignalMeterOffsetDb = _signalMeterOffsetDb,
+                GainCalibrationTable = GainCalibrationStore.Serialize(_gainCalibration),
                 NbEnabled = _nbEnabled,
                 NbLevel = _nbLevel,
                 AnlEnabled = _anlEnabled,
@@ -1611,6 +2749,7 @@ public partial class MainWindow : Window
                 AutoNotchLevel = _autoNotchLevel,
                 BandIndex = bandIndex,
                 StepHz = GetSelectedStepHz(),
+                ScanDwellMs = _scanDwellMs,
                 SpectrumHue = SpectrumHueSlider.Value,
                 SpectrumContrast = SpectrumContrastSlider.Value,
                 SpectrumBrightness = SpectrumBrightnessSlider.Value,
@@ -1622,9 +2761,18 @@ public partial class MainWindow : Window
                 WindowWidth = width,
                 WindowHeight = height,
                 WindowMaximized = maximized,
+                LastMonitorId = _lastMonitorId,
+                MonitorLayouts = MonitorLayoutStore.Serialize(_monitorLayouts),
+                DetachedPanels = SerializeDetachedPanels(),
+                DetachedPanelLayouts = DetachedPanelLayoutStore.Serialize(_detachedPanelLayouts),
+                LeftPanelWidth = _leftPanelWidth,
+                RightPanelWidth = _rightPanelWidth,
+                PanelLayoutPresets = PanelLayoutPresetStore.Serialize(_panelLayoutPresets),
                 AlwaysOnTop = Topmost,
                 MiniMode = _miniMode,
             };
+        KeyboardShortcuts.Write(settings, _shortcuts);
+        return settings;
     }
 
     private void SaveSettings()
@@ -2174,7 +3322,7 @@ public partial class MainWindow : Window
                 }
 
                 ApplyVfo(_scanNextFrequency);
-                _scanDwellUntil = now.AddMilliseconds(140);
+                _scanDwellUntil = now.AddMilliseconds(_scanDwellMs);
             }
         }
     }
@@ -2212,6 +3360,7 @@ public partial class MainWindow : Window
         UpdateFrequencyReadouts(_currentCenter, _currentVfo);
         UpdateFmStereoUi();
         ClearSpectrumHistory();
+        UpdateSignalDisplay(_lastSignalDbfs);
     }
 
     private void ApplyVfo(double frequencyHz)
@@ -2229,6 +3378,7 @@ public partial class MainWindow : Window
         _engine.SetVfoFrequency(clamped);
         UpdateFrequencyReadouts(_currentCenter, _currentVfo);
         UpdateFmStereoUi();
+        UpdateSignalDisplay(_lastSignalDbfs);
     }
 
     private void StepFrequency(int direction, int multiplier = 1, double? stepHz = null)
@@ -2670,15 +3820,73 @@ public partial class MainWindow : Window
     private void UpdateSignalDisplay(double dbfs)
     {
         _lastSignalDbfs = dbfs;
-        var adjusted = dbfs + _signalMeterOffsetDb;
+        var adjusted = dbfs + GetEffectiveSignalOffsetDb();
         SignalMeter.SetDbfs(adjusted);
         SignalValue.Text = _signalScaleSPoints ? SignalScale.FormatSPoints(adjusted) : SignalScale.FormatDbfs(adjusted);
+        UpdateGainCalibrationSummary();
         UpdateMiniView();
+    }
+
+    private BandPreset? GetActiveCalibrationBand()
+    {
+        if (IsInBand(_currentVfo, _currentBand)) return _currentBand;
+        foreach (var band in BandPresets.All)
+        {
+            if (IsInBand(_currentVfo, band)) return band;
+        }
+
+        return null;
+    }
+
+    private static bool IsInBand(double frequencyHz, BandPreset band) =>
+        frequencyHz >= band.StartHz && frequencyHz <= band.EndHz;
+
+    private double GetEffectiveSignalOffsetDb() =>
+        _signalMeterOffsetDb + GetBandGainCorrectionDb();
+
+    private double GetBandGainCorrectionDb()
+    {
+        var band = GetActiveCalibrationBand();
+        return band == null ? 0.0 : GainCalibrationStore.GetCorrection(_gainCalibration, band.Name);
+    }
+
+    private void UpdateGainCalibrationSummary()
+    {
+        var band = GetActiveCalibrationBand();
+        string text;
+        if (band != null)
+        {
+            var correction = GainCalibrationStore.GetCorrection(_gainCalibration, band.Name);
+            text = $"Calibration: {FormatSignedDb(correction)} on {band.Name}";
+        }
+        else
+        {
+            text = _gainCalibration.Count == 0
+                ? "Calibration: flat (outside band presets)"
+                : $"Calibration: {_gainCalibration.Count} band(s) corrected (outside band presets)";
+        }
+
+        if (string.Equals(_gainCalibrationSummary, text, StringComparison.Ordinal)) return;
+        _gainCalibrationSummary = text;
+        GainCalibrationSummary.Text = text;
+    }
+
+    private void GainCalibrationButton_Click(object sender, RoutedEventArgs e)
+    {
+        var band = GetActiveCalibrationBand();
+        var result = GainCalibrationDialog.Show(this, _gainCalibration, band?.Name);
+        if (result == null) return;
+        _gainCalibration = result;
+        _gainCalibrationSummary = string.Empty;
+        UpdateSignalDisplay(_lastSignalDbfs);
+        SaveSettings();
+        ShowToast("Gain calibration updated");
     }
 
     private static string FormatSignedDb(double value)
     {
-        return value >= -0.5 ? $"+{value:0} dB" : $"{value:0} dB";
+        if (Math.Abs(value) < 0.05) return "+0 dB";
+        return value > 0 ? $"+{value:0.#} dB" : $"{value:0.#} dB";
     }
 
     private void DisplayAppearanceSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -3392,7 +4600,7 @@ public partial class MainWindow : Window
         ScanStatusText.Text = "Scanning…";
         ScanStatusText.SetResourceReference(TextBlock.ForegroundProperty, "AmberBrush");
         ApplyVfo(_scanNextFrequency);
-        _scanDwellUntil = DateTime.UtcNow.AddMilliseconds(260);
+        _scanDwellUntil = DateTime.UtcNow.AddMilliseconds(_scanDwellMs);
     }
 
     private void StopScan(bool found)
@@ -3410,6 +4618,21 @@ public partial class MainWindow : Window
     private void UpdateScanInfo()
     {
         ScanInfoText.Text = $"{_currentBand.Name} · {_currentBand.StartHz / 1e6:F3} – {_currentBand.EndHz / 1e6:F3} MHz · {FormatStep(_currentBand.StepHz)} step";
+    }
+
+    private void ScanDwellSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_initializing) return;
+        _scanDwellMs = ScanDwellPolicy.Normalize((int)Math.Round(ScanDwellSlider.Value));
+        UpdateScanDwellUi();
+        if (_scanning) _scanDwellUntil = DateTime.UtcNow.AddMilliseconds(_scanDwellMs);
+    }
+
+    private void UpdateScanDwellUi()
+    {
+        if (ScanDwellValue == null || ScanHintText == null) return;
+        ScanDwellValue.Text = $"{_scanDwellMs} ms";
+        ScanHintText.Text = $"Pauses {_scanDwellMs} ms per channel. Stops on signals above squelch, or above -55 dBFS when squelch is off.";
     }
 
     private void StartStopButton_Click(object sender, RoutedEventArgs e)
@@ -3434,79 +4657,6 @@ public partial class MainWindow : Window
 
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.F11)
-        {
-            SetFullScreen(!_fullScreen);
-            e.Handled = true;
-            return;
-        }
-
-        if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift))
-        {
-            if (e.Key == Key.M)
-            {
-                SetMiniMode(!_miniMode);
-                e.Handled = true;
-                return;
-            }
-
-            if (e.Key == Key.T)
-            {
-                SetAlwaysOnTop(!Topmost);
-                e.Handled = true;
-                return;
-            }
-
-            if (e.Key == Key.W)
-            {
-                MinimizeToTray();
-                e.Handled = true;
-                return;
-            }
-        }
-
-        if (e.Key == Key.F5)
-        {
-            RefreshDevicesButton_Click(this, new RoutedEventArgs());
-            e.Handled = true;
-            return;
-        }
-
-        if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.R)
-        {
-            RecordToggle.IsChecked = !(RecordToggle.IsChecked == true);
-            e.Handled = true;
-            return;
-        }
-
-        if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.M)
-        {
-            MuteToggle.IsChecked = !(MuteToggle.IsChecked == true);
-            e.Handled = true;
-            return;
-        }
-
-        if (Keyboard.Modifiers == ModifierKeys.Control && (e.Key == Key.OemPlus || e.Key == Key.Add))
-        {
-            Display.ZoomIn();
-            e.Handled = true;
-            return;
-        }
-
-        if (Keyboard.Modifiers == ModifierKeys.Control && (e.Key == Key.OemMinus || e.Key == Key.Subtract))
-        {
-            Display.ZoomOut();
-            e.Handled = true;
-            return;
-        }
-
-        if (Keyboard.Modifiers == ModifierKeys.Control && (e.Key == Key.D0 || e.Key == Key.NumPad0))
-        {
-            Display.ResetZoom();
-            e.Handled = true;
-            return;
-        }
-
         if (e.Key == Key.Escape)
         {
             if (_fullScreen)
@@ -3528,26 +4678,13 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (Keyboard.FocusedElement is TextBox or ComboBox or Slider) return;
-
-        switch (e.Key)
+        if (!ShortcutGesture.TryGetShortcut(e, out var gesture)) return;
+        if (!_shortcutActions.TryGetValue(gesture, out var action)) return;
+        var editing = Keyboard.FocusedElement is TextBox or ComboBox or Slider;
+        if (editing && !KeyboardShortcuts.IsSafeWhileEditing(gesture)) return;
+        if (ExecuteShortcut(action))
         {
-            case Key.Up:
-                StepFrequency(1);
-                e.Handled = true;
-                break;
-            case Key.Down:
-                StepFrequency(-1);
-                e.Handled = true;
-                break;
-            case Key.PageUp:
-                StepFrequency(10);
-                e.Handled = true;
-                break;
-            case Key.PageDown:
-                StepFrequency(-10);
-                e.Handled = true;
-                break;
+            e.Handled = true;
         }
     }
 
@@ -3607,4 +4744,17 @@ public partial class MainWindow : Window
         if (tunerName.Contains("Soapy", StringComparison.OrdinalIgnoreCase)) return "SOAPY";
         return "TUNER";
     }
+
+    private sealed record DetachablePanel(
+        string Id,
+        string Title,
+        string? VisibilityKey,
+        FrameworkElement Element,
+        double Width,
+        double Height,
+        double MinWidth,
+        double MinHeight,
+        bool ScrollContent);
+
+    private sealed record DockedPanelSlot(DependencyObject Parent, FrameworkElement Element, int Index);
 }

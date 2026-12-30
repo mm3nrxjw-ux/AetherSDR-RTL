@@ -15,7 +15,11 @@ public partial class ConfirmDialog : Window
         ConfirmButton.Content = confirmLabel;
         System.Windows.Automation.AutomationProperties.SetHelpText(ConfirmButton, $"{confirmLabel} and continue.");
         System.Windows.Automation.AutomationProperties.SetHelpText(CancelButton, "Close this dialog without making changes.");
-        Loaded += (_, _) => CancelButton.Focus();
+        Loaded += (_, _) =>
+        {
+            UiFontScale.ApplyToElement(this);
+            CancelButton.Focus();
+        };
     }
 
     protected override void OnSourceInitialized(EventArgs e)
