@@ -83,6 +83,16 @@ public sealed unsafe class RtlSdrReceiver : ISdrReceiver
 
     public IReadOnlyList<SdrSensor> ReadSensors() => Array.Empty<SdrSensor>();
 
+    public bool GpioSupported => false;
+
+    public IReadOnlyList<string> GpioBanks => Array.Empty<string>();
+
+    public IReadOnlyList<SdrGpioBank> ReadGpioBanks() => Array.Empty<SdrGpioBank>();
+
+    public bool SetGpioDirection(string bank, uint mask) => false;
+
+    public bool WriteGpio(string bank, uint value) => false;
+
     public uint ActualSampleRate { get; private set; }
 
     public bool SampleRateFallback { get; private set; }

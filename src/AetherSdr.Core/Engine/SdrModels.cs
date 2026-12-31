@@ -179,4 +179,6 @@ public sealed record EngineStatus(
     double IqImbalancePhaseDeg,
     UpconverterMode UpconverterMode,
     bool SensorsSupported,
-    SdrSensor[] Sensors);
+    SdrSensor[] Sensors,
+    bool GpioSupported,
+    SdrGpioBank[] GpioBanks);

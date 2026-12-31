@@ -1003,6 +1003,36 @@
                                 <TextBlock Text="SENSORS" Style="{StaticResource FieldLabel}" Margin="0"/>
                             </Grid>
                             <TextBlock x:Name="SensorInfoText" Text="Sensors: available on SoapySDR receivers." Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+
+                            <Grid Margin="0,10,0,0">
+                                <TextBlock Text="GPIO / BAND SWITCHING" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
+                                <CheckBox x:Name="GpioBandSwitch" AutomationProperties.Name="Band GPIO switching" AutomationProperties.HelpText="Automatically drive the mapped GPIO bank and output value for the active band preset." Style="{StaticResource ToggleSwitch}" HorizontalAlignment="Right" IsEnabled="False" Checked="GpioBandSwitch_Changed" Unchecked="GpioBandSwitch_Changed" ToolTip="Drive external band filters or relays from band presets through SoapySDR GPIO"/>
+                            </Grid>
+                            <TextBlock x:Name="GpioInfoText" Text="GPIO: available on SoapySDR receivers." Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                            <StackPanel x:Name="GpioPanel" IsEnabled="False" Margin="0,4,0,0">
+                                <Grid>
+                                    <TextBlock Text="BANK" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
+                                    <ComboBox x:Name="GpioBankCombo" AutomationProperties.Name="GPIO bank" AutomationProperties.HelpText="Select a SoapySDR GPIO bank to control." Style="{StaticResource DarkComboBox}" Width="144" HorizontalAlignment="Right" SelectionChanged="GpioBankCombo_SelectionChanged"/>
+                                </Grid>
+                                <Grid Margin="0,4,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="8"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="DIRECTION MASK" Style="{StaticResource FieldLabel}" Margin="0,0,0,3"/>
+                                        <TextBox x:Name="GpioDirectionBox" AutomationProperties.Name="GPIO direction mask" AutomationProperties.HelpText="Direction bitmask: 1 bits are outputs, 0 bits are inputs. Accepts decimal, 0x hex, or 0b binary." Style="{StaticResource DarkTextBox}" Tag="0x0" MaxLength="10" TextChanged="GpioInput_TextChanged"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2">
+                                        <TextBlock Text="OUTPUT VALUE" Style="{StaticResource FieldLabel}" Margin="0,0,0,3"/>
+                                        <TextBox x:Name="GpioValueBox" AutomationProperties.Name="GPIO output value" AutomationProperties.HelpText="Output bitmask written to the selected bank. Accepts decimal, 0x hex, or 0b binary." Style="{StaticResource DarkTextBox}" Tag="0x0" MaxLength="10" TextChanged="GpioInput_TextChanged"/>
+                                    </StackPanel>
+                                </Grid>
+                                <Button x:Name="GpioApplyButton" Content="Apply GPIO output" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Stretch" Margin="0,6,0,0" Click="GpioApplyButton_Click" AutomationProperties.Name="Apply GPIO output" AutomationProperties.HelpText="Write the direction mask first, then the output value, to the selected SoapySDR GPIO bank."/>
+                            </StackPanel>
+                            <Button x:Name="GpioBandMapButton" Content="Band GPIO mapping..." Style="{StaticResource SecondaryButton}" HorizontalAlignment="Stretch" Margin="0,6,0,0" Click="GpioBandMapButton_Click" AutomationProperties.Name="Band GPIO mapping" AutomationProperties.HelpText="Map band presets to GPIO banks and output bitmasks for external band filters or relays."/>
+                            <TextBlock x:Name="GpioSummaryText" Text="GPIO: start receiver to read banks." Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,4,0,0"/>
                             <TextBlock x:Name="TunerInfoText" Text="Tuner: Rafael Micro R820T · 29 gain steps" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,2,0,0"/>
                         </StackPanel>
                     </Border>

@@ -143,6 +143,21 @@ public static class SoapySdrNative
     private static extern IntPtr SoapySDRDevice_readChannelSensor(IntPtr device, int direction, nuint channel, string key);
 
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr SoapySDRDevice_listGPIOBanks(IntPtr device, out nuint length);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+    private static extern int SoapySDRDevice_writeGPIO(IntPtr device, string bank, uint value);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+    private static extern int SoapySDRDevice_writeGPIODir(IntPtr device, string bank, uint dir);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+    private static extern uint SoapySDRDevice_readGPIO(IntPtr device, string bank);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+    private static extern uint SoapySDRDevice_readGPIODir(IntPtr device, string bank);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
     private static extern void SoapySDRStrings_clear(ref IntPtr elems, nuint length);
 
     public static IReadOnlyList<SdrDeviceInfo> GetDevices(string driverKey)
@@ -354,6 +369,72 @@ public static class SoapySdrNative
         catch (EntryPointNotFoundException)
         {
             return Array.Empty<string>();
+        }
+    }
+
+    public static IReadOnlyList<string> GetGpioBanks(IntPtr device)
+    {
+        if (device == IntPtr.Zero) return Array.Empty<string>();
+        try
+        {
+            var list = SoapySDRDevice_listGPIOBanks(device, out var length);
+            return ReadStringList(ref list, length);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return Array.Empty<string>();
+        }
+    }
+
+    public static int WriteGpioDirection(IntPtr device, string bank, uint dir)
+    {
+        if (device == IntPtr.Zero || string.IsNullOrWhiteSpace(bank)) return -1;
+        try
+        {
+            return SoapySDRDevice_writeGPIODir(device, bank, dir);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return -1;
+        }
+    }
+
+    public static int WriteGpio(IntPtr device, string bank, uint value)
+    {
+        if (device == IntPtr.Zero || string.IsNullOrWhiteSpace(bank)) return -1;
+        try
+        {
+            return SoapySDRDevice_writeGPIO(device, bank, value);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return -1;
+        }
+    }
+
+    public static uint ReadGpioDirection(IntPtr device, string bank)
+    {
+        if (device == IntPtr.Zero || string.IsNullOrWhiteSpace(bank)) return 0;
+        try
+        {
+            return SoapySDRDevice_readGPIODir(device, bank);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return 0;
+        }
+    }
+
+    public static uint ReadGpio(IntPtr device, string bank)
+    {
+        if (device == IntPtr.Zero || string.IsNullOrWhiteSpace(bank)) return 0;
+        try
+        {
+            return SoapySDRDevice_readGPIO(device, bank);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return 0;
         }
     }
 

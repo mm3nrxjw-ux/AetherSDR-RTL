@@ -81,6 +81,9 @@ public class SettingsTests
                 UpconverterEnabled = true,
                 UpconverterLoHz = 100_000_000,
                 UpconverterMode = UpconverterMode.Difference,
+                GpioBandSwitchingEnabled = true,
+                GpioBandTable = "{\"2m Ham\":{\"Bank\":\"gpio\",\"Value\":2},\"70cm Ham\":{\"Bank\":\"gpio\",\"Value\":4}}",
+                GpioDirectionTable = "{\"gpio\":15}",
                 DcOffsetMode = DcOffsetMode.Manual,
                 DcOffsetManualI = 2.5,
                 DcOffsetManualQ = -1.5,
@@ -255,6 +258,9 @@ public class SettingsTests
             Assert.Equal(settings.UpconverterEnabled, loaded.UpconverterEnabled);
             Assert.Equal(settings.UpconverterLoHz, loaded.UpconverterLoHz);
             Assert.Equal(settings.UpconverterMode, loaded.UpconverterMode);
+            Assert.Equal(settings.GpioBandSwitchingEnabled, loaded.GpioBandSwitchingEnabled);
+            Assert.Equal(settings.GpioBandTable, loaded.GpioBandTable);
+            Assert.Equal(settings.GpioDirectionTable, loaded.GpioDirectionTable);
             Assert.Equal(settings.GainCalibrationTable, loaded.GainCalibrationTable);
             Assert.Equal(settings.AlwaysOnTop, loaded.AlwaysOnTop);
             Assert.Equal(settings.MiniMode, loaded.MiniMode);

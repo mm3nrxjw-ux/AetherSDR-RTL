@@ -31,6 +31,11 @@ public sealed class SoapySdrReceiver : ISdrReceiver
     private IReadOnlyList<SdrSensor> _sensors = Array.Empty<SdrSensor>();
     private long _sensorsTicks;
     private bool _sensorsInitialized;
+    private readonly object _gpioLock = new();
+    private List<string> _gpioBankNames = new();
+    private IReadOnlyList<SdrGpioBank> _gpioBanks = Array.Empty<SdrGpioBank>();
+    private long _gpioTicks;
+    private bool _gpioInitialized;
 
     public SoapySdrReceiver(string driverKey, string modelName)
     {
@@ -113,6 +118,73 @@ public sealed class SoapySdrReceiver : ISdrReceiver
         }
     }
 
+    public bool GpioSupported => _gpioBankNames.Count > 0;
+
+    public IReadOnlyList<string> GpioBanks => _gpioBankNames;
+
+    public IReadOnlyList<SdrGpioBank> ReadGpioBanks()
+    {
+        if (_device == IntPtr.Zero || _gpioBankNames.Count == 0) return Array.Empty<SdrGpioBank>();
+        lock (_gpioLock)
+        {
+            var now = Environment.TickCount64;
+            if (_gpioInitialized && now - _gpioTicks < GpioPolicy.MinRefreshIntervalMs)
+            {
+                return _gpioBanks;
+            }
+
+            var readings = new List<SdrGpioBank>(_gpioBankNames.Count);
+            foreach (var bank in _gpioBankNames)
+            {
+                readings.Add(new SdrGpioBank(
+                    bank,
+                    SoapySdrNative.ReadGpioDirection(_device, bank),
+                    SoapySdrNative.ReadGpio(_device, bank)));
+            }
+
+            _gpioBanks = readings;
+            _gpioTicks = now;
+            _gpioInitialized = true;
+            return _gpioBanks;
+        }
+    }
+
+    public bool SetGpioDirection(string bank, uint mask)
+    {
+        if (_device == IntPtr.Zero || string.IsNullOrWhiteSpace(bank)) return false;
+        var normalized = bank.Trim();
+        if (!_gpioBankNames.Any(name => string.Equals(name, normalized, StringComparison.OrdinalIgnoreCase)))
+        {
+            return false;
+        }
+
+        if (SoapySdrNative.WriteGpioDirection(_device, normalized, mask) != 0) return false;
+        lock (_gpioLock)
+        {
+            _gpioInitialized = false;
+        }
+
+        return true;
+    }
+
+    public bool WriteGpio(string bank, uint value)
+    {
+        if (_device == IntPtr.Zero || string.IsNullOrWhiteSpace(bank)) return false;
+        var normalized = bank.Trim();
+        if (!_gpioBankNames.Any(name => string.Equals(name, normalized, StringComparison.OrdinalIgnoreCase)))
+        {
+            return false;
+        }
+
+        if (SoapySdrNative.WriteGpio(_device, normalized, value) != 0) return false;
+        lock (_gpioLock)
+        {
+            _gpioInitialized = false;
+        }
+
+        return true;
+    }
+
     public uint ActualSampleRate { get; private set; }
 
     public bool SampleRateFallback { get; private set; }
@@ -163,6 +235,15 @@ public sealed class SoapySdrReceiver : ISdrReceiver
             _sensorsInitialized = false;
             _sensors = Array.Empty<SdrSensor>();
             ReadSensors();
+
+            _gpioBankNames = SoapySdrNative.GetGpioBanks(_device).ToList();
+            lock (_gpioLock)
+            {
+                _gpioInitialized = false;
+                _gpioBanks = Array.Empty<SdrGpioBank>();
+            }
+
+            ReadGpioBanks();
 
             ClockSources = SoapySdrNative.GetClockSources(_device);
             ClockSourceSupported = ClockSources.Count > 0;

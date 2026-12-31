@@ -166,6 +166,7 @@ public sealed class SdrEngine : IDisposable
     private UpconverterMode _upconverterMode = UpconverterMode.Sum;
     private double _hardwareCenterFrequency;
     private bool _sensorsSupported;
+    private bool _gpioSupported;
     private string _receiverModelId = SdrReceiverCatalog.Default.Id;
     private int[] _tunerGainsTenthDb = Array.Empty<int>();
 
@@ -298,6 +299,7 @@ public sealed class SdrEngine : IDisposable
                 var timeSourceSupported = receiver.TimeSourceSupported;
                 var timeSources = receiver.TimeSources.ToArray();
                 var timeSource = receiver.TimeSource;
+                var gpioSupported = receiver.GpioSupported;
 
                 lock (_tuneLock)
                 {
@@ -401,6 +403,7 @@ public sealed class SdrEngine : IDisposable
                     _upconverterMode = upconverterMode;
                     _hardwareCenterFrequency = hardwareCenter;
                     _sensorsSupported = receiver.BackendName == "SoapySDR";
+                    _gpioSupported = gpioSupported;
                     _clockSourceSupported = clockSourceSupported;
                     _clockSources = clockSources;
                     _clockSource = string.IsNullOrWhiteSpace(clockSource) ? "Internal" : clockSource;
@@ -523,6 +526,7 @@ public sealed class SdrEngine : IDisposable
             _audioPeak = 0;
             _hardwareCenterFrequency = 0;
             _sensorsSupported = false;
+            _gpioSupported = false;
         }
     }
 
@@ -842,6 +846,24 @@ public sealed class SdrEngine : IDisposable
         }
 
         return true;
+    }
+
+    public bool SetGpioDirection(string bank, uint mask)
+    {
+        if (string.IsNullOrWhiteSpace(bank)) return false;
+        lock (_controlLock)
+        {
+            return _receiver != null && _receiver.SetGpioDirection(bank.Trim(), mask);
+        }
+    }
+
+    public bool WriteGpio(string bank, uint value)
+    {
+        if (string.IsNullOrWhiteSpace(bank)) return false;
+        lock (_controlLock)
+        {
+            return _receiver != null && _receiver.WriteGpio(bank.Trim(), value);
+        }
     }
 
     public bool SetTimeSource(string source)
@@ -1525,11 +1547,19 @@ public sealed class SdrEngine : IDisposable
         }
 
         SdrSensor[] sensors;
+        SdrGpioBank[] gpioBanks;
         lock (_controlLock)
         {
-            sensors = _running && _receiver != null
-                ? _receiver.ReadSensors().ToArray()
-                : Array.Empty<SdrSensor>();
+            if (_running && _receiver != null)
+            {
+                sensors = _receiver.ReadSensors().ToArray();
+                gpioBanks = _receiver.ReadGpioBanks().ToArray();
+            }
+            else
+            {
+                sensors = Array.Empty<SdrSensor>();
+                gpioBanks = Array.Empty<SdrGpioBank>();
+            }
         }
 
         lock (_statusLock)
@@ -1630,7 +1660,9 @@ public sealed class SdrEngine : IDisposable
                 iqImbalancePhaseDeg,
                 _upconverterMode,
                 _sensorsSupported,
-                sensors);
+                sensors,
+                _gpioSupported,
+                gpioBanks);
         }
     }
 

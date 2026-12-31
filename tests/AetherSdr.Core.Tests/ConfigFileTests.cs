@@ -55,6 +55,9 @@ public class ConfigFileTests
         UpconverterEnabled = true,
         UpconverterLoHz = 100_000_000,
         UpconverterMode = UpconverterMode.Difference,
+        GpioBandSwitchingEnabled = true,
+        GpioBandTable = "{\"2m Ham\":{\"Bank\":\"gpio\",\"Value\":2},\"70cm Ham\":{\"Bank\":\"gpio\",\"Value\":4}}",
+        GpioDirectionTable = "{\"gpio\":15}",
         DcOffsetMode = DcOffsetMode.Auto,
         DcOffsetManualI = 2.5,
         DcOffsetManualQ = -1.5,
@@ -163,6 +166,9 @@ public class ConfigFileTests
             Assert.Contains("UpconverterEnabled=true", text);
             Assert.Contains("UpconverterMode=Difference", text);
             Assert.Contains("UpconverterLoHz=100000000", text);
+            Assert.Contains("GpioBandSwitchingEnabled=true", text);
+            Assert.Contains("GpioBandTable=", text);
+            Assert.Contains("GpioDirectionTable=", text);
             Assert.Contains("Theme=HighContrast", text);
             Assert.Contains("AccentColor=Purple", text);
             Assert.Contains("WheelMode=Step5kHz", text);
@@ -244,6 +250,9 @@ public class ConfigFileTests
             Assert.Equal(settings.UpconverterEnabled, loaded.UpconverterEnabled);
             Assert.Equal(settings.UpconverterLoHz, loaded.UpconverterLoHz);
             Assert.Equal(settings.UpconverterMode, loaded.UpconverterMode);
+            Assert.Equal(settings.GpioBandSwitchingEnabled, loaded.GpioBandSwitchingEnabled);
+            Assert.Equal(settings.GpioBandTable, loaded.GpioBandTable);
+            Assert.Equal(settings.GpioDirectionTable, loaded.GpioDirectionTable);
             Assert.Equal(settings.DcOffsetMode, loaded.DcOffsetMode);
             Assert.Equal(settings.DcOffsetManualI, loaded.DcOffsetManualI);
             Assert.Equal(settings.DcOffsetManualQ, loaded.DcOffsetManualQ);
@@ -369,6 +378,9 @@ public class ConfigFileTests
             Assert.Contains("\"DcOffsetManualI\": 2.5", text);
             Assert.Contains("\"DcOffsetManualQ\": -1.5", text);
             Assert.Contains("\"UpconverterMode\": \"Difference\"", text);
+            Assert.Contains("\"GpioBandSwitchingEnabled\": true", text);
+            Assert.Contains("\"GpioBandTable\":", text);
+            Assert.Contains("\"GpioDirectionTable\":", text);
             Assert.Contains("\"IqImbalanceEnabled\": true", text);
             Assert.Contains("\"IqImbalanceAmplitudeDb\": 1.25", text);
             Assert.Contains("\"IqImbalancePhaseDeg\": -4.5", text);
@@ -398,6 +410,9 @@ public class ConfigFileTests
             Assert.Equal(settings.DcOffsetManualI, loaded.DcOffsetManualI);
             Assert.Equal(settings.DcOffsetManualQ, loaded.DcOffsetManualQ);
             Assert.Equal(settings.UpconverterMode, loaded.UpconverterMode);
+            Assert.Equal(settings.GpioBandSwitchingEnabled, loaded.GpioBandSwitchingEnabled);
+            Assert.Equal(settings.GpioBandTable, loaded.GpioBandTable);
+            Assert.Equal(settings.GpioDirectionTable, loaded.GpioDirectionTable);
             Assert.Equal(settings.IqImbalanceEnabled, loaded.IqImbalanceEnabled);
             Assert.Equal(settings.IqImbalanceAmplitudeDb, loaded.IqImbalanceAmplitudeDb);
             Assert.Equal(settings.IqImbalancePhaseDeg, loaded.IqImbalancePhaseDeg);

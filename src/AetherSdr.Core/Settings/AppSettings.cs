@@ -119,6 +119,9 @@ public sealed class AppSettings
     public bool UpconverterEnabled { get; set; }
     public double UpconverterLoHz { get; set; } = UpconverterPolicy.DefaultLoHz;
     public UpconverterMode UpconverterMode { get; set; } = UpconverterMode.Sum;
+    public bool GpioBandSwitchingEnabled { get; set; }
+    public string GpioBandTable { get; set; } = string.Empty;
+    public string GpioDirectionTable { get; set; } = string.Empty;
     public DcOffsetMode DcOffsetMode { get; set; } = DcOffsetMode.Off;
     public double DcOffsetManualI { get; set; }
     public double DcOffsetManualQ { get; set; }

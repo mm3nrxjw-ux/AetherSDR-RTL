@@ -153,6 +153,16 @@ public partial class MainWindow : Window
     private double _hardwareCenterFrequency;
     private bool _sensorsSupported;
     private SdrSensor[] _sensors = Array.Empty<SdrSensor>();
+    private bool _gpioBandSwitchingEnabled;
+    private Dictionary<string, GpioBandSetting> _gpioBandMappings = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, uint> _gpioDirections = new(StringComparer.OrdinalIgnoreCase);
+    private bool _gpioSupported;
+    private SdrGpioBank[] _gpioBanks = Array.Empty<SdrGpioBank>();
+    private string _gpioSelectedBank = string.Empty;
+    private string _gpioLastAppliedSignature = string.Empty;
+    private bool _gpioInputsDirty;
+    private bool _updatingGpioInputs;
+    private bool _gpioAutoErrorShown;
     private DcOffsetMode _dcOffsetMode = DcOffsetMode.Off;
     private bool _iqImbalanceEnabled;
     private double _iqImbalanceAmplitudeDb = IqImbalancePolicy.DefaultAmplitudeDb;
@@ -363,7 +373,18 @@ public partial class MainWindow : Window
         _upconverterSupported = true;
         _hardwareCenterFrequency = 0;
         _sensorsSupported = false;
+        UpdateGpioUi();
         _sensors = Array.Empty<SdrSensor>();
+        _gpioBandSwitchingEnabled = false;
+        _gpioBandMappings.Clear();
+        _gpioDirections.Clear();
+        _gpioSupported = false;
+        _gpioBanks = Array.Empty<SdrGpioBank>();
+        _gpioSelectedBank = string.Empty;
+        _gpioLastAppliedSignature = string.Empty;
+        _gpioInputsDirty = false;
+        _gpioAutoErrorShown = false;
+        GpioBandSwitch.IsChecked = false;
         UpconverterSwitch.IsChecked = false;
         UpconverterLoBox.Text = UpconverterPolicy.FormatLoMhz(_upconverterLoHz);
         UpconverterModeCombo.SelectedIndex = 0;
@@ -2502,6 +2523,10 @@ public partial class MainWindow : Window
         sb.AppendLine($"Sample rate requested: {GetRequestedSampleRate()} Hz, actual: {_actualSampleRate} Hz");
         sb.AppendLine($"Direct sampling: {_directSamplingMode}");
         sb.AppendLine($"Sensors: supported={_sensorsSupported}, count={_sensors.Length}, readings={SensorPolicy.FormatSummary(_sensors)}");
+        var gpioBandText = GpioBandStore.Serialize(_gpioBandMappings);
+        var gpioDirectionText = GpioDirectionStore.Serialize(_gpioDirections);
+        sb.AppendLine($"GPIO: supported={_gpioSupported}, banks={_gpioBanks.Length}, readings={GpioPolicy.FormatSummary(_gpioBanks)}");
+        sb.AppendLine($"GPIO band switching: enabled={_gpioBandSwitchingEnabled}, active band={GetActiveCalibrationBand()?.Name ?? "outside band presets"}, mappings={(string.IsNullOrEmpty(gpioBandText) ? "none" : gpioBandText)}, directions={(string.IsNullOrEmpty(gpioDirectionText) ? "none" : gpioDirectionText)}");
         sb.AppendLine($"Upconverter: enabled={_upconverterEnabled}, LO={UpconverterPolicy.FormatLoMhz(_upconverterLoHz)} MHz, mode={UpconverterPolicy.Label(_upconverterMode)}, spectrum inverted={UpconverterPolicy.InvertsSpectrum(_upconverterMode)}, target range={UpconverterPolicy.FormatRangeMHz(_upconverterLoHz, _upconverterMode)}, hardware center={_hardwareCenterFrequency / 1e6:F6} MHz, supported={_upconverterSupported}");
         sb.AppendLine($"Offset tuning: {_offsetTuningEnabled} ({_offsetTuningHz:0} Hz)");
         sb.AppendLine($"DC offset: {_dcOffsetMode}, applied I={FormatSignedDcOffset(_dcOffsetAppliedI)} Q={FormatSignedDcOffset(_dcOffsetAppliedQ)} codes, manual I={FormatSignedDcOffset(_dcOffsetManualI)} Q={FormatSignedDcOffset(_dcOffsetManualQ)}");
@@ -2582,6 +2607,9 @@ public partial class MainWindow : Window
         sb.AppendLine($"  Sensors supported: {status.SensorsSupported}, count: {status.Sensors.Length}");
         if (status.Sensors.Length == 0) sb.AppendLine("    (none)");
         foreach (var sensor in status.Sensors) sb.AppendLine($"    {SensorPolicy.FormatLine(sensor)}");
+        sb.AppendLine($"  GPIO supported: {status.GpioSupported}, banks: {status.GpioBanks.Length}");
+        if (status.GpioBanks.Length == 0) sb.AppendLine("    (none)");
+        foreach (var bank in status.GpioBanks) sb.AppendLine($"    {GpioPolicy.FormatBankLine(bank)}");
         sb.AppendLine($"  Upconverter supported: {status.UpconverterSupported}, enabled: {status.UpconverterEnabled}, LO: {UpconverterPolicy.FormatLoMhz(status.UpconverterLoHz)} MHz, mode: {UpconverterPolicy.Label(status.UpconverterMode)}, spectrum inverted: {UpconverterPolicy.InvertsSpectrum(status.UpconverterMode)}, hardware center: {status.HardwareCenterFrequency / 1e6:F6} MHz");
         sb.AppendLine($"  I/Q imbalance correction: enabled={status.IqImbalanceEnabled}, amplitude={IqImbalancePolicy.FormatAmplitudeDb(status.IqImbalanceAmplitudeDb)}, phase={IqImbalancePolicy.FormatPhaseDeg(status.IqImbalancePhaseDeg)}");
         sb.AppendLine($"  RTL AGC supported: {status.RtlAgcSupported}, tuning supported: {status.RtlAgcTuningSupported}");
@@ -2882,6 +2910,11 @@ public partial class MainWindow : Window
             _signalMeterOffsetDb = Math.Clamp(settings.SignalMeterOffsetDb, -100.0, 30.0);
             _gainCalibration = GainCalibrationStore.Parse(settings.GainCalibrationTable);
             _gainCalibrationSummary = string.Empty;
+            _gpioBandSwitchingEnabled = settings.GpioBandSwitchingEnabled;
+            _gpioBandMappings = GpioBandStore.Parse(settings.GpioBandTable);
+            _gpioDirections = GpioDirectionStore.Parse(settings.GpioDirectionTable);
+            _gpioLastAppliedSignature = string.Empty;
+            GpioBandSwitch.IsChecked = _gpioBandSwitchingEnabled;
             SignalSensitivitySlider.Value = _signalMeterOffsetDb;
             UpdateSignalScaleUi();
             UpdateSignalSensitivityLabel();
@@ -2936,6 +2969,7 @@ public partial class MainWindow : Window
             IqImbalanceAmplitudeSlider.Value = _iqImbalanceAmplitudeDb;
             IqImbalancePhaseSlider.Value = _iqImbalancePhaseDeg;
             UpdateIqImbalanceUi();
+            UpdateGpioUi();
 
             _deviceOpenRetries = DeviceOpenPolicy.NormalizeRetries(settings.DeviceOpenRetries);
             _deviceOpenTimeoutMs = DeviceOpenPolicy.NormalizeTimeoutMs(settings.DeviceOpenTimeoutMs);
@@ -3136,6 +3170,9 @@ public partial class MainWindow : Window
                 UpconverterEnabled = _upconverterEnabled,
                 UpconverterLoHz = _upconverterLoHz,
                 UpconverterMode = _upconverterMode,
+                GpioBandSwitchingEnabled = _gpioBandSwitchingEnabled,
+                GpioBandTable = GpioBandStore.Serialize(_gpioBandMappings),
+                GpioDirectionTable = GpioDirectionStore.Serialize(_gpioDirections),
                 DcOffsetMode = _dcOffsetMode,
                 DcOffsetManualI = _dcOffsetManualI,
                 DcOffsetManualQ = _dcOffsetManualQ,
@@ -3522,6 +3559,10 @@ public partial class MainWindow : Window
         _hardwareCenterFrequency = status.HardwareCenterFrequency;
         _sensorsSupported = status.SensorsSupported;
         _sensors = status.Sensors;
+        _gpioSupported = status.GpioSupported;
+        _gpioBanks = status.GpioBanks;
+        _gpioLastAppliedSignature = string.Empty;
+        _gpioAutoErrorShown = false;
         Display.MinFrequencyHz = MinFrequency;
 
         _initializing = true;
@@ -3618,6 +3659,8 @@ public partial class MainWindow : Window
         UpdateUpconverterUi();
         UpdateIqImbalanceUi();
         UpdateSensorsUi();
+        UpdateGpioUi();
+        ApplyBandGpio(force: true);
         UpdateOffsetTuningLabel();
         _dcOffsetAppliedI = status.DcOffsetI;
         _dcOffsetAppliedQ = status.DcOffsetQ;
@@ -3666,6 +3709,10 @@ public partial class MainWindow : Window
 
         _engine.Stop();
         _running = false;
+        _gpioSupported = false;
+        _gpioBanks = Array.Empty<SdrGpioBank>();
+        _gpioLastAppliedSignature = string.Empty;
+        _gpioAutoErrorShown = false;
         _rdsState = RdsState.Empty;
         UpdateRdsUi();
         _cwDecoderWindow?.ClearDecodedText();
@@ -3719,6 +3766,7 @@ public partial class MainWindow : Window
         AutoTuneButton.IsEnabled = _running;
         UpdateAutoModeUi();
         UpdateSensorsUi();
+        UpdateGpioUi();
 
         if (!_running)
         {
@@ -3871,6 +3919,13 @@ public partial class MainWindow : Window
             UpdateSensorsUi();
         }
 
+        if (status.GpioSupported != _gpioSupported || !GpioBanksEqual(_gpioBanks, status.GpioBanks))
+        {
+            _gpioSupported = status.GpioSupported;
+            _gpioBanks = status.GpioBanks;
+            UpdateGpioUi();
+        }
+
         var centerChanged = Math.Abs(status.CenterFrequency - _currentCenter) > 1.0;
         var vfoChanged = Math.Abs(status.VfoFrequency - _currentVfo) > 1.0;
         if (centerChanged) _currentCenter = status.CenterFrequency;
@@ -3882,6 +3937,8 @@ public partial class MainWindow : Window
         if (vfoChanged)
         {
             UpdateFmStereoUi();
+            ApplyBandGpio();
+            UpdateGpioSummary();
         }
 
         if (status.AutoModeEnabled &&
@@ -4072,6 +4129,8 @@ public partial class MainWindow : Window
         _currentCenter = clamped;
         _currentVfo = clamped;
         _engine.TuneTo(clamped);
+        ApplyBandGpio();
+        UpdateGpioSummary();
         UpdateFrequencyReadouts(_currentCenter, _currentVfo);
         UpdateFmStereoUi();
         ClearSpectrumHistory();
@@ -4091,6 +4150,8 @@ public partial class MainWindow : Window
 
         _currentVfo = clamped;
         _engine.SetVfoFrequency(clamped);
+        ApplyBandGpio();
+        UpdateGpioSummary();
         UpdateFrequencyReadouts(_currentCenter, _currentVfo);
         UpdateFmStereoUi();
         UpdateSignalDisplay(_lastSignalDbfs);
@@ -4252,6 +4313,18 @@ public partial class MainWindow : Window
             _gainCalibration = updated;
         }
 
+        if (renamed.Count > 0 && _gpioBandMappings.Count > 0)
+        {
+            var updated = new Dictionary<string, GpioBandSetting>(StringComparer.OrdinalIgnoreCase);
+            foreach (var pair in _gpioBandMappings)
+            {
+                var key = renamed.TryGetValue(pair.Key, out var newName) ? newName : pair.Key;
+                if (!updated.ContainsKey(key)) updated[key] = pair.Value;
+            }
+
+            _gpioBandMappings = updated;
+        }
+
         _bandPresets = result;
         var currentIndex = _bandPresets.FindIndex(band => string.Equals(band.Name, oldName, StringComparison.OrdinalIgnoreCase));
         if (currentIndex < 0) currentIndex = Math.Clamp(oldIndex, 0, _bandPresets.Count - 1);
@@ -4260,6 +4333,9 @@ public partial class MainWindow : Window
         UpdateScanInfo();
         _gainCalibrationSummary = string.Empty;
         UpdateGainCalibrationSummary();
+        _gpioLastAppliedSignature = string.Empty;
+        if (_gpioBandSwitchingEnabled) ApplyBandGpio(force: true);
+        UpdateGpioUi();
         SaveSettings();
         ShowToast("Band plan updated");
     }
@@ -5423,6 +5499,7 @@ public partial class MainWindow : Window
         UpdateTunerFilterBandwidthUi();
         UpdateUpconverterUi();
         UpdateSensorsUi();
+        UpdateGpioUi();
         if (wasRunning && _devices.Count > 0 && _selectedDeviceIndex >= 0)
         {
             StartReceiver();
@@ -5594,6 +5671,348 @@ public partial class MainWindow : Window
         {
             IqImbalanceHint.Text = text;
         }
+    }
+
+    private void UpdateGpioUi()
+    {
+        if (GpioInfoText == null || GpioPanel == null || GpioBandSwitch == null || GpioBandMapButton == null) return;
+        var model = SdrReceiverCatalog.Get(_selectedModelId);
+        var soapyModel = model.Backend == SdrBackendKind.SoapySdr;
+        GpioBandSwitch.IsEnabled = soapyModel;
+        GpioBandMapButton.IsEnabled = soapyModel;
+        GpioPanel.IsEnabled = _running && _gpioSupported && _gpioBanks.Length > 0;
+
+        if (!soapyModel)
+        {
+            SetGpioInfoText("GPIO: available on SoapySDR receivers with GPIO banks.");
+        }
+        else if (!_running)
+        {
+            SetGpioInfoText("GPIO: start receiver to read SoapySDR GPIO banks.");
+        }
+        else if (!_gpioSupported)
+        {
+            SetGpioInfoText("GPIO: this receiver reports no GPIO banks.");
+        }
+        else if (_gpioBanks.Length == 0)
+        {
+            SetGpioInfoText("GPIO: banks reported but no state is readable.");
+        }
+        else
+        {
+            SetGpioInfoText($"GPIO: {_gpioBanks.Length} bank{(_gpioBanks.Length == 1 ? string.Empty : "s")} available.");
+        }
+
+        if (_gpioBanks.Length > 0)
+        {
+            var names = _gpioBanks.Select(bank => bank.Name).ToArray();
+            var currentNames = GpioBankCombo.ItemsSource as string[];
+            if (currentNames == null || !currentNames.SequenceEqual(names, StringComparer.OrdinalIgnoreCase))
+            {
+                _updatingGpioInputs = true;
+                GpioBankCombo.ItemsSource = names;
+                _updatingGpioInputs = false;
+            }
+
+            if (string.IsNullOrWhiteSpace(_gpioSelectedBank) ||
+                !names.Contains(_gpioSelectedBank, StringComparer.OrdinalIgnoreCase))
+            {
+                _gpioSelectedBank = names[0];
+                _gpioInputsDirty = false;
+            }
+            else
+            {
+                _gpioSelectedBank = names.First(name => string.Equals(name, _gpioSelectedBank, StringComparison.OrdinalIgnoreCase));
+            }
+
+            _updatingGpioInputs = true;
+            if (!string.Equals(GpioBankCombo.SelectedItem as string, _gpioSelectedBank, StringComparison.OrdinalIgnoreCase))
+            {
+                GpioBankCombo.SelectedItem = _gpioSelectedBank;
+            }
+            _updatingGpioInputs = false;
+
+            if (!_gpioInputsDirty)
+            {
+                LoadSelectedGpioBankIntoBoxes(force: false);
+            }
+        }
+        else
+        {
+            _updatingGpioInputs = true;
+            GpioBankCombo.ItemsSource = null;
+            GpioBankCombo.SelectedItem = null;
+            _updatingGpioInputs = false;
+            _gpioSelectedBank = string.Empty;
+            if (!_gpioInputsDirty)
+            {
+                _updatingGpioInputs = true;
+                GpioDirectionBox.Text = "0x0";
+                GpioValueBox.Text = "0x0";
+                _updatingGpioInputs = false;
+            }
+        }
+
+        UpdateGpioSummary();
+    }
+
+    private void LoadSelectedGpioBankIntoBoxes(bool force)
+    {
+        var bank = GpioPolicy.FindBank(_gpioBanks, _gpioSelectedBank);
+        if (bank == null) return;
+        if (!force && (GpioDirectionBox.IsKeyboardFocusWithin || GpioValueBox.IsKeyboardFocusWithin)) return;
+        if (!force && _gpioInputsDirty) return;
+
+        var directionText = GpioPolicy.FormatMask(bank.DirectionMask);
+        var valueText = GpioPolicy.FormatMask(bank.OutputMask);
+        _updatingGpioInputs = true;
+        if (force || !string.Equals(GpioDirectionBox.Text, directionText, StringComparison.OrdinalIgnoreCase))
+        {
+            GpioDirectionBox.Text = directionText;
+        }
+
+        if (force || !string.Equals(GpioValueBox.Text, valueText, StringComparison.OrdinalIgnoreCase))
+        {
+            GpioValueBox.Text = valueText;
+        }
+
+        _updatingGpioInputs = false;
+        _gpioInputsDirty = false;
+    }
+
+    private void UpdateGpioSummary()
+    {
+        if (GpioSummaryText == null) return;
+        var parts = new List<string>();
+        var bank = GpioPolicy.FindBank(_gpioBanks, _gpioSelectedBank);
+        if (bank != null)
+        {
+            parts.Add($"GPIO {bank.Name}: dir {GpioPolicy.FormatMask(bank.DirectionMask)}, out {GpioPolicy.FormatMask(bank.OutputMask)}");
+        }
+
+        if (!_gpioBandSwitchingEnabled)
+        {
+            parts.Add("Band switching: off");
+        }
+        else
+        {
+            var activeBand = GetActiveCalibrationBand();
+            var mapping = activeBand == null ? null : GpioBandStore.GetMapping(_gpioBandMappings, activeBand.Name);
+            if (_gpioBandMappings.Count == 0)
+            {
+                parts.Add("Band switching: on, no band mappings");
+            }
+            else if (activeBand == null)
+            {
+                parts.Add("Band switching: on, outside band presets (mapped banks = 0)");
+            }
+            else if (mapping == null)
+            {
+                parts.Add($"Band switching: on, {activeBand.Name} unmapped (mapped banks = 0)");
+            }
+            else
+            {
+                parts.Add($"Band switching: on, {activeBand.Name} -> {mapping.Bank} = {GpioPolicy.FormatMask(mapping.Value)}");
+            }
+        }
+
+        var text = string.Join(Environment.NewLine, parts);
+        if (!string.Equals(GpioSummaryText.Text, text, StringComparison.Ordinal))
+        {
+            GpioSummaryText.Text = text;
+        }
+    }
+
+    private void SetGpioInfoText(string text)
+    {
+        if (!string.Equals(GpioInfoText.Text, text, StringComparison.Ordinal))
+        {
+            GpioInfoText.Text = text;
+        }
+    }
+
+    private static bool GpioBanksEqual(SdrGpioBank[] left, SdrGpioBank[] right)
+    {
+        if (ReferenceEquals(left, right)) return true;
+        if (left.Length != right.Length) return false;
+        for (var i = 0; i < left.Length; i++)
+        {
+            if (!string.Equals(left[i].Name, right[i].Name, StringComparison.Ordinal) ||
+                left[i].DirectionMask != right[i].DirectionMask ||
+                left[i].OutputMask != right[i].OutputMask)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private void GpioInput_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_updatingGpioInputs) return;
+        _gpioInputsDirty = true;
+    }
+
+    private void GpioBankCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_updatingGpioInputs || _initializing) return;
+        if (GpioBankCombo.SelectedItem is not string bankName || string.IsNullOrWhiteSpace(bankName)) return;
+        _gpioSelectedBank = bankName;
+        _gpioInputsDirty = false;
+        LoadSelectedGpioBankIntoBoxes(force: true);
+        UpdateGpioSummary();
+    }
+
+    private void GpioBandSwitch_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        _gpioBandSwitchingEnabled = GpioBandSwitch.IsChecked == true;
+        _gpioLastAppliedSignature = string.Empty;
+        _gpioAutoErrorShown = false;
+        if (_gpioBandSwitchingEnabled)
+        {
+            ApplyBandGpio(force: true);
+        }
+
+        UpdateGpioSummary();
+        SaveSettings();
+    }
+
+    private void GpioApplyButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_running || !_gpioSupported || string.IsNullOrWhiteSpace(_gpioSelectedBank))
+        {
+            ShowToast("Start a SoapySDR receiver with GPIO banks first.", error: true);
+            return;
+        }
+
+        if (!GpioPolicy.TryParseMask(GpioDirectionBox.Text, out var directionMask))
+        {
+            ShowToast("Enter a valid direction mask (decimal, 0x hex, or 0b binary).", error: true);
+            GpioDirectionBox.Focus();
+            GpioDirectionBox.SelectAll();
+            return;
+        }
+
+        if (!GpioPolicy.TryParseMask(GpioValueBox.Text, out var value))
+        {
+            ShowToast("Enter a valid output value (decimal, 0x hex, or 0b binary).", error: true);
+            GpioValueBox.Focus();
+            GpioValueBox.SelectAll();
+            return;
+        }
+
+        var bankName = _gpioSelectedBank;
+        if (!_engine.SetGpioDirection(bankName, directionMask))
+        {
+            ShowToast($"GPIO direction write failed for bank {bankName}.", error: true);
+            return;
+        }
+
+        if (!_engine.WriteGpio(bankName, value))
+        {
+            ShowToast($"GPIO output write failed for bank {bankName}.", error: true);
+            return;
+        }
+
+        _gpioDirections[bankName] = directionMask;
+        _gpioLastAppliedSignature = string.Empty;
+        _gpioAutoErrorShown = false;
+        _gpioInputsDirty = false;
+        SaveSettings();
+        var status = _engine.GetStatus();
+        _gpioSupported = status.GpioSupported;
+        _gpioBanks = status.GpioBanks;
+        UpdateGpioUi();
+        ShowToast($"GPIO {bankName}: dir {GpioPolicy.FormatMask(directionMask)}, out {GpioPolicy.FormatMask(value)}");
+    }
+
+    private void GpioBandMapButton_Click(object sender, RoutedEventArgs e)
+    {
+        var band = GetActiveCalibrationBand();
+        var result = GpioBandDialog.Show(
+            this,
+            _bandPresets,
+            _gpioBandMappings,
+            _gpioBanks.Select(bank => bank.Name).ToArray(),
+            band?.Name);
+        if (result == null) return;
+        _gpioBandMappings = result;
+        _gpioLastAppliedSignature = string.Empty;
+        _gpioAutoErrorShown = false;
+        if (_gpioBandSwitchingEnabled)
+        {
+            ApplyBandGpio(force: true);
+        }
+
+        UpdateGpioSummary();
+        SaveSettings();
+        ShowToast("Band GPIO mapping updated");
+    }
+
+    private void ApplyBandGpio(bool force = false)
+    {
+        if (!_running || !_gpioSupported || !_gpioBandSwitchingEnabled) return;
+        if (_gpioBandMappings.Count == 0) return;
+
+        var activeBand = GetActiveCalibrationBand();
+        var mapping = activeBand == null ? null : GpioBandStore.GetMapping(_gpioBandMappings, activeBand.Name);
+        var banks = _gpioBandMappings.Values
+            .Select(item => GpioBandStore.NormalizeBankName(item.Bank))
+            .Where(name => name.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        if (banks.Length == 0) return;
+
+        var targets = new List<(string Bank, uint Direction, uint Value)>(banks.Length);
+        foreach (var bank in banks)
+        {
+            if (!GpioDirectionStore.TryGetDirection(_gpioDirections, bank, out var direction))
+            {
+                direction = GpioBandStore.InferDirectionMask(_gpioBandMappings, bank);
+            }
+
+            var value = mapping != null && string.Equals(bank, mapping.Bank, StringComparison.OrdinalIgnoreCase)
+                ? mapping.Value
+                : 0u;
+            targets.Add((bank, direction, value));
+        }
+
+        var signature = "band|" + string.Join(";", targets.Select(target => $"{target.Bank.ToLowerInvariant()}:{target.Direction}:{target.Value}"));
+        if (!force && string.Equals(signature, _gpioLastAppliedSignature, StringComparison.Ordinal)) return;
+        _gpioLastAppliedSignature = signature;
+
+        var orderedTargets = targets
+            .OrderBy(target => mapping != null && string.Equals(target.Bank, mapping.Bank, StringComparison.OrdinalIgnoreCase) ? 1 : 0)
+            .ThenBy(target => target.Bank, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        var hadError = false;
+        foreach (var target in orderedTargets)
+        {
+            if (!_engine.SetGpioDirection(target.Bank, target.Direction))
+            {
+                hadError = true;
+                ShowGpioAutoError($"Band GPIO: could not set direction on {target.Bank}.");
+                continue;
+            }
+
+            if (!_engine.WriteGpio(target.Bank, target.Value))
+            {
+                hadError = true;
+                ShowGpioAutoError($"Band GPIO: could not write {target.Bank}.");
+            }
+        }
+
+        if (!hadError) _gpioAutoErrorShown = false;
+    }
+
+    private void ShowGpioAutoError(string message)
+    {
+        if (_gpioAutoErrorShown) return;
+        _gpioAutoErrorShown = true;
+        ShowToast(message, error: true);
     }
 
     private void UpdateSensorsUi()

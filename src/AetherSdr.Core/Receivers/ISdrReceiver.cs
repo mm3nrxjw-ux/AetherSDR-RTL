@@ -90,6 +90,16 @@ public interface ISdrReceiver : IDisposable
 
     IReadOnlyList<SdrSensor> ReadSensors();
 
+    bool GpioSupported { get; }
+
+    IReadOnlyList<string> GpioBanks { get; }
+
+    IReadOnlyList<SdrGpioBank> ReadGpioBanks();
+
+    bool SetGpioDirection(string bank, uint mask);
+
+    bool WriteGpio(string bank, uint value);
+
     uint ActualSampleRate { get; }
 
     bool SampleRateFallback { get; }
