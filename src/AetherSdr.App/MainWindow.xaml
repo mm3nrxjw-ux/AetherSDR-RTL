@@ -140,6 +140,7 @@
                                     <Separator/>
                                     <MenuItem Header="Show all status items" Click="ShowAllStatusMenuItem_Click"/>
                                 </MenuItem>
+                                <MenuItem Header="Logging..." Click="LoggingDialogMenuItem_Click" ToolTip="Choose log level, rotation size, retained files, and open the logs folder."/>
                                 <MenuItem Header="High-DPI scaling" ToolTip="Choose how AetherSDR scales on high-DPI and per-monitor displays. Changes take effect after restart.">
                                     <MenuItem Header="Per-monitor v2 (recommended)" IsCheckable="True" Click="DpiAwarenessMenuItem_Click" Tag="PerMonitorV2" ToolTip="Crisp scaling on every monitor; follows Windows display scaling when moved between displays."/>
                                     <MenuItem Header="Per-monitor" IsCheckable="True" Click="DpiAwarenessMenuItem_Click" Tag="PerMonitor" ToolTip="Legacy per-monitor DPI scaling."/>
@@ -164,6 +165,7 @@
                             </ContextMenu>
                         </Button.ContextMenu>
                     </Button>
+                    <Button x:Name="LogsButton" AutomationProperties.Name="Logging" AutomationProperties.HelpText="Configure log level, rotation, and retained log files." Style="{StaticResource SecondaryButton}" Height="30" Padding="10,0" FontSize="11" Margin="0,0,8,0" Click="LogsButton_Click" ToolTip="Logging settings and logs folder">Logs</Button>
                     <Button x:Name="ConfigButton" AutomationProperties.Name="Config" AutomationProperties.HelpText="Create the INI or JSON config file and show its path." Style="{StaticResource SecondaryButton}" Height="30" Padding="10,0" FontSize="11" Margin="0,0,8,0" Click="ConfigButton_Click" ToolTip="Create the INI/JSON config file and show its path">Config</Button>
                     <Button x:Name="DiagnosticsButton" AutomationProperties.Name="Diagnostics" AutomationProperties.HelpText="Collect logs, versions, and device information into a zip bundle." Style="{StaticResource SecondaryButton}" Height="30" Padding="10,0" FontSize="11" Margin="0,0,8,0" Click="DiagnosticsButton_Click" ToolTip="Collect logs, versions, and device info into a zip bundle">Diagnostics</Button>
                     <Button x:Name="UpdateCheckButton" AutomationProperties.Name="Check updates" AutomationProperties.HelpText="Check GitHub for a newer AetherSDR release." Style="{StaticResource SecondaryButton}" Height="30" Padding="10,0" FontSize="11" Margin="0,0,8,0" Click="UpdateCheckButton_Click" ToolTip="Check GitHub for a newer release">Check updates</Button>
@@ -472,9 +474,10 @@
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,8,0">
                                     <TextBlock Text="SIGNAL SCALE" Style="{StaticResource FieldLabel}" Margin="0,0,0,3"/>
-                                    <ComboBox x:Name="SignalScaleCombo" AutomationProperties.Name="Signal scale" AutomationProperties.HelpText="Signal readout and meter scale: dBFS or S points." Style="{StaticResource DarkComboBox}" SelectedIndex="0" SelectionChanged="SignalScaleCombo_SelectionChanged">
+                                    <ComboBox x:Name="SignalScaleCombo" AutomationProperties.Name="Signal scale" AutomationProperties.HelpText="Signal readout and meter scale: dBFS, S points, or dBm." Style="{StaticResource DarkComboBox}" SelectedIndex="0" SelectionChanged="SignalScaleCombo_SelectionChanged">
                                         <ComboBoxItem Content="dBFS" Tag="dbfs"/>
                                         <ComboBoxItem Content="S Points" Tag="spoints"/>
+                                        <ComboBoxItem Content="dBm" Tag="dbm"/>
                                     </ComboBox>
                                 </StackPanel>
                                 <StackPanel Grid.Column="1">
@@ -486,6 +489,18 @@
                                 </StackPanel>
                             </Grid>
                             <TextBlock x:Name="SignalScaleHint" Text="Meter: -100 to 0 dBFS" Style="{StaticResource MutedText}" FontSize="10" Margin="0,4,0,0"/>
+                            <Grid Margin="0,8,0,0">
+                                <TextBlock Text="DBM OFFSET" Style="{StaticResource FieldLabel}" Margin="0"/>
+                                <TextBlock x:Name="SignalDbmOffsetValue" Text="+0.0 dB" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right"/>
+                            </Grid>
+                            <Slider x:Name="SignalDbmOffsetSlider" AutomationProperties.Name="dBm conversion offset" AutomationProperties.HelpText="User offset added to dBFS to display dBm, from -150 to +150 dB." Style="{StaticResource DarkSlider}" Minimum="-150" Maximum="150" Value="0" SmallChange="0.5" LargeChange="5" ValueChanged="SignalDbmOffsetSlider_ValueChanged" ToolTip="dBm = dBFS + offset"/>
+                            <Grid Margin="0,6,0,0">
+                                <TextBlock Text="ANTENNA/CABLE" Style="{StaticResource FieldLabel}" Margin="0"/>
+                                <TextBlock x:Name="AntennaOffsetValue" Text="+0.0 dB" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right"/>
+                            </Grid>
+                            <Slider x:Name="AntennaOffsetSlider" AutomationProperties.Name="Antenna and cable offset" AutomationProperties.HelpText="Feedline loss or antenna gain offset in dB, from -60 to +60. Positive adds for cable loss; negative subtracts for antenna gain." Style="{StaticResource DarkSlider}" Minimum="-60" Maximum="60" Value="0" SmallChange="0.5" LargeChange="5" ValueChanged="AntennaOffsetSlider_ValueChanged" ToolTip="Positive compensates feedline loss; negative compensates antenna gain"/>
+                            <Button x:Name="S9CalibrationButton" Content="S-meter calibration..." Style="{StaticResource SecondaryButton}" HorizontalAlignment="Stretch" Margin="0,8,0,0" Click="S9CalibrationButton_Click" AutomationProperties.Name="S-meter calibration" AutomationProperties.HelpText="Calibrate S9 reference offsets per band and receiver profile."/>
+                            <TextBlock x:Name="S9CalibrationSummary" Text="S9 ref: -73.0 dBFS · receiver +0 dB · FM Broadcast +0 dB" Style="{StaticResource MutedText}" FontSize="10" TextWrapping="Wrap" Margin="0,4,0,0"/>
 
                             <Grid Margin="0,10,0,0" MinHeight="18">
                                 <Grid.ColumnDefinitions>
@@ -1349,6 +1364,8 @@
                             </Grid>
                             <TextBlock x:Name="PpmBandHint" Text="Active: HF (below 30 MHz) · base 0 ppm + offset 0 ppm = effective 0 ppm" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,2,0,0"/>
                             <Button x:Name="PpmCalibrationButton" Content="PPM wizard..." Style="{StaticResource SecondaryButton}" HorizontalAlignment="Stretch" Margin="0,6,0,0" Click="PpmCalibrationButton_Click" AutomationProperties.Name="PPM calibration wizard" AutomationProperties.HelpText="Measure a known carrier and write the active band's PPM offset." ToolTip="Measure a known carrier and write the active band's PPM offset"/>
+                            <Button x:Name="FrequencyCalibrationButton" Content="Frequency calibration..." Style="{StaticResource SecondaryButton}" HorizontalAlignment="Stretch" Margin="0,6,0,0" Click="FrequencyCalibrationButton_Click" AutomationProperties.Name="Frequency calibration table" AutomationProperties.HelpText="Open the per-band frequency correction table."/>
+                            <TextBlock x:Name="FrequencyCalibrationSummary" Text="Frequency calibration: 0 Hz on FM Broadcast" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,4,0,0"/>
 
                             <Grid Margin="0,2,0,0">
                                 <Grid.RowDefinitions>

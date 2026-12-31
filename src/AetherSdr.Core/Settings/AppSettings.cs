@@ -1,5 +1,6 @@
 using AetherSdr.Core.Dsp;
 using AetherSdr.Core.Engine;
+using AetherSdr.Core.Logging;
 using AetherSdr.Core.Receivers;
 
 namespace AetherSdr.Core.Settings;
@@ -55,6 +56,9 @@ public sealed class AppSettings
     public int Version { get; set; } = 1;
     public AppTheme Theme { get; set; } = AppTheme.Dark;
     public AppAccent AccentColor { get; set; } = AppAccent.Cyan;
+    public LogLevel LogLevel { get; set; } = LogPolicy.DefaultLevel;
+    public int LogRotationSizeMb { get; set; } = LogPolicy.DefaultRotationSizeMb;
+    public int LogMaxFiles { get; set; } = LogPolicy.DefaultMaxFiles;
     public WheelBehavior WheelMode { get; set; } = WheelBehavior.SelectedStep;
     public DpiAwarenessMode DpiAwareness { get; set; } = DpiAwarenessMode.PerMonitorV2;
     public int FontScalePercent { get; set; } = 100;
@@ -116,6 +120,7 @@ public sealed class AppSettings
     public int PpmHfOffset { get; set; }
     public int PpmVhfOffset { get; set; }
     public int PpmUhfOffset { get; set; }
+    public string FrequencyCalibrationTable { get; set; } = string.Empty;
     public bool GainAuto { get; set; } = true;
     public int GainTenthDb { get; set; } = 300;
     public string GainStageTable { get; set; } = string.Empty;
@@ -179,8 +184,13 @@ public sealed class AppSettings
     public double CompressorAttackMs { get; set; } = 10.0;
     public double CompressorReleaseMs { get; set; } = 150.0;
     public bool SignalScaleSPoints { get; set; }
+    public bool SignalScaleDbm { get; set; }
+    public double SignalDbmOffsetDb { get; set; }
+    public double AntennaOffsetDb { get; set; }
     public double SignalMeterOffsetDb { get; set; }
     public string GainCalibrationTable { get; set; } = string.Empty;
+    public string S9ReceiverOffsets { get; set; } = string.Empty;
+    public string S9BandOffsets { get; set; } = string.Empty;
     public bool NbEnabled { get; set; }
     public double NbLevel { get; set; } = 50.0;
     public bool AnlEnabled { get; set; }

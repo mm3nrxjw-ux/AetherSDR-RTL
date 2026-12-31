@@ -23,9 +23,11 @@ using AetherSdr.App.Windows;
 using AetherSdr.Core.Diagnostics;
 using AetherSdr.Core.Dsp;
 using AetherSdr.Core.Engine;
+using AetherSdr.Core.Logging;
 using AetherSdr.Core.Native;
 using AetherSdr.Core.Receivers;
 using AetherSdr.Core.Settings;
+using AetherSdr.Core.Startup;
 using AetherSdr.Core.Updates;
 
 namespace AetherSdr.App;
@@ -134,6 +136,8 @@ public partial class MainWindow : Window
     private int _ppmVhfOffset;
     private int _ppmUhfOffset;
     private int _lastAppliedPpm;
+    private Dictionary<string, double> _frequencyCalibration = new(StringComparer.OrdinalIgnoreCase);
+    private string _frequencyCalibrationSummary = string.Empty;
     private bool _gainAuto = true;
     private int _gainTenthDb = 300;
     private List<int> _rtlGainTable = new();
@@ -233,9 +237,15 @@ public partial class MainWindow : Window
     private double _compressorAttackMs = 10.0;
     private double _compressorReleaseMs = 150.0;
     private bool _signalScaleSPoints;
+    private bool _signalScaleDbm;
+    private double _signalDbmOffsetDb;
+    private double _antennaOffsetDb;
     private double _signalMeterOffsetDb;
     private Dictionary<string, double> _gainCalibration = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, double> _s9ReceiverOffsets = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, double> _s9BandOffsets = new(StringComparer.OrdinalIgnoreCase);
     private string _gainCalibrationSummary = string.Empty;
+    private string _s9CalibrationSummary = string.Empty;
     private double _lastSignalDbfs = -120.0;
     private bool _autoNoiseFloorEnabled;
     private bool _updatingAutoNoiseFloor;
@@ -355,6 +365,11 @@ public partial class MainWindow : Window
     private long _lastDroppedBytes;
 
     public bool SuppressExitConfirmation { get; set; }
+    public bool HeadlessMode { get; set; }
+    private LogLevel _logLevel = LogPolicy.DefaultLevel;
+    private int _logRotationSizeMb = LogPolicy.DefaultRotationSizeMb;
+    private int _logMaxFiles = LogPolicy.DefaultMaxFiles;
+    private DispatcherTimer? _exitAfterTimer;
     private bool _normalWindowMaximized;
     private double _normalWindowLeft;
     private double _normalWindowTop;
@@ -562,9 +577,14 @@ public partial class MainWindow : Window
         UpdateAgcSettingsUi();
         _rdsState = RdsState.Empty;
         _signalScaleSPoints = false;
+        _signalScaleDbm = false;
+        _signalDbmOffsetDb = SignalScale.DefaultDbmOffsetDb;
+        _antennaOffsetDb = SignalScale.DefaultAntennaOffsetDb;
         _signalMeterOffsetDb = 0.0;
         _gainCalibration.Clear();
         _gainCalibrationSummary = string.Empty;
+        _frequencyCalibration.Clear();
+        _frequencyCalibrationSummary = string.Empty;
         _lastSignalDbfs = -120.0;
         SignalScaleCombo.SelectedIndex = 0;
         SignalSensitivitySlider.Value = 0;
@@ -817,6 +837,7 @@ public partial class MainWindow : Window
     {
         InitializeTrayIcon();
         LoadSettings();
+        ApplyCommandLineOverrides();
         RefreshAudioDevices();
         RefreshDevices(showToast: true);
         InitializeReceiverProfileSwap();
@@ -830,6 +851,52 @@ public partial class MainWindow : Window
         }
 
         _startupComplete = true;
+        if (HeadlessMode)
+        {
+            AppLog.Info("Headless mode: hiding main window");
+            MinimizeToTray();
+        }
+        StartCommandLineExitTimer();
+    }
+
+    private void ApplyCommandLineOverrides()
+    {
+        var options = CommandLineRuntime.Options;
+        if (options.Mode.HasValue)
+        {
+            var mode = options.Mode.Value;
+            _autoModeEnabled = false;
+            AutoModeSwitch.IsChecked = false;
+            UpdateAutoModeUi();
+            _currentMode = mode;
+            SetModeRadio(mode);
+            ConfigureBandwidthForMode(mode, null);
+            AppLog.Info($"Applied command-line mode: {mode}");
+        }
+
+        if (options.StartFrequencyHz.HasValue)
+        {
+            var frequencyHz = Math.Clamp(options.StartFrequencyHz.Value, MinFrequency, MaxFrequency);
+            ApplyTuneTo(frequencyHz);
+            AppLog.Info(string.Create(CultureInfo.InvariantCulture,
+                $"Applied command-line start frequency: {frequencyHz / 1e6:F6} MHz"));
+        }
+    }
+
+    private void StartCommandLineExitTimer()
+    {
+        var seconds = CommandLineRuntime.Options.ExitAfterSeconds;
+        if (!seconds.HasValue) return;
+        _exitAfterTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(seconds.Value) };
+        _exitAfterTimer.Tick += (_, _) =>
+        {
+            _exitAfterTimer?.Stop();
+            AppLog.Info($"Auto-exit after {seconds.Value} seconds");
+            SuppressExitConfirmation = true;
+            Close();
+        };
+        _exitAfterTimer.Start();
+        AppLog.Info($"Auto-exit timer started for {seconds.Value} seconds");
     }
 
     private void Window_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
@@ -851,6 +918,8 @@ public partial class MainWindow : Window
         }
 
         _shuttingDown = true;
+        _exitAfterTimer?.Stop();
+        AppLog.Info("Main window closing");
         SaveSettings();
         CloseCwDecoderWindowForShutdown();
         CloseDetachedWindowsForShutdown();
@@ -1328,6 +1397,27 @@ public partial class MainWindow : Window
                     break;
             }
         }
+    }
+
+    private void LogsButton_Click(object sender, RoutedEventArgs e) => OpenLoggingDialog();
+
+    private void LoggingDialogMenuItem_Click(object sender, RoutedEventArgs e) => OpenLoggingDialog();
+
+    private void OpenLoggingDialog()
+    {
+        var result = LoggingDialog.Show(this, _logLevel, _logRotationSizeMb, _logMaxFiles);
+        if (result == null) return;
+        _logLevel = LogPolicy.NormalizeLevel(result.Level);
+        _logRotationSizeMb = LogPolicy.NormalizeRotationSizeMb(result.RotationSizeMb);
+        _logMaxFiles = LogPolicy.NormalizeMaxFiles(result.MaxFiles);
+        ApplyLoggingConfiguration();
+        AppLog.Info($"Logging configured: {LogPolicy.FormatSummary(_logLevel, _logRotationSizeMb, _logMaxFiles)}");
+        ShowToast($"Logging: {LogPolicy.FormatSummary(_logLevel, _logRotationSizeMb, _logMaxFiles)}");
+    }
+
+    private void ApplyLoggingConfiguration()
+    {
+        AppLog.Configure(_logLevel, _logRotationSizeMb, _logMaxFiles);
     }
 
     private void MiniModeMenuItem_Click(object sender, RoutedEventArgs e) => SetMiniMode(!_miniMode);
@@ -2477,7 +2567,7 @@ public partial class MainWindow : Window
     {
         if (MiniFrequencyReadout == null) return;
         var adjusted = _lastSignalDbfs + GetEffectiveSignalOffsetDb();
-        var signalText = _signalScaleSPoints ? SignalScale.FormatSPoints(adjusted) : SignalScale.FormatDbfs(adjusted);
+        var signalText = FormatSignalValue(adjusted);
         var modeText = $"{_currentMode} · {FormatBandwidth(_currentBandwidth)}";
         MiniFrequencyReadout.Text = FormatFrequencySpaced(_currentVfo);
         MiniModeText.Text = modeText;
@@ -2588,10 +2678,12 @@ public partial class MainWindow : Window
         try
         {
             var path = CreateDiagnosticsBundle();
+            AppLog.Info($"Diagnostics saved: {path}");
             ShowToast($"Diagnostics saved: {Path.GetFileName(path)}");
         }
         catch (Exception ex)
         {
+            AppLog.Error("Diagnostics failed", ex);
             ShowToast($"Diagnostics failed: {ex.Message}", error: true);
         }
     }
@@ -2637,6 +2729,11 @@ public partial class MainWindow : Window
             }
         }
 
+        foreach (var log in AppLog.GetLogFiles())
+        {
+            if (!existingFiles.Contains(log)) existingFiles.Add(log);
+        }
+
         return DiagnosticsBundle.Create(outputDirectory, textFiles, existingFiles);
     }
 
@@ -2654,6 +2751,7 @@ public partial class MainWindow : Window
         sb.AppendLine("- receiver-catalog.txt: supported receiver catalog");
         sb.AppendLine("- settings.json: saved settings (if present)");
         sb.AppendLine("- crash.log: crash log (if present)");
+        sb.AppendLine("- aether.log and rotated logs: application log files (if present)");
         return sb.ToString();
     }
 
@@ -2663,6 +2761,11 @@ public partial class MainWindow : Window
         sb.AppendLine("AetherSDR diagnostics");
         sb.AppendLine($"Generated: {DateTimeOffset.Now:O}");
         sb.AppendLine($"App version: {CurrentVersion}");
+        sb.AppendLine($"Logging: {LogPolicy.FormatSummary(_logLevel, _logRotationSizeMb, _logMaxFiles)}");
+        sb.AppendLine($"Log directory: {AppLog.LogDirectory}");
+        sb.AppendLine($"Log files: {string.Join(", ", AppLog.GetLogFiles().Select(Path.GetFileName))}");
+        sb.AppendLine($"Command line: {string.Join(" ", Environment.GetCommandLineArgs().Skip(1))}");
+        sb.AppendLine($"Headless mode: {HeadlessMode}");
         sb.AppendLine($"Assembly version: {typeof(MainWindow).Assembly.GetName().Version}");
         sb.AppendLine($"Runtime: {RuntimeInformation.FrameworkDescription}");
         sb.AppendLine($"OS: {RuntimeInformation.OSDescription}");
@@ -2740,6 +2843,12 @@ public partial class MainWindow : Window
         var ppmBandOffset = GetPpmBandOffset(ppmBand);
         var effectivePpm = GetEffectivePpm();
         sb.AppendLine($"PPM: base={_ppm}, band={PpmBandCalibrationPolicy.Label(ppmBand)}, offset={ppmBandOffset}, effective={effectivePpm}, offsets: HF={_ppmHfOffset}, VHF={_ppmVhfOffset}, UHF={_ppmUhfOffset}");
+        var freqCalBand = FindBandPreset(_currentVfo);
+        var freqCalOffset = GetFrequencyCalibrationOffset(_currentVfo);
+        var freqCalText = FrequencyCalibrationStore.Serialize(_frequencyCalibration);
+        var hardwareVfo = CalibratedToHardwareFrequency(_currentVfo);
+        sb.AppendLine($"Frequency calibration: offset={FrequencyCalibrationStore.FormatOffsetHz(freqCalOffset)} ({freqCalBand?.Name ?? "outside band presets"}), tuned={_currentVfo / 1e6:F6} MHz, hardware={hardwareVfo / 1e6:F6} MHz");
+        sb.AppendLine($"Frequency calibration table: {(string.IsNullOrEmpty(freqCalText) ? "flat" : freqCalText)}");
         sb.AppendLine($"Gain: auto={_gainAuto}, tenthDb={_gainTenthDb}");
         sb.AppendLine($"RTL gain table: {RtlGainTablePolicy.FormatSummary(_rtlGainTable)} (built-in steps={_builtInTunerGains.Length}, effective steps={_tunerGains.Length})");
         var r82xxVgaText = _r82xxVgaIndex >= R82xxGainPolicy.VgaAgcIndex
@@ -2777,8 +2886,16 @@ public partial class MainWindow : Window
         var calibrationBand = GetActiveCalibrationBand();
         var calibrationCorrection = calibrationBand == null ? 0.0 : GainCalibrationStore.GetCorrection(_gainCalibration, calibrationBand.Name);
         var calibrationText = GainCalibrationStore.Serialize(_gainCalibration);
-        sb.AppendLine($"Signal scale: {(_signalScaleSPoints ? "S Points" : "dBFS")}, sensitivity offset: {_signalMeterOffsetDb:0} dB, band correction: {FormatSignedDb(calibrationCorrection)} ({calibrationBand?.Name ?? "outside band presets"})");
+        var scaleName = _signalScaleDbm ? "dBm" : _signalScaleSPoints ? "S Points" : "dBFS";
+        sb.AppendLine($"Signal scale: {scaleName}, sensitivity offset: {_signalMeterOffsetDb:0} dB, band correction: {FormatSignedDb(calibrationCorrection)} ({calibrationBand?.Name ?? "outside band presets"}), antenna/cable offset: {SignalScale.FormatSignedOffsetDb(_antennaOffsetDb)}, dBm offset: {SignalScale.FormatSignedOffsetDb(_signalDbmOffsetDb)}");
         sb.AppendLine($"Gain calibration: {(string.IsNullOrEmpty(calibrationText) ? "flat" : calibrationText)}");
+        var receiverS9 = GetReceiverS9OffsetDb();
+        var bandS9 = GetBandS9OffsetDb();
+        var s9Text = S9CalibrationStore.Serialize(_s9ReceiverOffsets);
+        var bandS9Text = S9CalibrationStore.Serialize(_s9BandOffsets);
+        sb.AppendLine($"S9 calibration: nominal={SignalScale.S9Dbfs:0.0} dBFS, receiver offset={SignalScale.FormatSignedOffsetDb(receiverS9)} ({(_activeReceiverProfileKey.Length == 0 ? "no profile" : _activeReceiverProfileKey)}), band offset={SignalScale.FormatSignedOffsetDb(bandS9)} ({calibrationBand?.Name ?? "outside band presets"}), effective={GetEffectiveS9ReferenceDbfs():0.0} dBFS");
+        sb.AppendLine($"S9 receiver offsets: {(string.IsNullOrEmpty(s9Text) ? "flat" : s9Text)}");
+        sb.AppendLine($"S9 band offsets: {(string.IsNullOrEmpty(bandS9Text) ? "flat" : bandS9Text)}");
         sb.AppendLine($"Device open retries: {_deviceOpenRetries}, timeout: {_deviceOpenTimeoutMs} ms");
         return sb.ToString();
     }
@@ -2880,12 +2997,25 @@ public partial class MainWindow : Window
     private void LoadSettings()
     {
         AppSettings settings;
-        var config = ConfigFile.FindExisting();
-        if (config == null || !ConfigFile.TryLoad(config, out settings))
+        var profilePath = CommandLineRuntime.Options.ProfilePath;
+        if (!string.IsNullOrEmpty(profilePath))
         {
-            settings = SettingsStore.Load();
+            settings = ProfileStore.Load(profilePath);
+            AppLog.Info($"Loading profile: {profilePath}");
+        }
+        else
+        {
+            var config = ConfigFile.FindExisting();
+            if (config == null || !ConfigFile.TryLoad(config, out settings))
+            {
+                settings = SettingsStore.Load();
+            }
         }
 
+        _logLevel = LogPolicy.NormalizeLevel(settings.LogLevel);
+        _logRotationSizeMb = LogPolicy.NormalizeRotationSizeMb(settings.LogRotationSizeMb);
+        _logMaxFiles = LogPolicy.NormalizeMaxFiles(settings.LogMaxFiles);
+        ApplyLoggingConfiguration();
         _theme = settings.Theme;
         _accent = settings.AccentColor;
         _wheelMode = settings.WheelMode;
@@ -3128,6 +3258,8 @@ public partial class MainWindow : Window
             PpmHfSlider.Value = _ppmHfOffset;
             PpmVhfSlider.Value = _ppmVhfOffset;
             PpmUhfSlider.Value = _ppmUhfOffset;
+            _frequencyCalibration = FrequencyCalibrationStore.Parse(settings.FrequencyCalibrationTable);
+            _frequencyCalibrationSummary = string.Empty;
             UpdatePpmLabel();
 
             _gainAuto = settings.GainAuto;
@@ -3222,10 +3354,17 @@ public partial class MainWindow : Window
             CompressorReleaseSlider.Value = _compressorReleaseMs;
             UpdateCompressorUi();
 
-            _signalScaleSPoints = settings.SignalScaleSPoints;
-            SignalScaleCombo.SelectedIndex = _signalScaleSPoints ? 1 : 0;
+            _signalScaleDbm = settings.SignalScaleDbm;
+            _signalScaleSPoints = !_signalScaleDbm && settings.SignalScaleSPoints;
+            SignalScaleCombo.SelectedIndex = _signalScaleDbm ? 2 : _signalScaleSPoints ? 1 : 0;
+            _signalDbmOffsetDb = SignalScale.NormalizeDbmOffset(settings.SignalDbmOffsetDb);
+            _antennaOffsetDb = SignalScale.NormalizeAntennaOffset(settings.AntennaOffsetDb);
+            SignalDbmOffsetSlider.Value = _signalDbmOffsetDb;
+            AntennaOffsetSlider.Value = _antennaOffsetDb;
             _signalMeterOffsetDb = Math.Clamp(settings.SignalMeterOffsetDb, -100.0, 30.0);
             _gainCalibration = GainCalibrationStore.Parse(settings.GainCalibrationTable);
+            _s9ReceiverOffsets = S9CalibrationStore.Parse(settings.S9ReceiverOffsets);
+            _s9BandOffsets = S9CalibrationStore.Parse(settings.S9BandOffsets);
             _gainCalibrationSummary = string.Empty;
             _gpioBandSwitchingEnabled = settings.GpioBandSwitchingEnabled;
             _gpioBandMappings = GpioBandStore.Parse(settings.GpioBandTable);
@@ -3235,6 +3374,7 @@ public partial class MainWindow : Window
             SignalSensitivitySlider.Value = _signalMeterOffsetDb;
             UpdateSignalScaleUi();
             UpdateSignalSensitivityLabel();
+            UpdateSignalOffsetLabels();
 
             _nbEnabled = settings.NbEnabled;
             _nbLevel = Math.Clamp(settings.NbLevel, 0.0, 100.0);
@@ -3514,6 +3654,9 @@ public partial class MainWindow : Window
         {
                 Theme = _theme,
                 AccentColor = _accent,
+                LogLevel = _logLevel,
+                LogRotationSizeMb = _logRotationSizeMb,
+                LogMaxFiles = _logMaxFiles,
                 WheelMode = _wheelMode,
                 DpiAwareness = _dpiAwareness,
                 FontScalePercent = _fontScalePercent,
@@ -3561,6 +3704,7 @@ public partial class MainWindow : Window
                 PpmHfOffset = _ppmHfOffset,
                 PpmVhfOffset = _ppmVhfOffset,
                 PpmUhfOffset = _ppmUhfOffset,
+                FrequencyCalibrationTable = FrequencyCalibrationStore.Serialize(_frequencyCalibration),
                 GainAuto = _gainAuto,
                 GainTenthDb = _gainTenthDb,
                 GainStageTable = GainStageStore.Serialize(_gainStageTenthDb),
@@ -3624,8 +3768,13 @@ public partial class MainWindow : Window
                 CompressorAttackMs = _compressorAttackMs,
                 CompressorReleaseMs = _compressorReleaseMs,
                 SignalScaleSPoints = _signalScaleSPoints,
+                SignalScaleDbm = _signalScaleDbm,
+                SignalDbmOffsetDb = _signalDbmOffsetDb,
+                AntennaOffsetDb = _antennaOffsetDb,
                 SignalMeterOffsetDb = _signalMeterOffsetDb,
                 GainCalibrationTable = GainCalibrationStore.Serialize(_gainCalibration),
+                S9ReceiverOffsets = S9CalibrationStore.Serialize(_s9ReceiverOffsets),
+                S9BandOffsets = S9CalibrationStore.Serialize(_s9BandOffsets),
                 NbEnabled = _nbEnabled,
                 NbLevel = _nbLevel,
                 AnlEnabled = _anlEnabled,
@@ -3704,14 +3853,23 @@ public partial class MainWindow : Window
         try
         {
             var settings = CaptureSettings();
+            var profilePath = CommandLineRuntime.Options.ProfilePath;
+            if (!string.IsNullOrEmpty(profilePath))
+            {
+                ProfileStore.Save(settings, profilePath);
+                AppLog.Debug($"Settings saved to profile: {profilePath}");
+                return;
+            }
+
             SettingsStore.Save(settings);
             var config = ConfigFile.FindExisting();
             if (config != null) ConfigFile.Save(settings, config);
             else ConfigFile.Save(settings, ConfigFile.DefaultPath);
+            AppLog.Debug("Settings saved");
         }
-        catch
+        catch (Exception ex)
         {
-            // Settings persistence is best-effort; never block shutdown.
+            AppLog.Warning("Settings save failed", ex);
         }
     }
 
@@ -3851,7 +4009,7 @@ public partial class MainWindow : Window
             DeviceName = device.DisplayName,
             ReceiverModelId = _selectedModelId,
             SampleRate = GetRequestedSampleRate(),
-            CenterFrequency = (uint)Math.Round(Math.Clamp(_currentVfo, MinFrequency, MaxFrequency)),
+            CenterFrequency = (uint)Math.Round(CalibratedToHardwareFrequency(Math.Clamp(_currentVfo, MinFrequency, MaxFrequency))),
             Ppm = GetEffectivePpm(),
             GainAuto = _gainAuto,
             GainTenthDb = _gainTenthDb,
@@ -3931,12 +4089,15 @@ public partial class MainWindow : Window
             AudioDeviceId = _selectedAudioDeviceId,
         };
 
+        AppLog.Info(string.Create(CultureInfo.InvariantCulture,
+            $"Starting receiver: device={device.DisplayName}, model={_selectedModelId}, center={_currentVfo / 1e6:F6} MHz, mode={_currentMode}, rate={GetRequestedSampleRate()} Hz"));
         try
         {
             _engine.Start(options);
         }
         catch (Exception ex)
         {
+            AppLog.Error("Receiver start failed", ex);
             _running = false;
             UpdateUiState();
             ShowToast(ex.Message, error: true);
@@ -3949,13 +4110,15 @@ public partial class MainWindow : Window
         _lastCenterFrequency = -1;
 
         var status = _engine.GetStatus();
+        AppLog.Info(string.Create(CultureInfo.InvariantCulture,
+            $"Receiver started: actualRate={status.ActualSampleRate} Hz, tuner={status.TunerName}, audioAvailable={status.AudioAvailable}"));
         _actualSampleRate = status.ActualSampleRate;
         _lastTunerShort = ShortTunerName(status.TunerName);
         _lastAudioAvailable = status.AudioAvailable;
         _lastDroppedBytes = status.DroppedBytes;
         Display.SampleRate = _actualSampleRate;
-        _currentCenter = status.CenterFrequency;
-        _currentVfo = status.VfoFrequency;
+        _currentCenter = HardwareToCalibratedFrequency(status.CenterFrequency);
+        _currentVfo = HardwareToCalibratedFrequency(status.VfoFrequency);
         _tunerGains = status.TunerGainsTenthDb;
         _builtInTunerGains = status.BuiltInTunerGainsTenthDb;
         _gainAuto = status.GainAuto;
@@ -4178,6 +4341,7 @@ public partial class MainWindow : Window
 
     private void StopReceiver(bool showToast = false)
     {
+        if (_running) AppLog.Info("Stopping receiver");
         var wasPlayback = _iqPlaybackActive;
         StopScan(found: false);
 
@@ -4328,6 +4492,7 @@ public partial class MainWindow : Window
         Display.CenterFrequency = center;
         Display.VfoFrequency = vfo;
         UpdatePpmLabel();
+        UpdateFrequencyCalibrationSummary();
         UpdateSpectrumInfo();
         UpdateMiniView();
     }
@@ -4556,10 +4721,12 @@ public partial class MainWindow : Window
             UpdateSoapyStreamArgsUi();
         }
 
-        var centerChanged = Math.Abs(status.CenterFrequency - _currentCenter) > 1.0;
-        var vfoChanged = Math.Abs(status.VfoFrequency - _currentVfo) > 1.0;
-        if (centerChanged) _currentCenter = status.CenterFrequency;
-        if (vfoChanged) _currentVfo = status.VfoFrequency;
+        var statusCenter = _iqPlaybackActive ? status.CenterFrequency : HardwareToCalibratedFrequency(status.CenterFrequency);
+        var statusVfo = _iqPlaybackActive ? status.VfoFrequency : HardwareToCalibratedFrequency(status.VfoFrequency);
+        var centerChanged = Math.Abs(statusCenter - _currentCenter) > 1.0;
+        var vfoChanged = Math.Abs(statusVfo - _currentVfo) > 1.0;
+        if (centerChanged) _currentCenter = statusCenter;
+        if (vfoChanged) _currentVfo = statusVfo;
         if (centerChanged || vfoChanged)
         {
             UpdateFrequencyReadouts(_currentCenter, _currentVfo);
@@ -4795,9 +4962,10 @@ public partial class MainWindow : Window
     private void ApplyTuneTo(double frequencyHz)
     {
         var clamped = Math.Clamp(frequencyHz, MinFrequency, MaxFrequency);
+        AppLog.Debug(string.Create(CultureInfo.InvariantCulture, $"Tune to {clamped / 1e6:F6} MHz"));
         _currentCenter = clamped;
         _currentVfo = clamped;
-        _engine.TuneTo(clamped);
+        _engine.TuneTo(CalibratedToHardwareFrequency(clamped));
         ApplyEffectivePpm();
         ApplyBandGpio();
         UpdateGpioSummary();
@@ -4819,7 +4987,7 @@ public partial class MainWindow : Window
         }
 
         _currentVfo = clamped;
-        _engine.SetVfoFrequency(clamped);
+        _engine.SetVfoFrequency(CalibratedToHardwareFrequency(clamped));
         ApplyEffectivePpm();
         ApplyBandGpio();
         UpdateGpioSummary();
@@ -4984,6 +5152,18 @@ public partial class MainWindow : Window
             _gainCalibration = updated;
         }
 
+        if (renamed.Count > 0 && _frequencyCalibration.Count > 0)
+        {
+            var updated = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            foreach (var pair in _frequencyCalibration)
+            {
+                var key = renamed.TryGetValue(pair.Key, out var newName) ? newName : pair.Key;
+                if (!updated.ContainsKey(key)) updated[key] = pair.Value;
+            }
+
+            _frequencyCalibration = updated;
+        }
+
         if (renamed.Count > 0 && _gpioBandMappings.Count > 0)
         {
             var updated = new Dictionary<string, GpioBandSetting>(StringComparer.OrdinalIgnoreCase);
@@ -5004,6 +5184,8 @@ public partial class MainWindow : Window
         UpdateScanInfo();
         _gainCalibrationSummary = string.Empty;
         UpdateGainCalibrationSummary();
+        _frequencyCalibrationSummary = string.Empty;
+        UpdateFrequencyCalibrationSummary();
         _gpioLastAppliedSignature = string.Empty;
         if (_gpioBandSwitchingEnabled) ApplyBandGpio(force: true);
         UpdateGpioUi();
@@ -5049,6 +5231,7 @@ public partial class MainWindow : Window
         if (!Enum.TryParse<DemodMode>(tag, out var mode)) return;
         StopScan(found: false);
         _currentMode = mode;
+        AppLog.Info($"Mode changed: {mode}");
         ConfigureBandwidthForMode(mode, null);
     }
 
@@ -5707,18 +5890,62 @@ public partial class MainWindow : Window
     {
         if (_initializing) return;
         if (SignalScaleCombo.SelectedItem is not ComboBoxItem { Tag: string tag }) return;
-        _signalScaleSPoints = string.Equals(tag, "spoints", StringComparison.OrdinalIgnoreCase);
+        _signalScaleDbm = string.Equals(tag, "dbm", StringComparison.OrdinalIgnoreCase);
+        _signalScaleSPoints = !_signalScaleDbm && string.Equals(tag, "spoints", StringComparison.OrdinalIgnoreCase);
         UpdateSignalScaleUi();
+        UpdateSignalDisplay(_lastSignalDbfs);
+    }
+
+    private string FormatSignalValue(double adjustedDbfs)
+    {
+        if (_signalScaleDbm) return SignalScale.FormatDbm(adjustedDbfs, _signalDbmOffsetDb);
+        if (_signalScaleSPoints) return SignalScale.FormatSPoints(adjustedDbfs, GetEffectiveS9ReferenceDbfs());
+        return SignalScale.FormatDbfs(adjustedDbfs);
+    }
+
+    private void UpdateSignalOffsetLabels()
+    {
+        if (SignalDbmOffsetValue != null) SignalDbmOffsetValue.Text = SignalScale.FormatSignedOffsetDb(_signalDbmOffsetDb);
+        if (AntennaOffsetValue != null) AntennaOffsetValue.Text = SignalScale.FormatSignedOffsetDb(_antennaOffsetDb);
+    }
+
+    private void SignalDbmOffsetSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_initializing) return;
+        _signalDbmOffsetDb = SignalScale.NormalizeDbmOffset(SignalDbmOffsetSlider.Value);
+        UpdateSignalOffsetLabels();
+        UpdateSignalScaleHint();
+        UpdateSignalDisplay(_lastSignalDbfs);
+    }
+
+    private void AntennaOffsetSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_initializing) return;
+        _antennaOffsetDb = SignalScale.NormalizeAntennaOffset(AntennaOffsetSlider.Value);
+        UpdateSignalOffsetLabels();
         UpdateSignalDisplay(_lastSignalDbfs);
     }
 
     private void UpdateSignalScaleUi()
     {
+        var s9 = GetEffectiveS9ReferenceDbfs();
         SignalMeter.SetScale(_signalScaleSPoints ? SignalMeterScale.SPoints : SignalMeterScale.Dbfs);
+        SignalMeter.SetS9Reference(s9);
         Display.SetSignalScale(_signalScaleSPoints);
-        SignalScaleHint.Text = _signalScaleSPoints
-            ? "S9 = -73 dBFS · 3 dB per S-unit · up to S9+60"
-            : "Meter: -100 to 0 dBFS";
+        UpdateSignalScaleHint();
+        UpdateS9CalibrationSummary();
+    }
+
+    private void UpdateSignalScaleHint()
+    {
+        if (SignalScaleHint == null) return;
+        var s9 = GetEffectiveS9ReferenceDbfs();
+        var text = _signalScaleDbm
+            ? string.Create(CultureInfo.InvariantCulture, $"dBm = dBFS {SignalScale.FormatSignedOffsetDb(_signalDbmOffsetDb)}")
+            : _signalScaleSPoints
+                ? string.Create(CultureInfo.InvariantCulture, $"S9 = {s9:0.0} dBFS · 3 dB per S-unit · up to S9+60")
+                : "Meter: -100 to 0 dBFS";
+        if (!string.Equals(SignalScaleHint.Text, text, StringComparison.Ordinal)) SignalScaleHint.Text = text;
     }
 
     private void SignalSensitivitySlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -5738,18 +5965,24 @@ public partial class MainWindow : Window
     {
         _lastSignalDbfs = dbfs;
         var adjusted = dbfs + GetEffectiveSignalOffsetDb();
+        var s9 = GetEffectiveS9ReferenceDbfs();
+        SignalMeter.SetS9Reference(s9);
         SignalMeter.SetDbfs(adjusted);
-        SignalValue.Text = _signalScaleSPoints ? SignalScale.FormatSPoints(adjusted) : SignalScale.FormatDbfs(adjusted);
+        SignalValue.Text = FormatSignalValue(adjusted);
+        UpdateSignalScaleHint();
         UpdateGainCalibrationSummary();
+        UpdateS9CalibrationSummary();
         UpdateMiniView();
     }
 
-    private BandPreset? GetActiveCalibrationBand()
+    private BandPreset? GetActiveCalibrationBand() => FindBandPreset(_currentVfo);
+
+    private BandPreset? FindBandPreset(double frequencyHz)
     {
-        if (IsInBand(_currentVfo, _currentBand)) return _currentBand;
+        if (IsInBand(frequencyHz, _currentBand)) return _currentBand;
         foreach (var band in _bandPresets)
         {
-            if (IsInBand(_currentVfo, band)) return band;
+            if (IsInBand(frequencyHz, band)) return band;
         }
 
         return null;
@@ -5758,13 +5991,110 @@ public partial class MainWindow : Window
     private static bool IsInBand(double frequencyHz, BandPreset band) =>
         frequencyHz >= band.StartHz && frequencyHz <= band.EndHz;
 
+    private double GetFrequencyCalibrationOffset(double frequencyHz)
+    {
+        var band = FindBandPreset(frequencyHz);
+        return band == null ? 0.0 : FrequencyCalibrationStore.GetOffset(_frequencyCalibration, band.Name);
+    }
+
+    private double HardwareToCalibratedFrequency(double hardwareHz)
+    {
+        if (_iqPlaybackActive) return hardwareHz;
+        var calibrated = hardwareHz;
+        for (var i = 0; i < 2; i++)
+        {
+            calibrated = hardwareHz + GetFrequencyCalibrationOffset(calibrated);
+        }
+
+        return calibrated;
+    }
+
+    private double CalibratedToHardwareFrequency(double calibratedHz)
+    {
+        if (_iqPlaybackActive) return calibratedHz;
+        return calibratedHz - GetFrequencyCalibrationOffset(calibratedHz);
+    }
+
+    private void UpdateFrequencyCalibrationSummary()
+    {
+        if (FrequencyCalibrationSummary == null) return;
+        var band = FindBandPreset(_currentVfo);
+        var offset = band == null ? 0.0 : FrequencyCalibrationStore.GetOffset(_frequencyCalibration, band.Name);
+        string text;
+        if (band != null)
+        {
+            text = $"Frequency calibration: {FrequencyCalibrationStore.FormatOffsetHz(offset)} on {band.Name}";
+        }
+        else
+        {
+            text = _frequencyCalibration.Count == 0
+                ? "Frequency calibration: flat (outside band presets)"
+                : $"Frequency calibration: {_frequencyCalibration.Count} band(s) corrected (outside band presets)";
+        }
+
+        if (string.Equals(_frequencyCalibrationSummary, text, StringComparison.Ordinal)) return;
+        _frequencyCalibrationSummary = text;
+        FrequencyCalibrationSummary.Text = text;
+    }
+
+    private void FrequencyCalibrationButton_Click(object sender, RoutedEventArgs e)
+    {
+        var band = FindBandPreset(_currentVfo);
+        var result = FrequencyCalibrationDialog.Show(this, _bandPresets, _frequencyCalibration, band?.Name);
+        if (result == null) return;
+        _frequencyCalibration = result;
+        _frequencyCalibrationSummary = string.Empty;
+        if (_running && !_iqPlaybackActive)
+        {
+            _engine.TuneTo(CalibratedToHardwareFrequency(_currentVfo));
+            _currentCenter = _currentVfo;
+            ClearSpectrumHistory();
+            ApplyEffectivePpm();
+        }
+
+        UpdateFrequencyReadouts(_currentCenter, _currentVfo);
+        UpdateSignalDisplay(_lastSignalDbfs);
+        SaveSettings();
+        ShowToast("Frequency calibration updated");
+    }
+
     private double GetEffectiveSignalOffsetDb() =>
-        _signalMeterOffsetDb + GetBandGainCorrectionDb();
+        _signalMeterOffsetDb + GetBandGainCorrectionDb() + _antennaOffsetDb;
 
     private double GetBandGainCorrectionDb()
     {
         var band = GetActiveCalibrationBand();
         return band == null ? 0.0 : GainCalibrationStore.GetCorrection(_gainCalibration, band.Name);
+    }
+
+    private double GetReceiverS9OffsetDb() =>
+        S9CalibrationStore.GetOffset(_s9ReceiverOffsets, _activeReceiverProfileKey);
+
+    private double GetBandS9OffsetDb()
+    {
+        var band = GetActiveCalibrationBand();
+        return band == null ? 0.0 : S9CalibrationStore.GetOffset(_s9BandOffsets, band.Name);
+    }
+
+    private double GetEffectiveS9ReferenceDbfs()
+    {
+        var s9 = SignalScale.S9Dbfs + GetReceiverS9OffsetDb() + GetBandS9OffsetDb();
+        return Math.Clamp(s9, -140.0, -10.0);
+    }
+
+    private void UpdateS9CalibrationSummary()
+    {
+        if (S9CalibrationSummary == null) return;
+        var band = GetActiveCalibrationBand();
+        var receiverOffset = GetReceiverS9OffsetDb();
+        var bandOffset = band == null ? 0.0 : S9CalibrationStore.GetOffset(_s9BandOffsets, band.Name);
+        var s9 = GetEffectiveS9ReferenceDbfs();
+        var bandName = band?.Name ?? "outside band presets";
+        var text = string.Create(CultureInfo.InvariantCulture,
+            $"S9 ref: {s9:0.0} dBFS · receiver {FormatSignedDb(receiverOffset)} · {bandName} {FormatSignedDb(bandOffset)}");
+        if (string.Equals(_s9CalibrationSummary, text, StringComparison.Ordinal)) return;
+        _s9CalibrationSummary = text;
+        S9CalibrationSummary.Text = text;
     }
 
     private void UpdateGainCalibrationSummary()
@@ -5798,6 +6128,26 @@ public partial class MainWindow : Window
         UpdateSignalDisplay(_lastSignalDbfs);
         SaveSettings();
         ShowToast("Gain calibration updated");
+    }
+
+    private void S9CalibrationButton_Click(object sender, RoutedEventArgs e)
+    {
+        var band = GetActiveCalibrationBand();
+        var result = S9CalibrationDialog.Show(
+            this,
+            _activeReceiverProfileKey,
+            _bandPresets,
+            _s9ReceiverOffsets,
+            _s9BandOffsets,
+            band?.Name);
+        if (result == null) return;
+        _s9ReceiverOffsets = result.ReceiverOffsets;
+        _s9BandOffsets = result.BandOffsets;
+        _s9CalibrationSummary = string.Empty;
+        UpdateSignalScaleUi();
+        UpdateSignalDisplay(_lastSignalDbfs);
+        SaveSettings();
+        ShowToast("S-meter calibration updated");
     }
 
     private static string FormatSignedDb(double value)
@@ -6035,6 +6385,7 @@ public partial class MainWindow : Window
 
         UpdateFftUi();
         UpdateStatusTexts();
+        AppLog.Info($"FFT settings: {FftPolicy.FormatSummary(_fftSize, _fftWindow, _fftAveraging, _fftOverlapPercent)}");
         SaveSettings();
         if (showToast)
         {
@@ -9412,6 +9763,8 @@ public partial class MainWindow : Window
     {
         _activeReceiverProfileKey = GetReceiverProfileKey();
         LoadSwapIqForActiveProfile(seedIfMissing: true);
+        UpdateSignalScaleUi();
+        UpdateSignalDisplay(_lastSignalDbfs);
     }
 
     private void StoreActiveSwapIqProfile()
@@ -9428,6 +9781,8 @@ public partial class MainWindow : Window
     {
         _activeReceiverProfileKey = GetReceiverProfileKey();
         LoadSwapIqForActiveProfile(seedIfMissing: true);
+        UpdateSignalScaleUi();
+        UpdateSignalDisplay(_lastSignalDbfs);
     }
 
     private void LoadSwapIqForActiveProfile(bool seedIfMissing)

@@ -15,8 +15,8 @@
     <PlatformTarget>x64</PlatformTarget>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>false</SelfContained>
-    <Version>1.4.4</Version>
-    <InformationalVersion>1.4.4b</InformationalVersion>
+    <Version>1.4.5</Version>
+    <InformationalVersion>1.4.5b</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Product>AetherSDR</Product>
     <Description>AetherSDR — RTL-SDR receiver for Windows x64</Description>

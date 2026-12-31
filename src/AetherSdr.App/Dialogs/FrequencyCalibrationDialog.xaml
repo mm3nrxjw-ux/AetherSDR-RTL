@@ -1,0 +1,56 @@
+<Window x:Class="AetherSdr.App.Dialogs.FrequencyCalibrationDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Frequency calibration table"
+        Width="540"
+        Height="680"
+        MinWidth="440"
+        MinHeight="440"
+        WindowStartupLocation="CenterOwner"
+        ResizeMode="CanResizeWithGrip"
+        ShowInTaskbar="False"
+        Background="{DynamicResource PanelBrush}"
+        Foreground="{DynamicResource TextBrush}"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Display"
+        TextOptions.TextRenderingMode="ClearType"
+        AutomationProperties.AutomationId="FrequencyCalibrationDialog">
+    <Border Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" Padding="20">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <StackPanel Grid.Row="0">
+                <TextBlock x:Name="TitleText" Text="Frequency calibration table" FontSize="18" FontWeight="Bold" Foreground="{DynamicResource TextBrush}" AutomationProperties.AutomationId="FrequencyCalibrationTitle"/>
+                <TextBlock Text="Per-band frequency corrections in Hz, applied to tuning and frequency readout. Positive values shift the displayed frequency up to correct a receiver that reads low. Enter a value from -100,000 to +100,000 Hz; 0 leaves the band uncorrected." FontSize="11.5" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,5,0,6" AutomationProperties.AutomationId="FrequencyCalibrationSubtitle"/>
+                <TextBlock x:Name="ActiveBandText" Text="Active band: FM Broadcast" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" TextWrapping="Wrap" AutomationProperties.AutomationId="FrequencyCalibrationActiveBand"/>
+            </StackPanel>
+            <Grid Grid.Row="1" Margin="0,12,0,6">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0" Text="BAND" Style="{StaticResource FieldLabel}" Margin="4,0,0,0"/>
+                <TextBlock Grid.Column="1" Text="CORRECTION" Style="{StaticResource FieldLabel}" Margin="0,0,10,0"/>
+            </Grid>
+            <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="0,0,0,10">
+                <StackPanel x:Name="RowsPanel"/>
+            </ScrollViewer>
+            <TextBlock x:Name="StatusText" Grid.Row="3" Text="Changes apply immediately after Apply." FontSize="11.5" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,0,0,12" MinHeight="18" AutomationProperties.AutomationId="FrequencyCalibrationStatus"/>
+            <Grid Grid.Row="4">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Left">
+                    <Button x:Name="ResetAllButton" Content="Reset all" Style="{StaticResource SecondaryButton}" MinWidth="96" Click="ResetAllButton_Click" AutomationProperties.AutomationId="FrequencyCalibrationResetAllButton" AutomationProperties.HelpText="Set every band frequency correction to 0 Hz."/>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <Button x:Name="CancelButton" Content="Cancel" Style="{StaticResource SecondaryButton}" Width="96" Margin="0,0,8,0" Click="CancelButton_Click" IsCancel="True" AutomationProperties.AutomationId="FrequencyCalibrationCancelButton"/>
+                    <Button x:Name="ApplyButton" Content="Apply" Style="{StaticResource PrimaryButton}" Width="96" Click="ApplyButton_Click" AutomationProperties.AutomationId="FrequencyCalibrationApplyButton"/>
+                </StackPanel>
+            </Grid>
+        </Grid>
+    </Border>
+</Window>

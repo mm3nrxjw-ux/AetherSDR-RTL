@@ -1,0 +1,90 @@
+<Window x:Class="AetherSdr.App.Dialogs.LoggingDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Logging"
+        Width="520"
+        Height="420"
+        MinWidth="460"
+        MinHeight="380"
+        WindowStartupLocation="CenterOwner"
+        ResizeMode="CanResizeWithGrip"
+        ShowInTaskbar="False"
+        Background="{DynamicResource PanelBrush}"
+        Foreground="{DynamicResource TextBrush}"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Display"
+        TextOptions.TextRenderingMode="ClearType"
+        AutomationProperties.AutomationId="LoggingDialog">
+    <Border Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" Padding="20">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <StackPanel Grid.Row="0" Margin="0,0,0,12">
+                <TextBlock Text="Application logging" FontSize="18" FontWeight="Bold" Foreground="{DynamicResource TextBrush}" AutomationProperties.AutomationId="LoggingTitle"/>
+                <TextBlock Text="Choose the minimum log level and rotation policy. Logs are written to the AetherSDR local application data folder and older files are rotated by size." FontSize="11.5" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,5,0,0"/>
+            </StackPanel>
+            <Grid Grid.Row="1" Margin="0,0,0,8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="140"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="LOG LEVEL" Style="{StaticResource FieldLabel}" VerticalAlignment="Center" Margin="0"/>
+                <ComboBox x:Name="LogLevelCombo" Grid.Column="1" Style="{StaticResource DarkComboBox}" AutomationProperties.Name="Log level" AutomationProperties.HelpText="Minimum log level: Debug, Info, Warning, or Error." AutomationProperties.AutomationId="LogLevelCombo">
+                    <ComboBoxItem Content="Debug" Tag="Debug"/>
+                    <ComboBoxItem Content="Info" Tag="Info"/>
+                    <ComboBoxItem Content="Warning" Tag="Warning"/>
+                    <ComboBoxItem Content="Error" Tag="Error"/>
+                </ComboBox>
+            </Grid>
+            <Grid Grid.Row="2" Margin="0,0,0,8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="140"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="ROTATE AT" Style="{StaticResource FieldLabel}" VerticalAlignment="Center" Margin="0"/>
+                <ComboBox x:Name="LogRotationCombo" Grid.Column="1" Style="{StaticResource DarkComboBox}" AutomationProperties.Name="Log rotation size" AutomationProperties.HelpText="Rotate the log file when it reaches this size." AutomationProperties.AutomationId="LogRotationCombo">
+                    <ComboBoxItem Content="1 MB" Tag="1"/>
+                    <ComboBoxItem Content="2 MB" Tag="2"/>
+                    <ComboBoxItem Content="5 MB" Tag="5"/>
+                    <ComboBoxItem Content="10 MB" Tag="10"/>
+                    <ComboBoxItem Content="25 MB" Tag="25"/>
+                </ComboBox>
+            </Grid>
+            <Grid Grid.Row="3" Margin="0,0,0,10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="140"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="KEEP FILES" Style="{StaticResource FieldLabel}" VerticalAlignment="Center" Margin="0"/>
+                <ComboBox x:Name="LogMaxFilesCombo" Grid.Column="1" Style="{StaticResource DarkComboBox}" AutomationProperties.Name="Log files retained" AutomationProperties.HelpText="Total number of log files retained, including the active log." AutomationProperties.AutomationId="LogMaxFilesCombo">
+                    <ComboBoxItem Content="3 files" Tag="3"/>
+                    <ComboBoxItem Content="5 files" Tag="5"/>
+                    <ComboBoxItem Content="10 files" Tag="10"/>
+                    <ComboBoxItem Content="20 files" Tag="20"/>
+                </ComboBox>
+            </Grid>
+            <Border Grid.Row="4" Background="{DynamicResource CardBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="7" Padding="10" Margin="0,0,0,12">
+                <StackPanel>
+                    <TextBlock x:Name="LoggingSummaryText" Text="Logging summary" FontSize="11.5" Foreground="{DynamicResource TextBrush}" TextWrapping="Wrap" AutomationProperties.AutomationId="LoggingSummaryText"/>
+                    <TextBlock x:Name="LoggingPathText" Text="Log folder" FontSize="10.5" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,6,0,0" AutomationProperties.AutomationId="LoggingPathText"/>
+                </StackPanel>
+            </Border>
+            <Grid Grid.Row="5">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Left">
+                    <Button x:Name="OpenLogsFolderButton" Content="Open logs folder" Style="{StaticResource SecondaryButton}" MinWidth="128" Click="OpenLogsFolderButton_Click" AutomationProperties.AutomationId="LoggingOpenFolderButton" AutomationProperties.HelpText="Open the AetherSDR logs folder in File Explorer."/>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <Button x:Name="CancelButton" Content="Cancel" Style="{StaticResource SecondaryButton}" Width="96" Margin="0,0,8,0" Click="CancelButton_Click" IsCancel="True" AutomationProperties.AutomationId="LoggingCancelButton"/>
+                    <Button x:Name="ApplyButton" Content="Apply" Style="{StaticResource PrimaryButton}" Width="96" Click="ApplyButton_Click" AutomationProperties.AutomationId="LoggingApplyButton"/>
+                </StackPanel>
+            </Grid>
+        </Grid>
+    </Border>
+</Window>

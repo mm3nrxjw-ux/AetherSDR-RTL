@@ -24,6 +24,7 @@ public sealed class SignalMeter : FrameworkElement
     private Brush _unlit = Brushes.Gray;
 
     private double _dbfs = -120;
+    private double _s9Dbfs = SignalScale.S9Dbfs;
     private SignalMeterScale _scale = SignalMeterScale.Dbfs;
 
     public SignalMeter()
@@ -58,6 +59,14 @@ public sealed class SignalMeter : FrameworkElement
         InvalidateVisual();
     }
 
+    public void SetS9Reference(double s9Dbfs)
+    {
+        if (!double.IsFinite(s9Dbfs)) s9Dbfs = SignalScale.S9Dbfs;
+        if (Math.Abs(s9Dbfs - _s9Dbfs) < 0.01) return;
+        _s9Dbfs = s9Dbfs;
+        InvalidateVisual();
+    }
+
     protected override void OnRender(DrawingContext dc)
     {
         var width = ActualWidth;
@@ -70,12 +79,12 @@ public sealed class SignalMeter : FrameworkElement
         if (segmentWidth <= 0) return;
 
         var normalized = _scale == SignalMeterScale.SPoints
-            ? SignalScale.NormalizeSPoints(_dbfs)
+            ? SignalScale.NormalizeSPoints(_dbfs, _s9Dbfs)
             : SignalScale.NormalizeDbfs(_dbfs);
         var lit = (int)Math.Round(normalized * segmentCount);
         if (_scale == SignalMeterScale.SPoints)
         {
-            if (_dbfs > SignalScale.S1Dbfs && lit == 0) lit = 1;
+            if (_dbfs > SignalScale.S1DbfsFor(_s9Dbfs) && lit == 0) lit = 1;
         }
         else if (_dbfs > -99.5 && lit == 0)
         {
