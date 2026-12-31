@@ -523,6 +523,49 @@
                 </Setter>
             </Style>
 
+
+            <Style x:Key="SliderVerticalTrack" TargetType="{x:Type RepeatButton}">
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="{x:Type RepeatButton}">
+                            <Border Background="Transparent"/>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <Style x:Key="DarkVerticalSlider" TargetType="{x:Type Slider}">
+                <Setter Property="Width" Value="22"/>
+                <Setter Property="Orientation" Value="Vertical"/>
+                <Setter Property="IsDirectionReversed" Value="False"/>
+                <Setter Property="VerticalAlignment" Value="Stretch"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="{x:Type Slider}">
+                            <Grid Background="Transparent">
+                                <Border Width="4" CornerRadius="2" Background="{DynamicResource SliderTrackEmptyBrush}" HorizontalAlignment="Center" VerticalAlignment="Stretch" Margin="0,7,0,7"/>
+                                <Track x:Name="PART_Track" Orientation="Vertical">
+                                    <Track.DecreaseRepeatButton>
+                                        <RepeatButton Command="{x:Static Slider.DecreaseLarge}" Style="{StaticResource SliderVerticalTrack}"/>
+                                    </Track.DecreaseRepeatButton>
+                                    <Track.IncreaseRepeatButton>
+                                        <RepeatButton Command="{x:Static Slider.IncreaseLarge}" Style="{StaticResource SliderVerticalTrack}"/>
+                                    </Track.IncreaseRepeatButton>
+                                    <Track.Thumb>
+                                        <Thumb Style="{StaticResource SliderThumb}"/>
+                                    </Track.Thumb>
+                                </Track>
+                            </Grid>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsEnabled" Value="False">
+                                    <Setter Property="Opacity" Value="0.35"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
             <!-- ComboBox -->
             <Style x:Key="DarkComboBoxItem" TargetType="{x:Type ComboBoxItem}">
                 <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>

@@ -76,6 +76,38 @@ public static class RtlSdrNative
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
     public static extern int rtlsdr_set_agc_mode(IntPtr dev, int on);
 
+    [DllImport(Dll, EntryPoint = "rtlsdr_set_i2c_repeater", CallingConvention = CallingConvention.Cdecl)]
+    private static extern void rtlsdr_set_i2c_repeater(IntPtr dev, int on);
+
+    [DllImport(Dll, EntryPoint = "rtlsdr_i2c_write_reg", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int rtlsdr_i2c_write_reg(IntPtr dev, byte i2cAddr, byte reg, byte val);
+
+    public static bool TryWriteI2cRegisters(IntPtr dev, byte i2cAddr, (byte Reg, byte Value)[] registers)
+    {
+        if (dev == IntPtr.Zero) return false;
+        try
+        {
+            rtlsdr_set_i2c_repeater(dev, 1);
+            try
+            {
+                foreach (var (reg, value) in registers)
+                {
+                    if (rtlsdr_i2c_write_reg(dev, i2cAddr, reg, value) < 0) return false;
+                }
+
+                return true;
+            }
+            finally
+            {
+                rtlsdr_set_i2c_repeater(dev, 0);
+            }
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return false;
+        }
+    }
+
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
     public static extern ushort rtlsdr_demod_read_reg(IntPtr dev, byte page, ushort addr, byte len);
 
@@ -173,6 +205,30 @@ public static class RtlSdrNative
         }
 
         return result;
+    }
+
+    public static bool TryGetDeviceUsbStrings(uint index, out string manufacturer, out string product)
+    {
+        manufacturer = string.Empty;
+        product = string.Empty;
+        try
+        {
+            var manufacturerBuilder = new StringBuilder(256);
+            var productBuilder = new StringBuilder(256);
+            var serialBuilder = new StringBuilder(256);
+            if (rtlsdr_get_device_usb_strings(index, manufacturerBuilder, productBuilder, serialBuilder) != 0)
+            {
+                return false;
+            }
+
+            manufacturer = manufacturerBuilder.ToString();
+            product = productBuilder.ToString();
+            return true;
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+        {
+            return false;
+        }
     }
 
     public static string GetTunerName(int tunerType) => tunerType switch

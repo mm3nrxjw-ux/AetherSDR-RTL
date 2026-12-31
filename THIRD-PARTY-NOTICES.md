@@ -30,6 +30,20 @@ AetherSDR is built with and distributes the following third-party components.
 - **License:** MIT. Full text: `LICENSES/NAudio-MIT.txt`.
 - **Usage:** WASAPI shared-mode audio output, WAV file writing, and audio endpoint enumeration.
 
+## CUETools.Codecs and CUETools.Codecs.FLAKE
+
+- **Version:** CUETools.Codecs 1.0.2 and CUETools.Codecs.FLAKE 1.0.5 (NuGet packages, .NET Standard 2.0 ports).
+- **Upstream source:** <https://github.com/EntangledBits/CUETools.Codecs>; original FLAKE code by Gregory S. Chudov and Justin Ruggles.
+- **License:** GNU Lesser General Public License, version 3.0. Full text: `LICENSES/CUETools-Codecs-LGPL-3.0.txt`.
+- **Usage:** FLAC encoding of demodulated audio.
+
+## OggVorbisEncoder
+
+- **Version:** 1.2.2 (NuGet package `OggVorbisEncoder`).
+- **Upstream source:** <https://github.com/SteveLillis/.NET-Ogg-Vorbis-Encoder>.
+- **License:** MIT. Full text: `LICENSES/OggVorbisEncoder-MIT.txt`.
+- **Usage:** OGG Vorbis encoding of demodulated audio.
+
 ## .NET and WPF
 
 - **Version:** .NET 10, Windows Desktop runtime.

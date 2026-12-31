@@ -13,6 +13,17 @@ public sealed unsafe class RtlSdrReceiver : ISdrReceiver
     private Action<string>? _errorCallback;
     private readonly RtlSdrNative.ReadAsyncCallback _nativeCallback;
     private int _actualGainTenthDb;
+    private bool _gainAuto = true;
+    private int _tunerType;
+    private bool _r82xxIsBlogV4;
+    private int[] _builtInTunerGains = Array.Empty<int>();
+    private int[] _customGainTable = Array.Empty<int>();
+    private bool _r82xxGainStagesSupported;
+    private int _r82xxLnaIndex;
+    private int _r82xxMixerIndex;
+    private int _r82xxVgaIndex = R82xxGainPolicy.VgaAgcIndex;
+    private bool _r82xxDistributionActive;
+    private R82xxGainDistribution? _r82xxDistribution;
     private int _usbBufferCount = RtlUsbBufferPolicy.DefaultBufferCount;
     private int _usbBufferSizeKb = RtlUsbBufferPolicy.DefaultBufferSizeKb;
     private bool _tunerFilterBandwidthSupported;
@@ -22,6 +33,7 @@ public sealed unsafe class RtlSdrReceiver : ISdrReceiver
     private UpconverterMode _upconverterMode = UpconverterMode.Sum;
     private DirectSamplingMode _directSamplingMode = DirectSamplingMode.Off;
     private const uint DirectSamplingThresholdHz = 24_000_000;
+    private static readonly IReadOnlyDictionary<string, string> EmptyStreamArgs = new Dictionary<string, string>();
     private bool _rtlAgcEnabled;
     private bool _rtlAgcTuningSupported;
     private int _rtlAgcThreshold = RtlAgcTuningPolicy.DefaultThreshold;
@@ -38,6 +50,16 @@ public sealed unsafe class RtlSdrReceiver : ISdrReceiver
     public string TunerName { get; private set; } = "RTL-SDR";
 
     public int[] TunerGainsTenthDb { get; private set; } = Array.Empty<int>();
+
+    public int[] BuiltInTunerGainsTenthDb => _builtInTunerGains;
+
+    public bool R82xxGainStagesSupported => _r82xxGainStagesSupported;
+
+    public int R82xxLnaIndex => _r82xxLnaIndex;
+
+    public int R82xxMixerIndex => _r82xxMixerIndex;
+
+    public int R82xxVgaIndex => _r82xxVgaIndex;
 
     public bool GainStagesSupported => false;
 
@@ -80,6 +102,8 @@ public sealed unsafe class RtlSdrReceiver : ISdrReceiver
     public IReadOnlyList<string> TimeSources => Array.Empty<string>();
 
     public string TimeSource => "Internal";
+
+    public IReadOnlyDictionary<string, string> StreamArgs => EmptyStreamArgs;
 
     public IReadOnlyList<SdrSensor> ReadSensors() => Array.Empty<SdrSensor>();
 
@@ -129,7 +153,15 @@ public sealed unsafe class RtlSdrReceiver : ISdrReceiver
         _device = device;
         try
         {
+            _r82xxGainStagesSupported = false;
+            _r82xxDistributionActive = false;
+            _r82xxDistribution = null;
             var tunerType = RtlSdrNative.rtlsdr_get_tuner_type(device);
+            _tunerType = tunerType;
+            _r82xxIsBlogV4 = tunerType == 6 &&
+                RtlSdrNative.TryGetDeviceUsbStrings((uint)options.DeviceIndex, out var usbManufacturer, out var usbProduct) &&
+                usbManufacturer.Contains("RTLSDRBlog", StringComparison.OrdinalIgnoreCase) &&
+                usbProduct.Contains("Blog V4", StringComparison.OrdinalIgnoreCase);
             TunerName = RtlSdrNative.GetTunerName(tunerType);
 
             var gainCount = RtlSdrNative.rtlsdr_get_tuner_gains(device, null);
@@ -139,7 +171,10 @@ public sealed unsafe class RtlSdrReceiver : ISdrReceiver
                 RtlSdrNative.rtlsdr_get_tuner_gains(device, gains);
             }
 
-            TunerGainsTenthDb = gains;
+            _builtInTunerGains = gains;
+            _customGainTable = RtlGainTablePolicy.Normalize(options.CustomGainTableTenthDb);
+            var effectiveGains = _customGainTable.Length > 0 ? _customGainTable : gains;
+            TunerGainsTenthDb = effectiveGains;
 
             var appliedRate = options.SampleRate;
             rc = RtlSdrNative.rtlsdr_set_sample_rate(device, appliedRate);
@@ -182,11 +217,12 @@ public sealed unsafe class RtlSdrReceiver : ISdrReceiver
             ActualCenterFrequency = ResolveVirtualFrequency(ActualHardwareCenterFrequency);
 
             var requestedGain = options.GainTenthDb;
-            if (!options.GainAuto && gains.Length > 0)
+            if (!options.GainAuto && effectiveGains.Length > 0)
             {
-                requestedGain = gains.OrderBy(g => Math.Abs(g - requestedGain)).First();
+                requestedGain = effectiveGains.OrderBy(g => Math.Abs(g - requestedGain)).First();
             }
 
+            _gainAuto = options.GainAuto;
             RtlSdrNative.rtlsdr_set_tuner_gain_mode(device, options.GainAuto ? 0 : 1);
             if (!options.GainAuto)
             {
@@ -217,6 +253,35 @@ public sealed unsafe class RtlSdrReceiver : ISdrReceiver
             {
                 _tunerFilterBandwidthSupported = false;
             }
+
+            _r82xxGainStagesSupported = R82xxGainPolicy.IsSupportedTuner(tunerType);
+            if (_r82xxGainStagesSupported)
+            {
+                if (!options.GainAuto)
+                {
+                    var indices = R82xxGainPolicy.RfIndicesForGain(requestedGain);
+                    _r82xxLnaIndex = indices.LnaIndex;
+                    _r82xxMixerIndex = indices.MixerIndex;
+                    _r82xxVgaIndex = 8;
+                    _actualGainTenthDb = _customGainTable.Length > 0
+                        ? requestedGain
+                        : R82xxGainPolicy.TotalRfGainTenthDb(_r82xxLnaIndex, _r82xxMixerIndex);
+                    if (options.R82xxGainDistribution is R82xxGainDistribution savedDistribution &&
+                        ApplyR82xxDistributionInternal(savedDistribution))
+                    {
+                        _r82xxDistribution = R82xxGainPolicy.Normalize(savedDistribution);
+                        _r82xxDistributionActive = true;
+                        _actualGainTenthDb = R82xxGainPolicy.TotalRfGainTenthDb(_r82xxLnaIndex, _r82xxMixerIndex);
+                    }
+                }
+                else
+                {
+                    _r82xxLnaIndex = 0;
+                    _r82xxMixerIndex = 0;
+                    _r82xxVgaIndex = 11;
+                }
+            }
+
             RtlSdrNative.rtlsdr_reset_buffer(device);
         }
         catch
@@ -280,6 +345,8 @@ public sealed unsafe class RtlSdrReceiver : ISdrReceiver
                     RtlSdrNative.rtlsdr_set_center_freq(_device, ActualHardwareCenterFrequency);
                 }
             }
+
+            ReapplyR82xxDistribution();
         }
     }
 
@@ -305,25 +372,150 @@ public sealed unsafe class RtlSdrReceiver : ISdrReceiver
         {
             var readBack = RtlSdrNative.rtlsdr_get_sample_rate(_device);
             ActualSampleRate = readBack != 0 ? readBack : rate;
+            ReapplyR82xxDistribution();
         }
     }
 
     public void SetGain(bool auto, int gainTenthDb)
     {
         if (_device == IntPtr.Zero) return;
+        _gainAuto = auto;
         RtlSdrNative.rtlsdr_set_tuner_gain_mode(_device, auto ? 0 : 1);
+        _r82xxDistributionActive = false;
+        _r82xxDistribution = null;
         if (!auto)
         {
             RtlSdrNative.rtlsdr_set_tuner_gain(_device, gainTenthDb);
-            _actualGainTenthDb = RtlSdrNative.rtlsdr_get_tuner_gain(_device);
+            if (_r82xxGainStagesSupported)
+            {
+                var indices = R82xxGainPolicy.RfIndicesForGain(gainTenthDb);
+                _r82xxLnaIndex = indices.LnaIndex;
+                _r82xxMixerIndex = indices.MixerIndex;
+                _r82xxVgaIndex = 8;
+                _actualGainTenthDb = _customGainTable.Length > 0
+                    ? gainTenthDb
+                    : R82xxGainPolicy.TotalRfGainTenthDb(_r82xxLnaIndex, _r82xxMixerIndex);
+            }
+            else
+            {
+                _actualGainTenthDb = RtlSdrNative.rtlsdr_get_tuner_gain(_device);
+            }
         }
         else
         {
             _actualGainTenthDb = gainTenthDb;
+            if (_r82xxGainStagesSupported)
+            {
+                _r82xxLnaIndex = 0;
+                _r82xxMixerIndex = 0;
+                _r82xxVgaIndex = 11;
+            }
         }
     }
 
+    public bool SetGainTable(IReadOnlyList<int>? customGainTable)
+    {
+        _customGainTable = RtlGainTablePolicy.Normalize(customGainTable);
+        TunerGainsTenthDb = _customGainTable.Length > 0 ? _customGainTable : _builtInTunerGains;
+        return true;
+    }
+
     public bool SetGainStage(string name, int tenthDb) => false;
+
+    public bool SetR82xxGainStage(string name, int index)
+    {
+        if (_device == IntPtr.Zero || _gainAuto || !_r82xxGainStagesSupported) return false;
+        if (!R82xxGainPolicy.IsKnownStage(name)) return false;
+        var normalizedName = R82xxGainPolicy.NormalizeStageName(name);
+        var current = _r82xxDistributionActive && _r82xxDistribution.HasValue
+            ? R82xxGainPolicy.Normalize(_r82xxDistribution.Value)
+            : new R82xxGainDistribution(_r82xxLnaIndex, _r82xxMixerIndex, _r82xxVgaIndex);
+        var target = R82xxGainPolicy.WithStageIndex(current, normalizedName, index);
+        if (!ApplyR82xxDistributionInternal(target)) return false;
+        _r82xxDistribution = target;
+        _r82xxDistributionActive = true;
+        _actualGainTenthDb = R82xxGainPolicy.TotalRfGainTenthDb(_r82xxLnaIndex, _r82xxMixerIndex);
+        return true;
+    }
+
+    public bool SetR82xxGainDistribution(int lnaIndex, int mixerIndex, int vgaIndex)
+    {
+        if (_device == IntPtr.Zero || _gainAuto || !_r82xxGainStagesSupported) return false;
+        var target = R82xxGainPolicy.Normalize(new R82xxGainDistribution(lnaIndex, mixerIndex, vgaIndex));
+        if (!ApplyR82xxDistributionInternal(target)) return false;
+        _r82xxDistribution = target;
+        _r82xxDistributionActive = true;
+        _actualGainTenthDb = R82xxGainPolicy.TotalRfGainTenthDb(_r82xxLnaIndex, _r82xxMixerIndex);
+        return true;
+    }
+
+    private bool ApplyR82xxDistributionInternal(R82xxGainDistribution distribution)
+    {
+        if (_device == IntPtr.Zero || !_r82xxGainStagesSupported) return false;
+        var target = R82xxGainPolicy.Normalize(distribution);
+        var (r5Base, r7Base, r12Base) = BuildR82xxBaseRegisters();
+        var r5 = R82xxGainPolicy.MergeLnaRegister(r5Base, target.LnaIndex);
+        var r7 = R82xxGainPolicy.MergeMixerRegister(r7Base, target.MixerIndex);
+        var r12 = R82xxGainPolicy.MergeVgaRegister(r12Base, target.VgaIndex);
+        var address = R82xxGainPolicy.I2cAddressForTuner(_tunerType);
+        if (!RtlSdrNative.TryWriteI2cRegisters(
+                _device,
+                address,
+                new[]
+                {
+                    ((byte)0x05, r5),
+                    ((byte)0x07, r7),
+                    ((byte)0x0C, r12),
+                }))
+        {
+            return false;
+        }
+
+        _r82xxLnaIndex = target.LnaIndex;
+        _r82xxMixerIndex = target.MixerIndex;
+        _r82xxVgaIndex = target.VgaIndex;
+        return true;
+    }
+
+    private (byte R5, byte R7, byte R12) BuildR82xxBaseRegisters()
+    {
+        var r5Base = (byte)0x80;
+        if (_tunerType == 6)
+        {
+            var hardwareFrequency = ActualHardwareCenterFrequency != 0
+                ? ActualHardwareCenterFrequency
+                : ResolveHardwareFrequency(ActualCenterFrequency);
+            if (_r82xxIsBlogV4)
+            {
+                var inputBits = hardwareFrequency <= 28_800_000
+                    ? 0x60
+                    : hardwareFrequency < 250_000_000
+                        ? 0x40
+                        : 0x00;
+                r5Base |= (byte)inputBits;
+            }
+            else
+            {
+                r5Base |= hardwareFrequency > 345_000_000 ? (byte)0x00 : (byte)0x60;
+            }
+        }
+
+        return (r5Base, 0x60, 0xE0);
+    }
+
+    private void ReapplyR82xxDistribution()
+    {
+        if (!_r82xxDistributionActive || _gainAuto || _r82xxDistribution == null ||
+            !_r82xxGainStagesSupported || _device == IntPtr.Zero)
+        {
+            return;
+        }
+
+        if (ApplyR82xxDistributionInternal(_r82xxDistribution.Value))
+        {
+            _actualGainTenthDb = R82xxGainPolicy.TotalRfGainTenthDb(_r82xxLnaIndex, _r82xxMixerIndex);
+        }
+    }
 
     public bool SetTunerFilterBandwidth(TunerFilterBandwidthMode mode)
     {
@@ -341,9 +533,11 @@ public sealed unsafe class RtlSdrReceiver : ISdrReceiver
         if (_device == IntPtr.Zero) return false;
         try
         {
-            return RtlSdrNative.rtlsdr_set_tuner_bandwidth(
+            var applied = RtlSdrNative.rtlsdr_set_tuner_bandwidth(
                 _device,
                 TunerFilterBandwidthPolicy.ResolveHz(_tunerFilterBandwidth)) == 0;
+            if (applied) ReapplyR82xxDistribution();
+            return applied;
         }
         catch (EntryPointNotFoundException)
         {
@@ -380,6 +574,8 @@ public sealed unsafe class RtlSdrReceiver : ISdrReceiver
             ActualHardwareCenterFrequency = readBack;
             ActualCenterFrequency = ResolveVirtualFrequency(readBack);
         }
+
+        ReapplyR82xxDistribution();
     }
 
     public void SetRtlAgc(bool enabled)
@@ -450,6 +646,7 @@ public sealed unsafe class RtlSdrReceiver : ISdrReceiver
         if (ok)
         {
             RtlSdrNative.rtlsdr_set_center_freq(_device, hardware);
+            ReapplyR82xxDistribution();
         }
 
         return ok;

@@ -1,0 +1,80 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="AetherSDR"
+           Manufacturer="AetherSDR"
+           Version="1.4.4"
+           UpgradeCode="8A0396A2-65BC-4693-89F7-0C44D811C1EF"
+           Language="1033"
+           Scope="perMachine"
+           InstallerVersion="500"
+           Compressed="yes">
+    <SummaryInformation Description="AetherSDR 1.4.4b Setup" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of AetherSDR is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="ARPCOMMENTS" Value="AetherSDR 1.4.4b - RTL-SDR receiver for Windows x64" />
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="AetherSDR">
+        <Directory Id="LicensesDir" Name="LICENSES" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ProgramMenuDir" Name="AetherSDR" />
+    </StandardDirectory>
+    <Feature Id="MainFeature" Title="AetherSDR" Level="1">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentGroupRef Id="LicenseFiles" />
+      <ComponentGroupRef Id="Shortcuts" />
+    </Feature>
+    <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
+      <Component Id="AppExeComponent" Guid="*">
+        <File Id="AppExeFile" Source="dist\AetherSDR-win-x64\AetherSDR.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="RtlSdrDllComponent" Guid="*">
+        <File Id="RtlSdrDllFile" Source="dist\AetherSDR-win-x64\librtlsdr.dll" KeyPath="yes" />
+      </Component>
+      <Component Id="LibUsbDllComponent" Guid="*">
+        <File Id="LibUsbDllFile" Source="dist\AetherSDR-win-x64\libusb-1.0.dll" KeyPath="yes" />
+      </Component>
+      <Component Id="WinPthreadDllComponent" Guid="*">
+        <File Id="WinPthreadDllFile" Source="dist\AetherSDR-win-x64\libwinpthread-1.dll" KeyPath="yes" />
+      </Component>
+      <Component Id="ReadmeComponent" Guid="*">
+        <File Id="ReadmeFile" Source="dist\AetherSDR-win-x64\README.md" KeyPath="yes" />
+      </Component>
+      <Component Id="ThirdPartyNoticesComponent" Guid="*">
+        <File Id="ThirdPartyNoticesFile" Source="dist\AetherSDR-win-x64\THIRD-PARTY-NOTICES.md" KeyPath="yes" />
+      </Component>
+      <Component Id="NativeReadmeComponent" Guid="*">
+        <File Id="NativeReadmeFile" Source="dist\AetherSDR-win-x64\native-README.md" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+    <ComponentGroup Id="LicenseFiles" Directory="LicensesDir">
+      <Component Id="CueToolsLicenseComponent" Guid="*">
+        <File Id="CueToolsLicenseFile" Source="dist\AetherSDR-win-x64\LICENSES\CUETools-Codecs-LGPL-3.0.txt" KeyPath="yes" />
+      </Component>
+      <Component Id="OggVorbisLicenseComponent" Guid="*">
+        <File Id="OggVorbisLicenseFile" Source="dist\AetherSDR-win-x64\LICENSES\OggVorbisEncoder-MIT.txt" KeyPath="yes" />
+      </Component>
+      <Component Id="RtlSdrLicenseComponent" Guid="*">
+        <File Id="RtlSdrLicenseFile" Source="dist\AetherSDR-win-x64\LICENSES\librtlsdr-GPL-2.0.txt" KeyPath="yes" />
+      </Component>
+      <Component Id="LibUsbLicenseComponent" Guid="*">
+        <File Id="LibUsbLicenseFile" Source="dist\AetherSDR-win-x64\LICENSES\libusb-LGPL-2.1.txt" KeyPath="yes" />
+      </Component>
+      <Component Id="NAudioLicenseComponent" Guid="*">
+        <File Id="NAudioLicenseFile" Source="dist\AetherSDR-win-x64\LICENSES\NAudio-MIT.txt" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+    <ComponentGroup Id="Shortcuts" Directory="ProgramMenuDir">
+      <Component Id="StartMenuShortcutComponent" Guid="24712200-A6D3-4BA1-AB8B-4A38C05F26C0">
+        <Shortcut Id="AppStartMenuShortcut"
+                  Name="AetherSDR"
+                  Description="AetherSDR RTL-SDR Receiver"
+                  Target="[INSTALLFOLDER]AetherSDR.exe"
+                  WorkingDirectory="INSTALLFOLDER" />
+        <RemoveFolder Id="RemoveProgramMenuDir" Directory="ProgramMenuDir" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\AetherSDR" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+  </Package>
+</Wix>

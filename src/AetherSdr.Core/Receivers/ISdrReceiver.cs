@@ -36,7 +36,10 @@ public sealed record SdrReceiverOpenOptions(
     TunerFilterBandwidthMode TunerFilterBandwidth = TunerFilterBandwidthMode.Auto,
     bool UpconverterEnabled = false,
     double UpconverterLoHz = UpconverterPolicy.DefaultLoHz,
-    UpconverterMode UpconverterMode = UpconverterMode.Sum);
+    UpconverterMode UpconverterMode = UpconverterMode.Sum,
+    IReadOnlyDictionary<string, string>? StreamArgs = null,
+    IReadOnlyList<int>? CustomGainTableTenthDb = null,
+    R82xxGainDistribution? R82xxGainDistribution = null);
 
 public interface ISdrReceiver : IDisposable
 {
@@ -45,6 +48,16 @@ public interface ISdrReceiver : IDisposable
     string TunerName { get; }
 
     int[] TunerGainsTenthDb { get; }
+
+    int[] BuiltInTunerGainsTenthDb { get; }
+
+    bool R82xxGainStagesSupported { get; }
+
+    int R82xxLnaIndex { get; }
+
+    int R82xxMixerIndex { get; }
+
+    int R82xxVgaIndex { get; }
 
     bool GainStagesSupported { get; }
 
@@ -88,6 +101,8 @@ public interface ISdrReceiver : IDisposable
 
     string TimeSource { get; }
 
+    IReadOnlyDictionary<string, string> StreamArgs { get; }
+
     IReadOnlyList<SdrSensor> ReadSensors();
 
     bool GpioSupported { get; }
@@ -122,7 +137,13 @@ public interface ISdrReceiver : IDisposable
 
     void SetGain(bool auto, int gainTenthDb);
 
+    bool SetGainTable(IReadOnlyList<int>? customGainTable);
+
     bool SetGainStage(string name, int tenthDb);
+
+    bool SetR82xxGainStage(string name, int index);
+
+    bool SetR82xxGainDistribution(int lnaIndex, int mixerIndex, int vgaIndex);
 
     bool SetTunerFilterBandwidth(TunerFilterBandwidthMode mode);
 

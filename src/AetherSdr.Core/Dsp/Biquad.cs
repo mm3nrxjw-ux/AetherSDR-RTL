@@ -60,6 +60,41 @@ public sealed class Biquad
         _a2 = (1.0 - alpha) / a0;
     }
 
+    public static Biquad Peaking(double centerHz, double sampleRate, double gainDb, double q = 1.4)
+    {
+        var biquad = new Biquad();
+        biquad.SetPeaking(centerHz, sampleRate, gainDb, q);
+        return biquad;
+    }
+
+    public void SetPeaking(double centerHz, double sampleRate, double gainDb, double q = 1.4)
+    {
+        var gain = double.IsFinite(gainDb) ? gainDb : 0.0;
+        if (Math.Abs(gain) < 0.0001)
+        {
+            SetIdentity();
+            return;
+        }
+
+        var (_, cos, _, alpha) = Prewarp(centerHz, sampleRate, Math.Max(q, 0.01));
+        var a = Math.Pow(10.0, gain / 40.0);
+        var a0 = 1.0 + alpha / a;
+        _b0 = (1.0 + alpha * a) / a0;
+        _b1 = (-2.0 * cos) / a0;
+        _b2 = (1.0 - alpha * a) / a0;
+        _a1 = (-2.0 * cos) / a0;
+        _a2 = (1.0 - alpha / a) / a0;
+    }
+
+    public void SetIdentity()
+    {
+        _b0 = 1.0;
+        _b1 = 0.0;
+        _b2 = 0.0;
+        _a1 = 0.0;
+        _a2 = 0.0;
+    }
+
     public void Reset() => _z1 = _z2 = 0.0;
 
     public float Process(float input)

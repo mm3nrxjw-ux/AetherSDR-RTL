@@ -35,6 +35,9 @@ public sealed record SdrStartOptions
     public bool UpconverterEnabled { get; init; }
     public double UpconverterLoHz { get; init; } = UpconverterPolicy.DefaultLoHz;
     public UpconverterMode UpconverterMode { get; init; } = UpconverterMode.Sum;
+    public IReadOnlyDictionary<string, string>? StreamArgs { get; init; }
+    public IReadOnlyList<int>? CustomGainTableTenthDb { get; init; }
+    public R82xxGainDistribution? R82xxGainDistribution { get; init; }
     public AgcMode AgcMode { get; init; } = AgcMode.Medium;
     public double AgcTargetLevelPercent { get; init; } = AgcPolicy.DefaultTargetPercent;
     public double AgcAttackMs { get; init; } = 25.0;
@@ -75,6 +78,14 @@ public sealed record SdrStartOptions
     public double NotchFrequencyHz { get; init; } = 1000.0;
     public bool AutoNotchEnabled { get; init; }
     public double AutoNotchLevel { get; init; } = 50.0;
+    public bool SpectralNrEnabled { get; init; }
+    public SpectralNoiseReductionMode SpectralNrMode { get; init; } = SpectralNoiseReductionMode.Wiener;
+    public double SpectralNrStrength { get; init; } = SpectralNoiseReductionPolicy.DefaultStrength;
+    public bool AdaptiveFilterEnabled { get; init; }
+    public AdaptiveFilterMode AdaptiveFilterMode { get; init; } = AdaptiveFilterMode.Lms;
+    public double AdaptiveFilterStrength { get; init; } = AdaptiveFilterPolicy.DefaultStrength;
+    public bool EqualizerEnabled { get; init; }
+    public string EqualizerGains { get; init; } = AudioEqualizerPolicy.DefaultGainsText;
     public DemodMode Mode { get; init; } = DemodMode.WFM;
     public double BandwidthHz { get; init; } = 200000;
     public double SquelchDb { get; init; } = -100;
@@ -181,4 +192,40 @@ public sealed record EngineStatus(
     bool SensorsSupported,
     SdrSensor[] Sensors,
     bool GpioSupported,
-    SdrGpioBank[] GpioBanks);
+    SdrGpioBank[] GpioBanks,
+    string[] StreamArgs,
+    int[] BuiltInTunerGainsTenthDb,
+    bool R82xxGainStagesSupported,
+    int R82xxLnaIndex,
+    int R82xxMixerIndex,
+    int R82xxVgaIndex,
+    int RecordSegmentIndex,
+    bool IqRecording,
+    string? IqRecordPath,
+    double IqRecordSeconds,
+    long IqRecordBytes,
+    bool IqPlaybackActive,
+    string? IqPlaybackPath,
+    double IqPlaybackSeconds,
+    double IqPlaybackTotalSeconds,
+    bool IqPlaybackFinished,
+    bool AudioExclusiveMode,
+    bool AudioExclusiveActive,
+    bool AudioExclusiveFallback,
+    string? AudioFallbackReason,
+    int AudioLatencyMs,
+    int AudioJitterBufferMs,
+    int AudioOutputSampleRate,
+    AudioChannelMode AudioChannelMode,
+    AudioChannelMapping AudioChannelMapping,
+    FftWindow FftWindow,
+    int FftAveraging,
+    int FftOverlapPercent,
+    bool SpectralNrEnabled,
+    SpectralNoiseReductionMode SpectralNrMode,
+    double SpectralNrStrength,
+    bool AdaptiveFilterEnabled,
+    AdaptiveFilterMode AdaptiveFilterMode,
+    double AdaptiveFilterStrength,
+    bool EqualizerEnabled,
+    double[] EqualizerGains);

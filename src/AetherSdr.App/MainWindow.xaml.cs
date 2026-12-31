@@ -12,6 +12,7 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using AetherSdr.App.Controls;
 using AetherSdr.App.Dialogs;
@@ -22,6 +23,7 @@ using AetherSdr.App.Windows;
 using AetherSdr.Core.Diagnostics;
 using AetherSdr.Core.Dsp;
 using AetherSdr.Core.Engine;
+using AetherSdr.Core.Native;
 using AetherSdr.Core.Receivers;
 using AetherSdr.Core.Settings;
 using AetherSdr.Core.Updates;
@@ -45,9 +47,8 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _uiTimer;
     private readonly DispatcherTimer _ppmTimer;
     private readonly DispatcherTimer _toastTimer;
-    private readonly float[] _spectrumScratch = new float[SdrEngine.FftSize];
-    private readonly float[] _displaySpectrum = new float[SdrEngine.FftSize];
-    private readonly float[] _peakSpectrum = new float[SdrEngine.FftSize];
+    private readonly float[] _spectrumScratch = new float[SdrEngine.MaxFftSize];
+    private readonly float[] _displaySpectrum = new float[SdrEngine.MaxFftSize];
 
     private bool _initializing = true;
     private bool _updatingGainSlider;
@@ -106,6 +107,17 @@ public partial class MainWindow : Window
     private int _selectedDeviceIndex;
     private string _pinnedDeviceSerial = string.Empty;
     private string? _selectedAudioDeviceId;
+    private bool _audioExclusiveMode;
+    private int _audioLatencyMs = AudioOutputPolicy.SharedLatencyMs;
+    private int _audioJitterBufferMs = AudioOutputPolicy.SharedBufferMs;
+    private int _audioOutputSampleRate = AudioOutputPolicy.DefaultSampleRateHz;
+    private AudioChannelMode _audioChannelMode = AudioChannelMode.Stereo;
+    private AudioChannelMapping _audioChannelMapping = AudioChannelMapping.Stereo;
+    private string _audioExclusiveHintText = string.Empty;
+    private bool _audioExclusiveHintIsError;
+    private string _audioBufferError = string.Empty;
+    private string _audioBufferHintText = string.Empty;
+    private bool _audioBufferHintIsError;
     private uint _selectedSampleRate = 2_048_000;
     private uint _actualSampleRate = 2_048_000;
     private uint _customSampleRateHz = 2_000_000;
@@ -118,8 +130,19 @@ public partial class MainWindow : Window
     private bool _muted;
     private bool _scanAudioMuted;
     private int _ppm;
+    private int _ppmHfOffset;
+    private int _ppmVhfOffset;
+    private int _ppmUhfOffset;
+    private int _lastAppliedPpm;
     private bool _gainAuto = true;
     private int _gainTenthDb = 300;
+    private List<int> _rtlGainTable = new();
+    private int[] _builtInTunerGains = Array.Empty<int>();
+    private R82xxGainDistribution? _r82xxGainDistribution;
+    private bool _r82xxGainStagesSupported;
+    private int _r82xxLnaIndex;
+    private int _r82xxMixerIndex;
+    private int _r82xxVgaIndex = R82xxGainPolicy.VgaAgcIndex;
     private bool _rtlAgc;
     private bool _rtlAgcSupported = true;
     private bool _rtlAgcTuningSupported;
@@ -134,6 +157,11 @@ public partial class MainWindow : Window
     private bool _usbTransferSupported = true;
     private int _activeUsbBufferCount = RtlUsbBufferPolicy.DefaultBufferCount;
     private int _activeUsbBufferSizeKb = RtlUsbBufferPolicy.DefaultBufferSizeKb;
+    private Dictionary<string, string> _soapyStreamArgs = new(StringComparer.OrdinalIgnoreCase);
+    private string[] _activeSoapyStreamArgs = Array.Empty<string>();
+    private readonly string _originalSoapyPluginPath = Environment.GetEnvironmentVariable(SoapyModuleSearchPathPolicy.PluginPathEnvironmentVariable) ?? string.Empty;
+    private List<string> _soapyModuleSearchPaths = new();
+    private string? _lastDeviceRefreshError;
     private TunerFilterBandwidthMode _tunerFilterBandwidth = TunerFilterBandwidthMode.Auto;
     private bool _tunerFilterBandwidthSupported;
     private readonly Dictionary<string, bool> _swapIqProfiles = new(StringComparer.OrdinalIgnoreCase);
@@ -211,7 +239,16 @@ public partial class MainWindow : Window
     private double _lastSignalDbfs = -120.0;
     private bool _autoNoiseFloorEnabled;
     private bool _updatingAutoNoiseFloor;
+    private bool _noiseFloorLineEnabled = true;
     private readonly NoiseFloorTracker _noiseFloorTracker = new();
+    private List<PanadapterZoomPreset> _zoomPresets = new();
+    private bool _updatingZoomPresets;
+    private int _fftSize = FftPolicy.DefaultSize;
+    private FftWindow _fftWindow = FftWindow.Hann;
+    private int _fftAveraging = FftPolicy.DefaultAveraging;
+    private int _fftOverlapPercent = FftPolicy.DefaultOverlapPercent;
+    private int _displayFftSize = FftPolicy.DefaultSize;
+    private string _fftSettingsHintText = string.Empty;
     private RdsState _rdsState = RdsState.Empty;
     private bool _nbEnabled;
     private double _nbLevel = 50.0;
@@ -221,9 +258,39 @@ public partial class MainWindow : Window
     private double _notchFrequencyHz = 1000.0;
     private bool _autoNotchEnabled;
     private double _autoNotchLevel = 50.0;
+    private bool _spectralNrEnabled;
+    private SpectralNoiseReductionMode _spectralNrMode = SpectralNoiseReductionMode.Wiener;
+    private double _spectralNrStrength = SpectralNoiseReductionPolicy.DefaultStrength;
+    private bool _adaptiveFilterEnabled;
+    private AdaptiveFilterMode _adaptiveFilterMode = AdaptiveFilterMode.Lms;
+    private double _adaptiveFilterStrength = AdaptiveFilterPolicy.DefaultStrength;
+    private bool _equalizerEnabled;
+    private double[] _equalizerGains = AudioEqualizerPolicy.CreateFlatGains();
     private bool _stereoIndicatorVisible;
     private DateTime _stereoLostSince = DateTime.MinValue;
     private string? _lastRecordPath;
+    private bool _startupComplete;
+    private bool _iqRecording;
+    private bool _iqPlaybackActive;
+    private string? _lastIqRecordPath;
+    private string? _iqPlaybackPath;
+    private RecordingFormat _recordFormat = RecordingFormat.Wav;
+    private string _recordFormatHintText = string.Empty;
+    private bool _recordFormatHintIsError;
+    private bool _recordScheduleEnabled;
+    private int _recordScheduleStartMinutes = RecordSchedulePolicy.DefaultStartMinutes;
+    private int _recordScheduleStopMinutes = RecordSchedulePolicy.DefaultStopMinutes;
+    private bool _recordScheduleWasInWindow;
+    private bool _scheduledRecordingActive;
+    private string _recordScheduleError = string.Empty;
+    private string _recordScheduleHintText = string.Empty;
+    private bool _recordScheduleHintIsError;
+    private RecordingSplitMode _recordSplitMode = RecordingSplitMode.None;
+    private int _recordSplitDurationSeconds = RecordingSplitPolicy.DefaultDurationSeconds;
+    private int _recordSplitSizeMb = RecordingSplitPolicy.DefaultSizeMb;
+    private string _recordSplitError = string.Empty;
+    private string _recordSplitHintText = string.Empty;
+    private bool _recordSplitHintIsError;
     private bool _miniMode;
     private bool _fullScreen;
     private AppTheme _theme = AppTheme.Dark;
@@ -332,7 +399,6 @@ public partial class MainWindow : Window
     {
         _initializing = true;
         Array.Fill(_displaySpectrum, -110f);
-        Array.Fill(_peakSpectrum, -110f);
 
         _bandPresets = BandPlanStore.CreateDefaults();
         _currentBand = _bandPresets[0];
@@ -352,7 +418,20 @@ public partial class MainWindow : Window
         SquelchSlider.Value = -100;
         VolumeSlider.Value = 70;
         PpmSlider.Value = 0;
+        _ppmHfOffset = 0;
+        _ppmVhfOffset = 0;
+        _ppmUhfOffset = 0;
+        PpmHfSlider.Value = 0;
+        PpmVhfSlider.Value = 0;
+        PpmUhfSlider.Value = 0;
         AutoGainSwitch.IsChecked = true;
+        _rtlGainTable.Clear();
+        _builtInTunerGains = Array.Empty<int>();
+        _r82xxGainDistribution = null;
+        _r82xxGainStagesSupported = false;
+        _r82xxLnaIndex = 0;
+        _r82xxMixerIndex = 0;
+        _r82xxVgaIndex = R82xxGainPolicy.VgaAgcIndex;
         RtlAgcSwitch.IsChecked = false;
         RtlAgcSwitch.IsEnabled = true;
         _rtlAgcSupported = true;
@@ -403,6 +482,14 @@ public partial class MainWindow : Window
         UsbBufferCountSlider.Value = _usbBufferCount;
         UsbBufferSizeSlider.Value = _usbBufferSizeKb;
         UpdateUsbBufferUi();
+        _soapyStreamArgs.Clear();
+        _activeSoapyStreamArgs = Array.Empty<string>();
+        SoapyStreamArgsBox.Text = string.Empty;
+        UpdateSoapyStreamArgsUi();
+        _soapyModuleSearchPaths = new List<string>();
+        SoapyModulePathsBox.Text = string.Empty;
+        ApplySoapyModuleSearchPathsToEnvironment();
+        UpdateSoapyModulePathsUi();
         _tunerFilterBandwidth = TunerFilterBandwidthMode.Auto;
         _tunerFilterBandwidthSupported = true;
         TunerFilterBandwidthCombo.SelectedIndex = 0;
@@ -489,10 +576,36 @@ public partial class MainWindow : Window
         WaterfallContrastSlider.Value = 1;
         WaterfallBrightnessSlider.Value = 0;
         WaterfallSensitivitySlider.Value = -100;
+        WaterfallPaletteCombo.SelectedIndex = 0;
+        WaterfallGammaSlider.Value = SpectrumDisplayPolicy.DefaultGamma;
+        WaterfallSpeedSlider.Value = SpectrumDisplayPolicy.DefaultRowsPerSecond;
+        WaterfallHistorySlider.Value = SpectrumDisplayPolicy.DefaultHistoryRows;
+        TraceModeCombo.SelectedIndex = 0;
+        PeakDecaySlider.Value = SpectrumDisplayPolicy.DefaultPeakDecayDbPerSecond;
+        SpectrumSmoothingSlider.Value = SpectrumDisplayPolicy.DefaultSmoothing;
+        GridDensityCombo.SelectedIndex = 1;
+        FrequencyUnitCombo.SelectedIndex = 0;
+        LabelFormatCombo.SelectedIndex = 0;
+        TraceThicknessSlider.Value = SpectrumDisplayPolicy.DefaultTraceThickness;
+        _noiseFloorLineEnabled = true;
+        NoiseFloorLineSwitch.IsChecked = true;
+        _zoomPresets = new List<PanadapterZoomPreset>();
+        RefreshZoomPresetCombo();
         _autoNoiseFloorEnabled = false;
         AutoNoiseFloorSwitch.IsChecked = false;
         _noiseFloorTracker.Reset();
         UpdateAutoNoiseFloorUi();
+        _fftSize = FftPolicy.DefaultSize;
+        _fftWindow = FftWindow.Hann;
+        _fftAveraging = FftPolicy.DefaultAveraging;
+        _fftOverlapPercent = FftPolicy.DefaultOverlapPercent;
+        _fftSettingsHintText = string.Empty;
+        FftWindowCombo.SelectedIndex = 0;
+        FftSizeCombo.SelectedIndex = 2;
+        FftAveragingCombo.SelectedIndex = 2;
+        FftOverlapCombo.SelectedIndex = 2;
+        _engine.SetFftSettings(_fftSize, _fftWindow, _fftAveraging, _fftOverlapPercent);
+        UpdateFftUi();
         _nbEnabled = false;
         _nbLevel = 50.0;
         _anlEnabled = false;
@@ -501,6 +614,23 @@ public partial class MainWindow : Window
         _notchFrequencyHz = 1000.0;
         _autoNotchEnabled = false;
         _autoNotchLevel = 50.0;
+        _spectralNrEnabled = false;
+        _spectralNrMode = SpectralNoiseReductionMode.Wiener;
+        _spectralNrStrength = SpectralNoiseReductionPolicy.DefaultStrength;
+        SpectralNrSwitch.IsChecked = false;
+        SpectralNrModeCombo.SelectedIndex = 0;
+        SpectralNrSlider.Value = _spectralNrStrength;
+        _adaptiveFilterEnabled = false;
+        _adaptiveFilterMode = AdaptiveFilterMode.Lms;
+        _adaptiveFilterStrength = AdaptiveFilterPolicy.DefaultStrength;
+        AdaptiveFilterSwitch.IsChecked = false;
+        AdaptiveFilterModeCombo.SelectedIndex = 0;
+        AdaptiveFilterSlider.Value = _adaptiveFilterStrength;
+        _equalizerEnabled = false;
+        _equalizerGains = AudioEqualizerPolicy.CreateFlatGains();
+        EqualizerSwitch.IsChecked = false;
+        SetEqualizerSliders();
+        UpdateEqualizerUi();
         NbSwitch.IsChecked = false;
         NbSlider.Value = 50;
         AnlSwitch.IsChecked = false;
@@ -523,7 +653,52 @@ public partial class MainWindow : Window
         _muted = false;
         _scanAudioMuted = false;
         MuteToggle.IsChecked = false;
+        _audioExclusiveMode = false;
+        _audioLatencyMs = AudioOutputPolicy.SharedLatencyMs;
+        _audioJitterBufferMs = AudioOutputPolicy.SharedBufferMs;
+        _audioOutputSampleRate = AudioOutputPolicy.DefaultSampleRateHz;
+        _audioChannelMode = AudioChannelMode.Stereo;
+        _audioChannelMapping = AudioChannelMapping.Stereo;
+        _audioBufferError = string.Empty;
+        AudioSampleRateCombo.SelectedIndex = 1;
+        AudioExclusiveSwitch.IsChecked = false;
+        AudioChannelModeCombo.SelectedIndex = 0;
+        AudioChannelMappingCombo.SelectedIndex = 0;
+        AudioLatencyBox.Text = _audioLatencyMs.ToString(CultureInfo.InvariantCulture);
+        AudioJitterBufferBox.Text = _audioJitterBufferMs.ToString(CultureInfo.InvariantCulture);
+        UpdateAudioOutputUi();
         RecordToggle.IsChecked = false;
+        _recordFormat = RecordingFormat.Wav;
+        _recordFormatHintText = string.Empty;
+        _recordFormatHintIsError = false;
+        RecordFormatCombo.SelectedIndex = 0;
+        UpdateRecordFormatUi();
+        _recordScheduleEnabled = false;
+        _recordScheduleStartMinutes = RecordSchedulePolicy.DefaultStartMinutes;
+        _recordScheduleStopMinutes = RecordSchedulePolicy.DefaultStopMinutes;
+        _recordScheduleWasInWindow = false;
+        _scheduledRecordingActive = false;
+        _recordScheduleError = string.Empty;
+        _recordScheduleHintText = string.Empty;
+        _recordScheduleHintIsError = false;
+        RecordScheduleStartBox.Text = RecordSchedulePolicy.FormatTime(_recordScheduleStartMinutes);
+        RecordScheduleStopBox.Text = RecordSchedulePolicy.FormatTime(_recordScheduleStopMinutes);
+        RecordScheduleSwitch.IsChecked = false;
+        UpdateRecordScheduleUi(DateTime.Now);
+        _recordSplitMode = RecordingSplitMode.None;
+        _recordSplitDurationSeconds = RecordingSplitPolicy.DefaultDurationSeconds;
+        _recordSplitSizeMb = RecordingSplitPolicy.DefaultSizeMb;
+        _recordSplitError = string.Empty;
+        _recordSplitHintText = string.Empty;
+        _recordSplitHintIsError = false;
+        RecordSplitModeCombo.SelectedIndex = 0;
+        RecordSplitValueBox.Text = _recordSplitDurationSeconds.ToString(CultureInfo.InvariantCulture);
+        UpdateRecordSplitUi();
+        _iqRecording = false;
+        _iqPlaybackActive = false;
+        _lastIqRecordPath = null;
+        _iqPlaybackPath = null;
+        UpdateIqUi();
         ScanToggle.IsChecked = false;
         _scanDwellMs = ScanDwellPolicy.DefaultDwellMs;
         _scanResumeDelayMs = ScanResumePolicy.DefaultResumeDelayMs;
@@ -569,6 +744,7 @@ public partial class MainWindow : Window
         UpdatePpmLabel();
         UpdateGainUi();
         UpdateGainStageUi();
+        UpdateGainTableUi();
         UpdateScanInfo();
         UpdateFrequencyReadouts(_currentCenter, _currentVfo);
         UpdateSpectrumInfo();
@@ -576,11 +752,14 @@ public partial class MainWindow : Window
 
         _initializing = false;
         ApplyDisplayAppearance();
+        Display.ClearTraces();
         UpdateSignalScaleUi();
         UpdateSignalSensitivityLabel();
         UpdateSignalDisplay(_lastSignalDbfs);
         UpdateNoiseReductionLabels();
         ApplyNoiseReduction();
+        UpdateEqualizerUi();
+        ApplyEqualizer();
         UpdateOffsetTuningLabel();
         UpdateDcOffsetUi();
     }
@@ -649,6 +828,8 @@ public partial class MainWindow : Window
         {
             UpdateUiState();
         }
+
+        _startupComplete = true;
     }
 
     private void Window_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
@@ -2011,19 +2192,10 @@ public partial class MainWindow : Window
         SetShortcutToolTip(StepUpButton, "Step up", ShortcutAction.StepUp);
         SetShortcutToolTip(StepDownButton, "Step down", ShortcutAction.StepDown);
         SetShortcutToolTip(MuteToggle, "Mute audio", ShortcutAction.ToggleMute);
-        SetShortcutToolTip(RecordToggle, "Record demodulated audio to WAV", ShortcutAction.ToggleRecord);
+        UpdateRecordToggleHelp();
         SetShortcutToolTip(RefreshDevicesButton, "Refresh device list", ShortcutAction.RefreshDevices);
         SetShortcutToolTip(MiniStepUpButton, "Step up", ShortcutAction.StepUp);
         SetShortcutToolTip(MiniStepDownButton, "Step down", ShortcutAction.StepDown);
-
-        var recordShortcut = ShortcutText(ShortcutAction.ToggleRecord);
-        if (RecordToggle != null)
-        {
-            System.Windows.Automation.AutomationProperties.SetHelpText(RecordToggle,
-                string.IsNullOrEmpty(recordShortcut)
-                    ? "Start or stop WAV recording of demodulated audio."
-                    : $"Start or stop WAV recording of demodulated audio. {recordShortcut}.");
-        }
 
         var muteShortcut = ShortcutText(ShortcutAction.ToggleMute);
         if (MuteToggle != null)
@@ -2103,13 +2275,16 @@ public partial class MainWindow : Window
     {
         var left = new List<string>();
         if (_statusVisible["Receiver status"]) left.Add(_running ? "● LIVE" : "● STOPPED");
+        var statusRate = _running ? _actualSampleRate : GetRequestedSampleRate();
         if (_statusVisible["Sample rate"])
         {
-            var rate = _running ? _actualSampleRate : GetRequestedSampleRate();
-            left.Add($"{rate / 1e6:F3} MS/s");
+            left.Add($"{statusRate / 1e6:F3} MS/s");
         }
         if (_statusVisible["Tuner"] && _running && !string.IsNullOrEmpty(_lastTunerShort)) left.Add(_lastTunerShort);
-        if (_statusVisible["FFT size"]) left.Add("4096-pt FFT");
+        if (_statusVisible["FFT size"])
+        {
+            left.Add($"{_fftSize}-pt FFT · RBW {FftPolicy.FormatRbw(FftPolicy.ResolutionBandwidthHz(statusRate, _fftSize, _fftWindow))}");
+        }
         StatusLeftText.Text = string.Join("  ·  ", left);
 
         var right = new List<string>();
@@ -2307,7 +2482,7 @@ public partial class MainWindow : Window
         MiniFrequencyReadout.Text = FormatFrequencySpaced(_currentVfo);
         MiniModeText.Text = modeText;
         MiniSignalText.Text = signalText;
-        var liveText = _running ? "LIVE" : "STOPPED";
+        var liveText = _iqPlaybackActive ? "PLAYBACK" : (_running ? "LIVE" : "STOPPED");
         MiniLiveStatusText.Text = liveText;
         MiniLiveStatusText.Foreground = _running ? (Brush)FindResource("GreenBrush") : (Brush)FindResource("MutedBrush");
         var startLabel = _running ? "Stop" : "Start";
@@ -2521,6 +2696,16 @@ public partial class MainWindow : Window
         sb.AppendLine($"Mode: {_currentMode}");
         sb.AppendLine($"Bandwidth: {_currentBandwidth:0} Hz");
         sb.AppendLine($"Sample rate requested: {GetRequestedSampleRate()} Hz, actual: {_actualSampleRate} Hz");
+        sb.AppendLine($"FFT: {FftPolicy.FormatSummary(_fftSize, _fftWindow, _fftAveraging, _fftOverlapPercent)}");
+        var diagRate = _running ? _actualSampleRate : GetRequestedSampleRate();
+        sb.AppendLine($"RBW: {FftPolicy.FormatRbw(FftPolicy.ResolutionBandwidthHz(diagRate, _fftSize, _fftWindow))}");
+        sb.AppendLine($"Center offset: {SpectrumDisplayPolicy.FormatCenterOffsetLabel(_currentVfo - _currentCenter)}");
+        sb.AppendLine($"Zoom presets: {_zoomPresets.Count}");
+        sb.AppendLine($"Trace thickness: {SpectrumDisplayPolicy.FormatTraceThickness(TraceThicknessSlider.Value)}");
+        sb.AppendLine($"Waterfall: {SpectrumDisplayPolicy.FormatWaterfallSummary(GetSelectedWaterfallPalette(), WaterfallGammaSlider.Value, WaterfallSpeedSlider.Value, (int)Math.Round(WaterfallHistorySlider.Value))}");
+        sb.AppendLine($"Traces: {SpectrumDisplayPolicy.FormatTraceSummary(GetSelectedTraceMode(), PeakDecaySlider.Value)}");
+        sb.AppendLine($"Spectrum smoothing: {SpectrumDisplayPolicy.FormatSmoothing(SpectrumSmoothingSlider.Value)}");
+        sb.AppendLine($"Grid: {SpectrumDisplayPolicy.FormatGridSummary(GetSelectedGridDensity(), GetSelectedFrequencyUnit(), GetSelectedLabelFormat())}");
         sb.AppendLine($"Direct sampling: {_directSamplingMode}");
         sb.AppendLine($"Sensors: supported={_sensorsSupported}, count={_sensors.Length}, readings={SensorPolicy.FormatSummary(_sensors)}");
         var gpioBandText = GpioBandStore.Serialize(_gpioBandMappings);
@@ -2538,10 +2723,29 @@ public partial class MainWindow : Window
         sb.AppendLine($"Compressor: {_compressorEnabled} threshold={_compressorThresholdDb:0.0} dB ratio={_compressorRatio:0.0}:1 attack={_compressorAttackMs:0.0} ms release={_compressorReleaseMs:0} ms");
         sb.AppendLine($"De-emphasis: {_fmDeEmphasis}");
         sb.AppendLine($"Audio device: {_selectedAudioDeviceId ?? "system default"}");
+        var audioStatus = _engine.GetStatus();
+        sb.AppendLine($"Audio output: {AudioOutputPolicy.FormatSummary(_audioExclusiveMode, _audioLatencyMs, _audioJitterBufferMs, _audioOutputSampleRate)}");
+        sb.AppendLine($"Audio exclusive: requested={_audioExclusiveMode}, active={audioStatus.AudioExclusiveActive}, fallback={audioStatus.AudioExclusiveFallback}, reason={(string.IsNullOrWhiteSpace(audioStatus.AudioFallbackReason) ? "none" : audioStatus.AudioFallbackReason)}");
+        sb.AppendLine($"Audio channel routing: {AudioChannelRoutingPolicy.FormatSummary(_audioChannelMode, _audioChannelMapping)}");
         sb.AppendLine($"Volume: {_volume:0.00}, muted: {_muted}, scan audio muted: {_scanAudioMuted}");
+        sb.AppendLine($"Recording format: {RecordingFormatPolicy.FormatSummary(_recordFormat)}");
+        sb.AppendLine($"Recording schedule: enabled={_recordScheduleEnabled}, start={RecordSchedulePolicy.FormatTime(_recordScheduleStartMinutes)}, stop={RecordSchedulePolicy.FormatTime(_recordScheduleStopMinutes)}, active={_scheduledRecordingActive}");
+        sb.AppendLine($"Recording split: {RecordingSplitPolicy.FormatSummary(_recordSplitMode, _recordSplitDurationSeconds, _recordSplitSizeMb)}");
+        sb.AppendLine($"Recording metadata: {RecordingFormatPolicy.Extension(_recordFormat)}.json sidecar with frequency, mode, start and end time");
+        sb.AppendLine($"IQ recording: active={_iqRecording}, last={(_lastIqRecordPath != null ? Path.GetFileName(_lastIqRecordPath) : "none")}");
+        sb.AppendLine($"IQ playback: active={_iqPlaybackActive}, file={(_iqPlaybackPath != null ? Path.GetFileName(_iqPlaybackPath) : "none")}");
+        sb.AppendLine("IQ format: raw unsigned 8-bit interleaved I/Q (.iq) with .iq.json sidecar");
         sb.AppendLine($"Squelch: {_squelch:0.0} dBFS");
-        sb.AppendLine($"PPM: {_ppm}");
+        var ppmBand = GetActivePpmBand();
+        var ppmBandOffset = GetPpmBandOffset(ppmBand);
+        var effectivePpm = GetEffectivePpm();
+        sb.AppendLine($"PPM: base={_ppm}, band={PpmBandCalibrationPolicy.Label(ppmBand)}, offset={ppmBandOffset}, effective={effectivePpm}, offsets: HF={_ppmHfOffset}, VHF={_ppmVhfOffset}, UHF={_ppmUhfOffset}");
         sb.AppendLine($"Gain: auto={_gainAuto}, tenthDb={_gainTenthDb}");
+        sb.AppendLine($"RTL gain table: {RtlGainTablePolicy.FormatSummary(_rtlGainTable)} (built-in steps={_builtInTunerGains.Length}, effective steps={_tunerGains.Length})");
+        var r82xxVgaText = _r82xxVgaIndex >= R82xxGainPolicy.VgaAgcIndex
+            ? "AGC"
+            : $"{_r82xxVgaIndex} ({R82xxGainPolicy.FormatStageGain(R82xxGainPolicy.VgaStage, _r82xxVgaIndex)})";
+        sb.AppendLine($"R82xx gain distribution: supported={_r82xxGainStagesSupported}, configured={R82xxGainPolicy.FormatSummary(_r82xxGainDistribution)}, active LNA={_r82xxLnaIndex} ({R82xxGainPolicy.FormatStageGain(R82xxGainPolicy.LnaStage, _r82xxLnaIndex)}), Mixer={_r82xxMixerIndex} ({R82xxGainPolicy.FormatStageGain(R82xxGainPolicy.MixerStage, _r82xxMixerIndex)}), VGA={r82xxVgaText}");
         var gainStageText = _gainStages.Length == 0
             ? "none"
             : string.Join(", ", _gainStages.Select(s => $"{s.Label}={GainStagePolicy.FormatDb(s.TenthDb)} [{s.MinTenthDb / 10.0:0.0}-{s.MaxTenthDb / 10.0:0.0} dB step {s.StepTenthDb / 10.0:0.0}]"));
@@ -2549,16 +2753,27 @@ public partial class MainWindow : Window
         sb.AppendLine($"RTL AGC: {_rtlAgc}, tuning supported={_rtlAgcTuningSupported}, threshold={_rtlAgcThreshold}, attack={_rtlAgcAttack}, decay={_rtlAgcDecay}, Bias-T: {_biasTee}, Swap I/Q: {_swapIq}");
         sb.AppendLine($"Receiver profile: {_activeReceiverProfileKey}, I/Q swap profiles: {SwapIqProfileStore.Serialize(_swapIqProfiles)}");
         sb.AppendLine($"USB transfer buffers: configured={_usbBufferCount} x {_usbBufferSizeKb} KB, active={_activeUsbBufferCount} x {_activeUsbBufferSizeKb} KB, supported={_usbTransferSupported}");
+        var streamArgsConfigured = SoapyStreamArgsPolicy.FormatSummary(SoapyStreamArgsPolicy.ToArray(_soapyStreamArgs));
+        sb.AppendLine($"SoapySDR stream args: configured={streamArgsConfigured}, active={SoapyStreamArgsPolicy.FormatSummary(_activeSoapyStreamArgs)}, supported={SdrReceiverCatalog.Get(_selectedModelId).Backend == SdrBackendKind.SoapySdr}");
+        var moduleSearchPathsConfigured = SoapyModuleSearchPathPolicy.FormatSummary(_soapyModuleSearchPaths);
+        var moduleSearchPathsActive = SoapyModuleSearchPathPolicy.FormatSummary(SoapySdrNative.GetModuleSearchPaths());
+        var moduleCount = SoapySdrNative.GetModules().Count;
+        var pluginPathEnv = Environment.GetEnvironmentVariable(SoapyModuleSearchPathPolicy.PluginPathEnvironmentVariable);
+        sb.AppendLine($"SoapySDR module search paths: configured={moduleSearchPathsConfigured}, active={moduleSearchPathsActive}, modules={moduleCount}, supported={SdrReceiverCatalog.Get(_selectedModelId).Backend == SdrBackendKind.SoapySdr}");
+        sb.AppendLine($"SoapySDR plugin path env: {(string.IsNullOrWhiteSpace(pluginPathEnv) ? "none" : pluginPathEnv)}");
         sb.AppendLine($"Tuner IF filter: {TunerFilterBandwidthPolicy.Label(_tunerFilterBandwidth)} ({TunerFilterBandwidthPolicy.FormatHz(TunerFilterBandwidthPolicy.ResolveHz(_tunerFilterBandwidth))}), supported={_tunerFilterBandwidthSupported}");
         sb.AppendLine($"FM stereo: {_fmStereoEnabled}, pilot threshold={_fmPilotLockThresholdPercent.ToString("0.0#", CultureInfo.InvariantCulture)}%, blend={_fmStereoBlendPercent.ToString("0", CultureInfo.InvariantCulture)}%, SSB offset: {_ssbOffsetHz:0} Hz");
         var cwWindowText = _cwDecoderWindow?.IsVisible == true ? "visible" : "hidden";
         sb.AppendLine($"CW: pitch={_cwPitchHz.ToString("0", CultureInfo.InvariantCulture)} Hz, bandwidth={_cwBandwidthHz.ToString("0", CultureInfo.InvariantCulture)} Hz, decoder={(_cwDecoderEnabled ? "on" : "off")}, WPM={_cwWpm.ToString("0", CultureInfo.InvariantCulture)}, threshold={_cwThresholdPercent.ToString("0", CultureInfo.InvariantCulture)}%, window={cwWindowText}");
         sb.AppendLine($"SSB passband: low={_ssbLowCutHz.ToString("0", CultureInfo.InvariantCulture)} Hz, high={_ssbHighCutHz.ToString("0", CultureInfo.InvariantCulture)} Hz, width={(_ssbHighCutHz - _ssbLowCutHz).ToString("0", CultureInfo.InvariantCulture)} Hz");
         sb.AppendLine($"FM IF bandwidth: {_currentBandwidth:0} Hz, FM noise reduction: {_fmNoiseReductionPercent.ToString("0", CultureInfo.InvariantCulture)}%");
-        sb.AppendLine($"Auto noise floor: enabled={_autoNoiseFloorEnabled}, noiseFloor={_noiseFloorTracker.NoiseFloorDb:0.0} dBFS, reference={_noiseFloorTracker.ReferenceFloorDb:0} dB");
+        sb.AppendLine($"Auto noise floor: enabled={_autoNoiseFloorEnabled}, line={_noiseFloorLineEnabled}, noiseFloor={_noiseFloorTracker.NoiseFloorDb:0.0} dBFS, reference={_noiseFloorTracker.ReferenceFloorDb:0} dB");
         var rds = _rdsState;
         sb.AppendLine($"RDS: synced={rds.Synced}, PI=0x{rds.PiCode:X4}, station={rds.ProgramService}, PTY={rds.ProgramType} {rds.ProgramTypeName}, clock={(rds.Clock.HasValue ? rds.Clock.Value.ToString("yyyy-MM-dd HH:mm zzz", CultureInfo.InvariantCulture) : "none")}, radiotext={rds.RadioText}, groups={rds.GroupsDecoded}");
         sb.AppendLine($"Noise reduction: NB={_nbEnabled}/{_nbLevel:0} ANL={_anlEnabled}/{_anlLevel:0} Notch={_notchEnabled}/{_notchFrequencyHz:0} AutoNotch={_autoNotchEnabled}/{_autoNotchLevel:0}");
+        sb.AppendLine($"Spectral NR: {SpectralNoiseReductionPolicy.FormatSummary(_spectralNrEnabled, _spectralNrMode, _spectralNrStrength)}");
+        sb.AppendLine($"Adaptive filter: {AdaptiveFilterPolicy.FormatSummary(_adaptiveFilterEnabled, _adaptiveFilterMode, _adaptiveFilterStrength)}");
+        sb.AppendLine($"Audio equalizer: {AudioEqualizerPolicy.FormatDiagnostics(_equalizerEnabled, _equalizerGains)}");
         var calibrationBand = GetActiveCalibrationBand();
         var calibrationCorrection = calibrationBand == null ? 0.0 : GainCalibrationStore.GetCorrection(_gainCalibration, calibrationBand.Name);
         var calibrationText = GainCalibrationStore.Serialize(_gainCalibration);
@@ -2600,9 +2815,18 @@ public partial class MainWindow : Window
         sb.AppendLine("Tuner info:");
         var status = _engine.GetStatus();
         sb.AppendLine($"  Tuner: {status.TunerName}");
+        var devicePpmBand = GetActivePpmBand();
+        sb.AppendLine($"  PPM: base={_ppm}, band={PpmBandCalibrationPolicy.Label(devicePpmBand)}, offset={GetPpmBandOffset(devicePpmBand)}, effective={GetEffectivePpm()}, engine={status.Ppm}");
         sb.AppendLine($"  Gain steps: {string.Join(", ", status.TunerGainsTenthDb.Select(g => (g / 10.0).ToString("0.0", CultureInfo.InvariantCulture)))}");
+        sb.AppendLine($"  Built-in gain steps: {string.Join(", ", status.BuiltInTunerGainsTenthDb.Select(g => (g / 10.0).ToString("0.0", CultureInfo.InvariantCulture)))}");
+        var statusR82xxVgaText = status.R82xxVgaIndex >= R82xxGainPolicy.VgaAgcIndex
+            ? "AGC"
+            : $"{status.R82xxVgaIndex} ({R82xxGainPolicy.FormatStageGain(R82xxGainPolicy.VgaStage, status.R82xxVgaIndex)})";
+        sb.AppendLine($"  R82xx gain distribution supported: {status.R82xxGainStagesSupported}, LNA={status.R82xxLnaIndex} ({R82xxGainPolicy.FormatStageGain(R82xxGainPolicy.LnaStage, status.R82xxLnaIndex)}), Mixer={status.R82xxMixerIndex} ({R82xxGainPolicy.FormatStageGain(R82xxGainPolicy.MixerStage, status.R82xxMixerIndex)}), VGA={statusR82xxVgaText}");
         sb.AppendLine($"  Frontend gain stages supported: {status.GainStagesSupported} ({string.Join(", ", status.GainStages.Select(s => $"{s.Name} {s.MinTenthDb / 10.0:0.0}-{s.MaxTenthDb / 10.0:0.0} dB step {s.StepTenthDb / 10.0:0.0}"))})");
         sb.AppendLine($"  USB transfer buffers supported: {status.UsbTransferSupported}, active={status.UsbBufferCount} x {status.UsbBufferSizeKb} KB");
+        sb.AppendLine($"  SoapySDR stream args: {SoapyStreamArgsPolicy.FormatSummary(status.StreamArgs)}");
+        sb.AppendLine($"  SoapySDR module search paths: configured={SoapyModuleSearchPathPolicy.FormatSummary(_soapyModuleSearchPaths)}, active={SoapyModuleSearchPathPolicy.FormatSummary(SoapySdrNative.GetModuleSearchPaths())}, modules={SoapySdrNative.GetModules().Count}");
         sb.AppendLine($"  Tuner IF filter supported: {status.TunerFilterBandwidthSupported}, mode={TunerFilterBandwidthPolicy.Label(status.TunerFilterBandwidth)}");
         sb.AppendLine($"  Sensors supported: {status.SensorsSupported}, count: {status.Sensors.Length}");
         if (status.Sensors.Length == 0) sb.AppendLine("    (none)");
@@ -2721,6 +2945,39 @@ public partial class MainWindow : Window
             _pinnedDeviceSerial = DeviceSerialPinPolicy.NormalizeSerial(settings.PinnedDeviceSerial);
             UpdateDeviceSerialPinUi();
             _selectedAudioDeviceId = settings.SelectedAudioDeviceId;
+            _audioExclusiveMode = settings.AudioExclusiveMode;
+            _audioLatencyMs = AudioOutputPolicy.NormalizeLatencyMs(settings.AudioLatencyMs);
+            _audioJitterBufferMs = AudioOutputPolicy.NormalizeJitterBufferMs(settings.AudioJitterBufferMs);
+            _audioOutputSampleRate = AudioOutputPolicy.NormalizeSampleRate(settings.AudioOutputSampleRate);
+            _audioChannelMode = AudioChannelRoutingPolicy.NormalizeMode(settings.AudioChannelMode);
+            _audioChannelMapping = AudioChannelRoutingPolicy.NormalizeMapping(settings.AudioChannelMapping);
+            _audioBufferError = string.Empty;
+            AudioSampleRateCombo.SelectedIndex = _audioOutputSampleRate switch
+            {
+                44_100 => 0,
+                96_000 => 2,
+                _ => 1,
+            };
+            AudioExclusiveSwitch.IsChecked = _audioExclusiveMode;
+            AudioChannelModeCombo.SelectedIndex = _audioChannelMode switch
+            {
+                AudioChannelMode.Left => 1,
+                AudioChannelMode.Right => 2,
+                AudioChannelMode.MonoMix => 3,
+                _ => 0,
+            };
+            AudioChannelMappingCombo.SelectedIndex = _audioChannelMapping switch
+            {
+                AudioChannelMapping.Swap => 1,
+                AudioChannelMapping.LeftOnly => 2,
+                AudioChannelMapping.RightOnly => 3,
+                _ => 0,
+            };
+            AudioLatencyBox.Text = _audioLatencyMs.ToString(CultureInfo.InvariantCulture);
+            AudioJitterBufferBox.Text = _audioJitterBufferMs.ToString(CultureInfo.InvariantCulture);
+            _engine.SetAudioChannelRouting(_audioChannelMode, _audioChannelMapping);
+            _engine.SetAudioOutputSettings(_audioExclusiveMode, _audioLatencyMs, _audioJitterBufferMs, _audioOutputSampleRate);
+            UpdateAudioOutputUi();
 
             _upconverterEnabled = settings.UpconverterEnabled && model.Backend == SdrBackendKind.RtlSdr;
             _upconverterLoHz = UpconverterPolicy.NormalizeLoHz(settings.UpconverterLoHz);
@@ -2814,8 +3071,63 @@ public partial class MainWindow : Window
             _scanAudioMuted = false;
             MuteToggle.IsChecked = _muted;
 
+            _recordFormat = RecordingFormatPolicy.Normalize(settings.RecordFormat);
+            _recordFormatHintText = string.Empty;
+            _recordFormatHintIsError = false;
+            RecordFormatCombo.SelectedIndex = _recordFormat switch
+            {
+                RecordingFormat.Flac => 1,
+                RecordingFormat.Ogg => 2,
+                _ => 0,
+            };
+            UpdateRecordFormatUi();
+            _engine.SetRecordingFormat(_recordFormat);
+
+            var scheduleStart = RecordSchedulePolicy.DefaultStartMinutes;
+            var scheduleStop = RecordSchedulePolicy.DefaultStopMinutes;
+            RecordSchedulePolicy.NormalizeTimes(settings.RecordScheduleStart, settings.RecordScheduleStop, out scheduleStart, out scheduleStop);
+            _recordScheduleEnabled = settings.RecordScheduleEnabled;
+            _recordScheduleStartMinutes = scheduleStart;
+            _recordScheduleStopMinutes = scheduleStop;
+            _recordScheduleWasInWindow = false;
+            _scheduledRecordingActive = false;
+            _recordScheduleError = string.Empty;
+            _recordScheduleHintText = string.Empty;
+            _recordScheduleHintIsError = false;
+            RecordScheduleStartBox.Text = RecordSchedulePolicy.FormatTime(scheduleStart);
+            RecordScheduleStopBox.Text = RecordSchedulePolicy.FormatTime(scheduleStop);
+            RecordScheduleSwitch.IsChecked = _recordScheduleEnabled;
+            UpdateRecordScheduleUi(DateTime.Now);
+
+            _recordSplitMode = RecordingSplitPolicy.NormalizeMode(settings.RecordSplitMode);
+            _recordSplitDurationSeconds = RecordingSplitPolicy.NormalizeDurationSeconds(settings.RecordSplitDurationSeconds);
+            _recordSplitSizeMb = RecordingSplitPolicy.NormalizeSizeMb(settings.RecordSplitSizeMb);
+            _recordSplitError = string.Empty;
+            _recordSplitHintText = string.Empty;
+            _recordSplitHintIsError = false;
+            RecordSplitModeCombo.SelectedIndex = _recordSplitMode switch
+            {
+                RecordingSplitMode.Duration => 1,
+                RecordingSplitMode.Size => 2,
+                _ => 0,
+            };
+            UpdateRecordSplitValueBox();
+            UpdateRecordSplitUi();
+            _engine.SetRecordingSplit(_recordSplitMode, _recordSplitDurationSeconds, _recordSplitSizeMb);
+            _iqRecording = false;
+            _iqPlaybackActive = false;
+            _lastIqRecordPath = null;
+            _iqPlaybackPath = null;
+            UpdateIqUi();
+
             _ppm = Math.Clamp(settings.Ppm, -100, 100);
             PpmSlider.Value = _ppm;
+            _ppmHfOffset = PpmBandCalibrationPolicy.NormalizeOffset(settings.PpmHfOffset);
+            _ppmVhfOffset = PpmBandCalibrationPolicy.NormalizeOffset(settings.PpmVhfOffset);
+            _ppmUhfOffset = PpmBandCalibrationPolicy.NormalizeOffset(settings.PpmUhfOffset);
+            PpmHfSlider.Value = _ppmHfOffset;
+            PpmVhfSlider.Value = _ppmVhfOffset;
+            PpmUhfSlider.Value = _ppmUhfOffset;
             UpdatePpmLabel();
 
             _gainAuto = settings.GainAuto;
@@ -2826,7 +3138,12 @@ public partial class MainWindow : Window
             {
                 _gainStageTenthDb[pair.Key] = pair.Value;
             }
+            _rtlGainTable = RtlGainTableStore.Parse(settings.RtlGainTable).ToList();
+            _r82xxGainDistribution = R82xxGainPolicy.TryParseDistribution(settings.RtlGainDistribution, out var parsedDistribution)
+                ? parsedDistribution
+                : null;
             UpdateGainUi();
+            UpdateGainTableUi();
 
             _rtlAgc = settings.RtlAgc;
             RtlAgcSwitch.IsChecked = _rtlAgc;
@@ -2927,6 +3244,23 @@ public partial class MainWindow : Window
             _notchFrequencyHz = Math.Clamp(settings.NotchFrequencyHz, 50.0, 5000.0);
             _autoNotchEnabled = settings.AutoNotchEnabled;
             _autoNotchLevel = Math.Clamp(settings.AutoNotchLevel, 0.0, 100.0);
+            _spectralNrEnabled = settings.SpectralNrEnabled;
+            _spectralNrMode = SpectralNoiseReductionPolicy.NormalizeMode(settings.SpectralNrMode);
+            _spectralNrStrength = SpectralNoiseReductionPolicy.NormalizeStrength(settings.SpectralNrStrength);
+            SpectralNrSwitch.IsChecked = _spectralNrEnabled;
+            SpectralNrModeCombo.SelectedIndex = _spectralNrMode == SpectralNoiseReductionMode.SpectralSubtraction ? 1 : 0;
+            SpectralNrSlider.Value = _spectralNrStrength;
+            _adaptiveFilterEnabled = settings.AdaptiveFilterEnabled;
+            _adaptiveFilterMode = AdaptiveFilterPolicy.NormalizeMode(settings.AdaptiveFilterMode);
+            _adaptiveFilterStrength = AdaptiveFilterPolicy.NormalizeStrength(settings.AdaptiveFilterStrength);
+            AdaptiveFilterSwitch.IsChecked = _adaptiveFilterEnabled;
+            AdaptiveFilterModeCombo.SelectedIndex = _adaptiveFilterMode == AdaptiveFilterMode.Rls ? 1 : 0;
+            AdaptiveFilterSlider.Value = _adaptiveFilterStrength;
+            _equalizerEnabled = settings.EqualizerEnabled;
+            _equalizerGains = AudioEqualizerPolicy.ParseGains(settings.EqualizerGains);
+            EqualizerSwitch.IsChecked = _equalizerEnabled;
+            SetEqualizerSliders();
+            UpdateEqualizerUi();
             NbSwitch.IsChecked = _nbEnabled;
             NbSlider.Value = _nbLevel;
             AnlSwitch.IsChecked = _anlEnabled;
@@ -2981,6 +3315,13 @@ public partial class MainWindow : Window
             UsbBufferCountSlider.Value = _usbBufferCount;
             UsbBufferSizeSlider.Value = _usbBufferSizeKb;
             UpdateUsbBufferUi();
+            _soapyStreamArgs = SoapyStreamArgsStore.Parse(settings.SoapyStreamArgs);
+            SoapyStreamArgsBox.Text = SoapyStreamArgsPolicy.Format(_soapyStreamArgs);
+            UpdateSoapyStreamArgsUi();
+            _soapyModuleSearchPaths = SoapyModuleSearchPathStore.Parse(settings.SoapyModuleSearchPaths);
+            SoapyModulePathsBox.Text = SoapyModuleSearchPathPolicy.Format(_soapyModuleSearchPaths);
+            ApplySoapyModuleSearchPathsToEnvironment();
+            UpdateSoapyModulePathsUi();
             _tunerFilterBandwidth = TunerFilterBandwidthPolicy.Normalize(settings.TunerFilterBandwidth);
             TunerFilterBandwidthCombo.SelectedIndex = _tunerFilterBandwidth switch
             {
@@ -3027,10 +3368,64 @@ public partial class MainWindow : Window
             WaterfallContrastSlider.Value = Math.Clamp(settings.WaterfallContrast, 0.5, 2.0);
             WaterfallBrightnessSlider.Value = Math.Clamp(settings.WaterfallBrightness, -100.0, 100.0);
             WaterfallSensitivitySlider.Value = Math.Clamp(settings.WaterfallSensitivity, -100.0, -10.0);
+            WaterfallPaletteCombo.SelectedIndex = PaletteIndex(SpectrumDisplayPolicy.NormalizePalette(settings.WaterfallPalette));
+            WaterfallGammaSlider.Value = SpectrumDisplayPolicy.NormalizeGamma(settings.WaterfallGamma);
+            WaterfallSpeedSlider.Value = SpectrumDisplayPolicy.NormalizeRowsPerSecond(settings.WaterfallRowsPerSecond);
+            WaterfallHistorySlider.Value = SpectrumDisplayPolicy.NormalizeHistoryRows(settings.WaterfallHistoryRows);
+            TraceModeCombo.SelectedIndex = TraceModeIndex(SpectrumDisplayPolicy.NormalizeTraceMode(settings.TraceMode));
+            PeakDecaySlider.Value = SpectrumDisplayPolicy.NormalizePeakDecay(settings.PeakHoldDecayDbPerSecond);
+            SpectrumSmoothingSlider.Value = SpectrumDisplayPolicy.NormalizeSmoothing(settings.SpectrumSmoothing);
+            GridDensityCombo.SelectedIndex = GridDensityIndex(SpectrumDisplayPolicy.NormalizeGridDensity(settings.GridDensity));
+            FrequencyUnitCombo.SelectedIndex = FrequencyUnitIndex(SpectrumDisplayPolicy.NormalizeFrequencyUnit(settings.FrequencyAxisUnits));
+            LabelFormatCombo.SelectedIndex = LabelFormatIndex(SpectrumDisplayPolicy.NormalizeLabelFormat(settings.FrequencyLabelFormat));
+            TraceThicknessSlider.Value = SpectrumDisplayPolicy.NormalizeTraceThickness(settings.SpectrumTraceThickness);
+            _noiseFloorLineEnabled = settings.NoiseFloorLineEnabled;
+            NoiseFloorLineSwitch.IsChecked = _noiseFloorLineEnabled;
+            _zoomPresets = PanadapterZoomPresetStore.Parse(settings.PanadapterZoomPresets);
+            RefreshZoomPresetCombo();
             _autoNoiseFloorEnabled = settings.AutoNoiseFloorEnabled;
             AutoNoiseFloorSwitch.IsChecked = _autoNoiseFloorEnabled;
             _noiseFloorTracker.Reset();
             UpdateAutoNoiseFloorUi();
+            _fftSize = FftPolicy.NormalizeSize(settings.FftSize);
+            _fftWindow = FftPolicy.NormalizeWindow(settings.FftWindow);
+            _fftAveraging = FftPolicy.NormalizeAveraging(settings.FftAveraging);
+            _fftOverlapPercent = FftPolicy.NormalizeOverlapPercent(settings.FftOverlapPercent);
+            _displayFftSize = _fftSize;
+            _fftSettingsHintText = string.Empty;
+            FftWindowCombo.SelectedIndex = _fftWindow switch
+            {
+                FftWindow.BlackmanHarris => 1,
+                FftWindow.FlatTop => 2,
+                FftWindow.Hamming => 3,
+                FftWindow.Rectangular => 4,
+                _ => 0,
+            };
+            FftSizeCombo.SelectedIndex = _fftSize switch
+            {
+                1024 => 0,
+                2048 => 1,
+                8192 => 3,
+                16384 => 4,
+                _ => 2,
+            };
+            FftAveragingCombo.SelectedIndex = _fftAveraging switch
+            {
+                1 => 0,
+                2 => 1,
+                8 => 3,
+                16 => 4,
+                _ => 2,
+            };
+            FftOverlapCombo.SelectedIndex = _fftOverlapPercent switch
+            {
+                0 => 0,
+                25 => 1,
+                75 => 3,
+                _ => 2,
+            };
+            _engine.SetFftSettings(_fftSize, _fftWindow, _fftAveraging, _fftOverlapPercent);
+            UpdateFftUi();
             ApplyDisplayAppearance();
 
             var workArea = SystemParameters.WorkArea;
@@ -3149,16 +3544,36 @@ public partial class MainWindow : Window
                 SquelchDb = _squelch,
                 Volume = _volume,
                 Muted = _muted,
+                AudioExclusiveMode = _audioExclusiveMode,
+                AudioLatencyMs = _audioLatencyMs,
+                AudioJitterBufferMs = _audioJitterBufferMs,
+                AudioOutputSampleRate = _audioOutputSampleRate,
+                AudioChannelMode = _audioChannelMode,
+                AudioChannelMapping = _audioChannelMapping,
+                RecordFormat = _recordFormat,
+                RecordScheduleEnabled = _recordScheduleEnabled,
+                RecordScheduleStart = RecordSchedulePolicy.FormatTime(_recordScheduleStartMinutes),
+                RecordScheduleStop = RecordSchedulePolicy.FormatTime(_recordScheduleStopMinutes),
+                RecordSplitMode = _recordSplitMode,
+                RecordSplitDurationSeconds = _recordSplitDurationSeconds,
+                RecordSplitSizeMb = _recordSplitSizeMb,
                 Ppm = _ppm,
+                PpmHfOffset = _ppmHfOffset,
+                PpmVhfOffset = _ppmVhfOffset,
+                PpmUhfOffset = _ppmUhfOffset,
                 GainAuto = _gainAuto,
                 GainTenthDb = _gainTenthDb,
                 GainStageTable = GainStageStore.Serialize(_gainStageTenthDb),
+                RtlGainDistribution = R82xxGainPolicy.FormatDistribution(_r82xxGainDistribution),
+                RtlGainTable = RtlGainTableStore.Serialize(_rtlGainTable),
                 RtlAgc = _rtlAgc,
                 RtlAgcThreshold = _rtlAgcThreshold,
                 RtlAgcAttack = _rtlAgcAttack,
                 RtlAgcDecay = _rtlAgcDecay,
                 RtlUsbBufferCount = _usbBufferCount,
                 RtlUsbBufferSizeKb = _usbBufferSizeKb,
+                SoapyStreamArgs = SoapyStreamArgsStore.Serialize(_soapyStreamArgs),
+                SoapyModuleSearchPaths = SoapyModuleSearchPathStore.Serialize(_soapyModuleSearchPaths),
                 TunerFilterBandwidth = _tunerFilterBandwidth,
                 DirectSampling = _directSamplingMode,
                 DeviceOpenRetries = _deviceOpenRetries,
@@ -3219,6 +3634,14 @@ public partial class MainWindow : Window
                 NotchFrequencyHz = _notchFrequencyHz,
                 AutoNotchEnabled = _autoNotchEnabled,
                 AutoNotchLevel = _autoNotchLevel,
+                SpectralNrEnabled = _spectralNrEnabled,
+                SpectralNrMode = _spectralNrMode,
+                SpectralNrStrength = _spectralNrStrength,
+                AdaptiveFilterEnabled = _adaptiveFilterEnabled,
+                AdaptiveFilterMode = _adaptiveFilterMode,
+                AdaptiveFilterStrength = _adaptiveFilterStrength,
+                EqualizerEnabled = _equalizerEnabled,
+                EqualizerGains = AudioEqualizerPolicy.FormatGains(_equalizerGains),
                 BandIndex = bandIndex,
                 StepHz = GetSelectedStepHz(),
                 BandPlan = BandPlanStore.Serialize(_bandPresets),
@@ -3241,7 +3664,24 @@ public partial class MainWindow : Window
                 WaterfallContrast = WaterfallContrastSlider.Value,
                 WaterfallBrightness = WaterfallBrightnessSlider.Value,
                 WaterfallSensitivity = WaterfallSensitivitySlider.Value,
+                WaterfallPalette = GetSelectedWaterfallPalette(),
+                WaterfallGamma = WaterfallGammaSlider.Value,
+                WaterfallRowsPerSecond = WaterfallSpeedSlider.Value,
+                WaterfallHistoryRows = (int)Math.Round(WaterfallHistorySlider.Value),
+                TraceMode = GetSelectedTraceMode(),
+                PeakHoldDecayDbPerSecond = PeakDecaySlider.Value,
+                SpectrumSmoothing = SpectrumSmoothingSlider.Value,
+                GridDensity = GetSelectedGridDensity(),
+                FrequencyAxisUnits = GetSelectedFrequencyUnit(),
+                FrequencyLabelFormat = GetSelectedLabelFormat(),
+                SpectrumTraceThickness = TraceThicknessSlider.Value,
+                NoiseFloorLineEnabled = _noiseFloorLineEnabled,
+                PanadapterZoomPresets = PanadapterZoomPresetStore.Serialize(_zoomPresets),
                 AutoNoiseFloorEnabled = _autoNoiseFloorEnabled,
+                FftSize = _fftSize,
+                FftWindow = _fftWindow,
+                FftAveraging = _fftAveraging,
+                FftOverlapPercent = _fftOverlapPercent,
                 WindowWidth = width,
                 WindowHeight = height,
                 WindowMaximized = maximized,
@@ -3303,6 +3743,7 @@ public partial class MainWindow : Window
     private void RefreshDevices(bool showToast)
     {
         var model = SdrReceiverCatalog.Get(_selectedModelId);
+        _lastDeviceRefreshError = null;
         try
         {
             _devices = SdrReceiverFactory.GetDevices(model);
@@ -3351,12 +3792,15 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             _initializing = false;
+            _lastDeviceRefreshError = ex.Message;
             _devices = Array.Empty<SdrDeviceInfo>();
             DeviceCombo.ItemsSource = null;
             DevicePillText.Text = $"{model.Model} unavailable";
             UpdateDeviceSerialPinUi();
             ShowToast(ex.Message, error: true);
         }
+
+        UpdateSoapyModulePathsUi();
     }
 
     private void StartReceiver()
@@ -3395,6 +3839,9 @@ public partial class MainWindow : Window
         }
 
         StopScan(found: false);
+        _iqPlaybackActive = false;
+        _iqPlaybackPath = null;
+        _iqRecording = false;
         var device = _devices.FirstOrDefault(d => d.Index == _selectedDeviceIndex) ?? _devices[0];
         _selectedDeviceIndex = device.Index;
 
@@ -3405,10 +3852,12 @@ public partial class MainWindow : Window
             ReceiverModelId = _selectedModelId,
             SampleRate = GetRequestedSampleRate(),
             CenterFrequency = (uint)Math.Round(Math.Clamp(_currentVfo, MinFrequency, MaxFrequency)),
-            Ppm = _ppm,
+            Ppm = GetEffectivePpm(),
             GainAuto = _gainAuto,
             GainTenthDb = _gainTenthDb,
             GainStages = new Dictionary<string, int>(_gainStageTenthDb, StringComparer.OrdinalIgnoreCase),
+            CustomGainTableTenthDb = _rtlGainTable.Count > 0 ? _rtlGainTable.ToArray() : null,
+            R82xxGainDistribution = _r82xxGainDistribution,
             RtlAgc = _rtlAgc,
             RtlAgcThreshold = _rtlAgcThreshold,
             RtlAgcAttack = _rtlAgcAttack,
@@ -3432,6 +3881,7 @@ public partial class MainWindow : Window
             UpconverterEnabled = _upconverterEnabled,
             UpconverterLoHz = _upconverterLoHz,
             UpconverterMode = _upconverterMode,
+            StreamArgs = new Dictionary<string, string>(_soapyStreamArgs, StringComparer.OrdinalIgnoreCase),
             SwapIq = _swapIq,
             DcOffsetMode = _dcOffsetMode,
             DcOffsetManualI = _dcOffsetManualI,
@@ -3465,6 +3915,14 @@ public partial class MainWindow : Window
             NotchFrequencyHz = _notchFrequencyHz,
             AutoNotchEnabled = _autoNotchEnabled,
             AutoNotchLevel = _autoNotchLevel,
+            SpectralNrEnabled = _spectralNrEnabled,
+            SpectralNrMode = _spectralNrMode,
+            SpectralNrStrength = _spectralNrStrength,
+            AdaptiveFilterEnabled = _adaptiveFilterEnabled,
+            AdaptiveFilterMode = _adaptiveFilterMode,
+            AdaptiveFilterStrength = _adaptiveFilterStrength,
+            EqualizerEnabled = _equalizerEnabled,
+            EqualizerGains = AudioEqualizerPolicy.FormatGains(_equalizerGains),
             Mode = _currentMode,
             BandwidthHz = _currentBandwidth,
             SquelchDb = _squelch,
@@ -3499,14 +3957,21 @@ public partial class MainWindow : Window
         _currentCenter = status.CenterFrequency;
         _currentVfo = status.VfoFrequency;
         _tunerGains = status.TunerGainsTenthDb;
+        _builtInTunerGains = status.BuiltInTunerGainsTenthDb;
         _gainAuto = status.GainAuto;
         _gainTenthDb = status.GainTenthDb;
         _gainStagesSupported = status.GainStagesSupported;
         _gainStages = status.GainStages;
+        _r82xxGainStagesSupported = status.R82xxGainStagesSupported;
+        _r82xxLnaIndex = status.R82xxLnaIndex;
+        _r82xxMixerIndex = status.R82xxMixerIndex;
+        _r82xxVgaIndex = status.R82xxVgaIndex;
         _biasTee = status.BiasTeeOn;
         _usbTransferSupported = status.UsbTransferSupported;
         _activeUsbBufferCount = status.UsbBufferCount;
         _activeUsbBufferSizeKb = status.UsbBufferSizeKb;
+        _activeSoapyStreamArgs = status.StreamArgs;
+        _lastAppliedPpm = status.Ppm;
         _tunerFilterBandwidthSupported = status.TunerFilterBandwidthSupported;
         _tunerFilterBandwidth = TunerFilterBandwidthPolicy.Normalize(status.TunerFilterBandwidth);
         _swapIq = status.SwapIq;
@@ -3550,6 +4015,8 @@ public partial class MainWindow : Window
         _compressorRatio = status.CompressorRatio;
         _compressorAttackMs = status.CompressorAttackMs;
         _compressorReleaseMs = status.CompressorReleaseMs;
+        _equalizerEnabled = status.EqualizerEnabled;
+        _equalizerGains = AudioEqualizerPolicy.NormalizeGains(status.EqualizerGains);
         _offsetTuningEnabled = status.OffsetTuningEnabled;
         _offsetTuningHz = status.OffsetTuningHz;
         _upconverterSupported = status.UpconverterSupported;
@@ -3614,6 +4081,9 @@ public partial class MainWindow : Window
         CompressorAttackSlider.Value = Math.Clamp(_compressorAttackMs, CompressorAttackSlider.Minimum, CompressorAttackSlider.Maximum);
         CompressorReleaseSlider.Value = Math.Clamp(_compressorReleaseMs, CompressorReleaseSlider.Minimum, CompressorReleaseSlider.Maximum);
         UpdateCompressorUi();
+        EqualizerSwitch.IsChecked = _equalizerEnabled;
+        SetEqualizerSliders();
+        UpdateEqualizerUi();
         OffsetTuningSwitch.IsChecked = _offsetTuningEnabled;
         OffsetTuningSlider.Value = Math.Clamp(_offsetTuningHz / 1000.0, OffsetTuningSlider.Minimum, OffsetTuningSlider.Maximum);
         SwapIqSwitch.IsChecked = _swapIq;
@@ -3655,6 +4125,8 @@ public partial class MainWindow : Window
         _initializing = false;
         UpdateRtlAgcTuningUi();
         UpdateUsbBufferUi();
+        UpdateSoapyStreamArgsUi();
+        UpdateGainTableUi();
         UpdateTunerFilterBandwidthUi();
         UpdateUpconverterUi();
         UpdateIqImbalanceUi();
@@ -3668,9 +4140,13 @@ public partial class MainWindow : Window
 
         DevicePillText.Text = device.DisplayName;
         TunerBadgeText.Text = ShortTunerName(status.TunerName);
-        TunerInfoText.Text = $"Tuner: {status.TunerName} · {status.TunerGainsTenthDb.Length} gain steps";
+        var gainStepText = _rtlGainTable.Count > 0
+            ? $"{status.TunerGainsTenthDb.Length} custom gain steps"
+            : $"{status.TunerGainsTenthDb.Length} gain steps";
+        TunerInfoText.Text = $"Tuner: {status.TunerName} · {gainStepText}";
         UpdateGainUi();
         UpdateGainStageUi();
+        UpdateGainTableUi();
         UpdateSsbPassbandUi();
         UpdateCwUi();
         UpdateFmStereoUi();
@@ -3686,6 +4162,10 @@ public partial class MainWindow : Window
             _audioErrorShown = true;
             ShowToast($"Audio output unavailable: {status.AudioError}", error: true);
         }
+        else if (_audioExclusiveMode && status.AudioExclusiveFallback)
+        {
+            ShowToast("WASAPI exclusive mode unavailable · using shared output", error: true);
+        }
         else if (status.SampleRateFallback)
         {
             ShowToast($"{status.RequestedSampleRate / 1e6:F3} MS/s not supported · using {status.ActualSampleRate / 1e6:F3} MS/s");
@@ -3698,6 +4178,7 @@ public partial class MainWindow : Window
 
     private void StopReceiver(bool showToast = false)
     {
+        var wasPlayback = _iqPlaybackActive;
         StopScan(found: false);
 
         string? savedPath = null;
@@ -3707,12 +4188,24 @@ public partial class MainWindow : Window
             _recording = false;
         }
 
+        string? savedIqPath = null;
+        if (_iqRecording)
+        {
+            savedIqPath = _engine.StopIqRecording();
+            _iqRecording = false;
+            if (savedIqPath != null) _lastIqRecordPath = savedIqPath;
+        }
+
+        _scheduledRecordingActive = false;
         _engine.Stop();
         _running = false;
+        _iqPlaybackActive = false;
+        _iqPlaybackPath = null;
         _gpioSupported = false;
         _gpioBanks = Array.Empty<SdrGpioBank>();
         _gpioLastAppliedSignature = string.Empty;
         _gpioAutoErrorShown = false;
+        _activeSoapyStreamArgs = Array.Empty<string>();
         _rdsState = RdsState.Empty;
         UpdateRdsUi();
         _cwDecoderWindow?.ClearDecodedText();
@@ -3725,12 +4218,29 @@ public partial class MainWindow : Window
         System.Windows.Automation.AutomationProperties.SetName(RecordToggle, RecordLabel.Text);
         RecordDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "RedBrush");
         RecordStatusText.Text = savedPath != null ? $"Saved {Path.GetFileName(savedPath)}" : "Ready to record";
+        UpdateIqUi();
+        if (savedIqPath != null)
+        {
+            IqStatusText.Text = $"Saved {Path.GetFileName(savedIqPath)}";
+        }
+        else if (!wasPlayback)
+        {
+            IqStatusText.Text = _lastIqRecordPath != null ? $"Saved {Path.GetFileName(_lastIqRecordPath)}" : "Ready to record IQ";
+        }
 
         UpdateUiState();
 
         if (savedPath != null)
         {
             ShowToast($"Saved {Path.GetFileName(savedPath)}");
+        }
+        else if (savedIqPath != null)
+        {
+            ShowToast($"Saved IQ {Path.GetFileName(savedIqPath)}");
+        }
+        else if (wasPlayback)
+        {
+            ShowToast("IQ playback stopped");
         }
         else if (showToast)
         {
@@ -3752,21 +4262,25 @@ public partial class MainWindow : Window
         var text = (Brush)FindResource("TextBrush");
         var bg = (Brush)FindResource("BgBrush");
 
-        LiveStatusText.Text = _running ? "LIVE" : "STOPPED";
+        LiveStatusText.Text = _iqPlaybackActive ? "IQ PLAYBACK" : (_running ? "LIVE" : "STOPPED");
         LiveStatusText.Foreground = _running ? green : muted;
         StatusDot.Fill = _running ? green : muted;
-        StartStopLabel.Text = _running ? "Stop Receiver" : "Start Receiver";
+        StartStopLabel.Text = _iqPlaybackActive ? "Stop Playback" : (_running ? "Stop Receiver" : "Start Receiver");
         System.Windows.Automation.AutomationProperties.SetName(StartStopButton, StartStopLabel.Text);
         StartStopButton.Style = (Style)FindResource(_running ? "DangerButton" : "PrimaryButton");
         StartStopIcon.Data = Geometry.Parse(_running ? "M 0,0 L 10,0 L 10,10 L 0,10 Z" : "M 0,0 L 9,5.5 L 0,11 Z");
         StartStopIcon.Fill = _running ? text : bg;
         Display.IsLive = _running;
-        ScanToggle.IsEnabled = _running;
+        ScanToggle.IsEnabled = _running && !_iqPlaybackActive;
         RecordToggle.IsEnabled = _running;
         AutoTuneButton.IsEnabled = _running;
         UpdateAutoModeUi();
         UpdateSensorsUi();
         UpdateGpioUi();
+        UpdateSoapyStreamArgsUi();
+        UpdateGainTableUi();
+        UpdateIqUi();
+        UpdateAudioOutputUi();
 
         if (!_running)
         {
@@ -3813,6 +4327,7 @@ public partial class MainWindow : Window
         CenterReadout.Text = $"CENTER {FormatFrequencySpaced(center)} MHz";
         Display.CenterFrequency = center;
         Display.VfoFrequency = vfo;
+        UpdatePpmLabel();
         UpdateSpectrumInfo();
         UpdateMiniView();
     }
@@ -3851,18 +4366,106 @@ public partial class MainWindow : Window
         Display.ResetZoom();
     }
 
+    private void RefreshZoomPresetCombo(int selectIndex = -1)
+    {
+        _updatingZoomPresets = true;
+        ZoomPresetCombo.Items.Clear();
+        foreach (var preset in _zoomPresets)
+        {
+            ZoomPresetCombo.Items.Add(preset.Name);
+        }
+
+        ZoomPresetCombo.SelectedIndex = selectIndex >= 0 && selectIndex < _zoomPresets.Count ? selectIndex : -1;
+        _updatingZoomPresets = false;
+    }
+
+    private void ZoomPresetCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing || _updatingZoomPresets) return;
+        var index = ZoomPresetCombo.SelectedIndex;
+        if (index < 0 || index >= _zoomPresets.Count) return;
+        var preset = _zoomPresets[index];
+        Display.SetViewPreset(preset.CenterFrequencyHz, preset.SpanHz);
+        UpdateSpectrumInfo();
+        ShowToast($"Recalled {preset.DetailText}");
+    }
+
+    private void SaveZoomPresetButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_zoomPresets.Count >= PanadapterZoomPresetStore.MaxPresets)
+        {
+            ShowToast($"Zoom preset limit reached ({PanadapterZoomPresetStore.MaxPresets})", error: true);
+            return;
+        }
+
+        var preset = new PanadapterZoomPreset(
+            PanadapterZoomPresetStore.NextName(_zoomPresets),
+            Display.ViewCenterFrequency,
+            Display.ViewSpanHz,
+            Display.ZoomFactor);
+        _zoomPresets.Add(preset);
+        RefreshZoomPresetCombo(_zoomPresets.Count - 1);
+        ShowToast($"Saved {preset.DetailText}");
+    }
+
+    private void DeleteZoomPresetButton_Click(object sender, RoutedEventArgs e)
+    {
+        var index = ZoomPresetCombo.SelectedIndex;
+        if (index < 0 || index >= _zoomPresets.Count)
+        {
+            ShowToast("Select a zoom preset to delete", error: true);
+            return;
+        }
+
+        var removed = _zoomPresets[index];
+        _zoomPresets.RemoveAt(index);
+        RefreshZoomPresetCombo();
+        ShowToast($"Deleted {removed.Name}");
+    }
+
+    private void ExportImageButton_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var folder = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+                "AetherSDR",
+                SpectrumExportPolicy.FolderName);
+            Directory.CreateDirectory(folder);
+            var path = SpectrumExportPolicy.EnsureUniquePath(folder, DateTime.Now);
+            var width = Math.Max(1, (int)Math.Round(Display.ActualWidth));
+            var height = Math.Max(1, (int)Math.Round(Display.ActualHeight));
+            var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+            bitmap.Render(Display);
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(bitmap));
+            using (var stream = File.Create(path))
+            {
+                encoder.Save(stream);
+            }
+
+            ShowToast($"Saved {Path.GetFileName(path)}");
+        }
+        catch (Exception ex)
+        {
+            ShowToast($"Image export failed: {ex.Message}", error: true);
+        }
+    }
+
     private void ClearSpectrumHistory()
     {
         Array.Fill(_displaySpectrum, -110f);
-        Array.Fill(_peakSpectrum, -110f);
         _lastSpectrumVersion = -1;
         _lastCenterFrequency = _currentCenter;
+        _displayFftSize = _fftSize;
         Display.ClearWaterfall();
-        Display.UpdateFrame(_displaySpectrum, _peakSpectrum);
+        Display.ClearTraces();
+        Display.UpdateFrame(_displaySpectrum, _fftSize);
     }
 
     private void UiTimer_Tick(object? sender, EventArgs e)
     {
+        UpdateRecordSchedule(DateTime.Now);
         if (!_running)
         {
             return;
@@ -3872,9 +4475,16 @@ public partial class MainWindow : Window
         if (!status.IsRunning)
         {
             var error = status.LastError;
+            var wasIqPlayback = _iqPlaybackActive;
+            var playbackFinished = status.IqPlaybackFinished;
+            var playbackPath = status.IqPlaybackPath;
             _engine.Stop();
             _running = false;
             _recording = false;
+            _iqRecording = false;
+            _iqPlaybackActive = false;
+            _iqPlaybackPath = null;
+            _scheduledRecordingActive = false;
             _initializing = true;
             RecordToggle.IsChecked = false;
             _initializing = false;
@@ -3883,9 +4493,22 @@ public partial class MainWindow : Window
             RecordDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "RedBrush");
             RecordStatusText.Text = "Ready to record";
             UpdateUiState();
+            if (wasIqPlayback && playbackFinished)
+            {
+                IqStatusText.Text = $"Finished {Path.GetFileName(playbackPath ?? "IQ file")}";
+            }
+            else if (wasIqPlayback)
+            {
+                IqStatusText.Text = "Ready to record IQ";
+            }
+
             if (!string.IsNullOrEmpty(error))
             {
                 ShowToast(error, error: true);
+            }
+            else if (wasIqPlayback && playbackFinished)
+            {
+                ShowToast($"IQ playback finished · {Path.GetFileName(playbackPath ?? "IQ file")}");
             }
 
             return;
@@ -3903,6 +4526,7 @@ public partial class MainWindow : Window
         _lastTunerShort = ShortTunerName(status.TunerName);
         _lastAudioAvailable = status.AudioAvailable;
         _lastDroppedBytes = status.DroppedBytes;
+        UpdateAudioOutputUi(status);
         Display.SampleRate = _actualSampleRate;
 
         var hardwareCenterChanged = Math.Abs(status.HardwareCenterFrequency - _hardwareCenterFrequency) > 1.0;
@@ -3926,6 +4550,12 @@ public partial class MainWindow : Window
             UpdateGpioUi();
         }
 
+        if (!SoapyStreamArgsPolicy.AreEqual(_activeSoapyStreamArgs, status.StreamArgs))
+        {
+            _activeSoapyStreamArgs = status.StreamArgs;
+            UpdateSoapyStreamArgsUi();
+        }
+
         var centerChanged = Math.Abs(status.CenterFrequency - _currentCenter) > 1.0;
         var vfoChanged = Math.Abs(status.VfoFrequency - _currentVfo) > 1.0;
         if (centerChanged) _currentCenter = status.CenterFrequency;
@@ -3937,6 +4567,7 @@ public partial class MainWindow : Window
         if (vfoChanged)
         {
             UpdateFmStereoUi();
+            ApplyEffectivePpm();
             ApplyBandGpio();
             UpdateGpioSummary();
         }
@@ -3967,9 +4598,41 @@ public partial class MainWindow : Window
             ShowToast($"Audio output unavailable: {status.AudioError}", error: true);
         }
 
-        if (_recording)
+        if (_recording && !status.Recording)
         {
-            RecordStatusText.Text = $"Recording {FormatTime(status.RecordSeconds)}";
+            _recording = false;
+            _scheduledRecordingActive = false;
+            _initializing = true;
+            RecordToggle.IsChecked = false;
+            _initializing = false;
+            RecordLabel.Text = "Record";
+            System.Windows.Automation.AutomationProperties.SetName(RecordToggle, RecordLabel.Text);
+            RecordDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "RedBrush");
+            RecordStatusText.Text = "Ready to record";
+            UpdateRecordScheduleUi(DateTime.Now);
+        }
+        else if (_recording)
+        {
+            var partText = status.RecordSegmentIndex > 1 ? $" · part {status.RecordSegmentIndex}" : string.Empty;
+            RecordStatusText.Text = $"Recording {FormatTime(status.RecordSeconds)}{partText}";
+        }
+
+        if (_iqRecording && !status.IqRecording)
+        {
+            _iqRecording = false;
+            UpdateIqUi();
+            IqStatusText.Text = "Ready to record IQ";
+        }
+        else if (_iqRecording)
+        {
+            var iqName = status.IqRecordPath != null ? Path.GetFileName(status.IqRecordPath) : "IQ file";
+            IqStatusText.Text = $"Recording IQ {IqRecordingPolicy.FormatDuration(status.IqRecordSeconds)} · {IqRecordingPolicy.FormatSampleRate((int)status.ActualSampleRate)} · {IqRecordingPolicy.FormatBytes(status.IqRecordBytes)} · {iqName}";
+        }
+
+        if (_iqPlaybackActive && status.IqPlaybackActive)
+        {
+            var iqName = status.IqPlaybackPath != null ? Path.GetFileName(status.IqPlaybackPath) : "IQ file";
+            IqStatusText.Text = $"Playing {iqName} · {IqRecordingPolicy.FormatDuration(status.IqPlaybackSeconds)} / {IqRecordingPolicy.FormatDuration(status.IqPlaybackTotalSeconds)} · {IqRecordingPolicy.FormatSampleRate((int)status.ActualSampleRate)} · {IqRecordingPolicy.FormatFrequencyMHz(status.VfoFrequency)}";
         }
 
         var now = DateTime.UtcNow;
@@ -3979,27 +4642,33 @@ public partial class MainWindow : Window
             UpdateStatusTexts();
         }
 
-        if (_engine.TryGetSpectrum(_spectrumScratch, out var version) && version != _lastSpectrumVersion)
+        if (_engine.TryGetSpectrum(_spectrumScratch, out var version, out var currentFftSize) && version != _lastSpectrumVersion)
         {
             _lastSpectrumVersion = version;
+            if (currentFftSize != _displayFftSize)
+            {
+                _displayFftSize = currentFftSize;
+                Array.Fill(_displaySpectrum, -110f);
+                Display.ClearWaterfall();
+                Display.ClearTraces();
+            }
+
             if (_lastCenterFrequency < 0 || Math.Abs(_currentCenter - _lastCenterFrequency) > 1.0)
             {
                 Array.Fill(_displaySpectrum, -110f);
-                Array.Fill(_peakSpectrum, -110f);
                 _lastCenterFrequency = _currentCenter;
                 Display.ClearWaterfall();
+                Display.ClearTraces();
             }
 
-            for (var i = 0; i < SdrEngine.FftSize; i++)
+            for (var i = 0; i < currentFftSize; i++)
             {
-                _displaySpectrum[i] = _displaySpectrum[i] * 0.55f + _spectrumScratch[i] * 0.45f;
-                var decayed = _peakSpectrum[i] - 0.08f;
-                _peakSpectrum[i] = Math.Max(_displaySpectrum[i], Math.Max(-110f, decayed));
+                _displaySpectrum[i] = _spectrumScratch[i];
             }
 
-            Display.UpdateFrame(_displaySpectrum, _peakSpectrum);
+            Display.UpdateFrame(_displaySpectrum, currentFftSize);
             if (_scanAutoThreshold) UpdateAutoThresholdEstimate();
-            if (_autoNoiseFloorEnabled) UpdateAutoNoiseFloor();
+            if (_autoNoiseFloorEnabled || _noiseFloorLineEnabled) UpdateAutoNoiseFloor();
         }
 
         if (_scanning)
@@ -4129,6 +4798,7 @@ public partial class MainWindow : Window
         _currentCenter = clamped;
         _currentVfo = clamped;
         _engine.TuneTo(clamped);
+        ApplyEffectivePpm();
         ApplyBandGpio();
         UpdateGpioSummary();
         UpdateFrequencyReadouts(_currentCenter, _currentVfo);
@@ -4150,6 +4820,7 @@ public partial class MainWindow : Window
 
         _currentVfo = clamped;
         _engine.SetVfoFrequency(clamped);
+        ApplyEffectivePpm();
         ApplyBandGpio();
         UpdateGpioSummary();
         UpdateFrequencyReadouts(_currentCenter, _currentVfo);
@@ -5141,6 +5812,140 @@ public partial class MainWindow : Window
         ApplyDisplayAppearance();
     }
 
+    private void DisplayTraceSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_initializing || _updatingAutoNoiseFloor) return;
+        ApplyDisplayAppearance();
+    }
+
+    private void WaterfallPaletteCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing) return;
+        ApplyDisplayAppearance();
+    }
+
+    private void TraceModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing) return;
+        ApplyDisplayAppearance();
+    }
+
+    private void GridStyleCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing) return;
+        ApplyDisplayAppearance();
+    }
+
+    private void ClearTracesButton_Click(object sender, RoutedEventArgs e)
+    {
+        Display.ClearTraces();
+        ShowToast("Spectrum traces cleared");
+    }
+
+    private WaterfallPalettePreset GetSelectedWaterfallPalette()
+    {
+        var tag = (WaterfallPaletteCombo.SelectedItem as ComboBoxItem)?.Tag as string;
+        return tag switch
+        {
+            "Inferno" => WaterfallPalettePreset.Inferno,
+            "Plasma" => WaterfallPalettePreset.Plasma,
+            "Viridis" => WaterfallPalettePreset.Viridis,
+            "Ocean" => WaterfallPalettePreset.Ocean,
+            "Fire" => WaterfallPalettePreset.Fire,
+            "Grayscale" => WaterfallPalettePreset.Grayscale,
+            "Classic" => WaterfallPalettePreset.Classic,
+            _ => WaterfallPalettePreset.Magma,
+        };
+    }
+
+    private static int PaletteIndex(WaterfallPalettePreset preset) => preset switch
+    {
+        WaterfallPalettePreset.Inferno => 1,
+        WaterfallPalettePreset.Plasma => 2,
+        WaterfallPalettePreset.Viridis => 3,
+        WaterfallPalettePreset.Ocean => 4,
+        WaterfallPalettePreset.Fire => 5,
+        WaterfallPalettePreset.Grayscale => 6,
+        WaterfallPalettePreset.Classic => 7,
+        _ => 0,
+    };
+
+    private SpectrumTraceMode GetSelectedTraceMode()
+    {
+        var tag = (TraceModeCombo.SelectedItem as ComboBoxItem)?.Tag as string;
+        return tag switch
+        {
+            "MaxHold" => SpectrumTraceMode.MaxHold,
+            "Average" => SpectrumTraceMode.Average,
+            "MinMaxHold" => SpectrumTraceMode.MinMaxHold,
+            _ => SpectrumTraceMode.Live,
+        };
+    }
+
+    private static int TraceModeIndex(SpectrumTraceMode mode) => mode switch
+    {
+        SpectrumTraceMode.MaxHold => 1,
+        SpectrumTraceMode.Average => 2,
+        SpectrumTraceMode.MinMaxHold => 3,
+        _ => 0,
+    };
+
+    private SpectrumGridDensity GetSelectedGridDensity()
+    {
+        var tag = (GridDensityCombo.SelectedItem as ComboBoxItem)?.Tag as string;
+        return tag switch
+        {
+            "Sparse" => SpectrumGridDensity.Sparse,
+            "Dense" => SpectrumGridDensity.Dense,
+            _ => SpectrumGridDensity.Standard,
+        };
+    }
+
+    private static int GridDensityIndex(SpectrumGridDensity density) => density switch
+    {
+        SpectrumGridDensity.Sparse => 0,
+        SpectrumGridDensity.Dense => 2,
+        _ => 1,
+    };
+
+    private SpectrumFrequencyUnit GetSelectedFrequencyUnit()
+    {
+        var tag = (FrequencyUnitCombo.SelectedItem as ComboBoxItem)?.Tag as string;
+        return tag switch
+        {
+            "MHz" => SpectrumFrequencyUnit.MHz,
+            "kHz" => SpectrumFrequencyUnit.kHz,
+            "Hz" => SpectrumFrequencyUnit.Hz,
+            _ => SpectrumFrequencyUnit.Auto,
+        };
+    }
+
+    private static int FrequencyUnitIndex(SpectrumFrequencyUnit unit) => unit switch
+    {
+        SpectrumFrequencyUnit.MHz => 1,
+        SpectrumFrequencyUnit.kHz => 2,
+        SpectrumFrequencyUnit.Hz => 3,
+        _ => 0,
+    };
+
+    private SpectrumLabelFormat GetSelectedLabelFormat()
+    {
+        var tag = (LabelFormatCombo.SelectedItem as ComboBoxItem)?.Tag as string;
+        return tag switch
+        {
+            "Compact" => SpectrumLabelFormat.Compact,
+            "Detailed" => SpectrumLabelFormat.Detailed,
+            _ => SpectrumLabelFormat.Standard,
+        };
+    }
+
+    private static int LabelFormatIndex(SpectrumLabelFormat format) => format switch
+    {
+        SpectrumLabelFormat.Compact => 1,
+        SpectrumLabelFormat.Detailed => 2,
+        _ => 0,
+    };
+
     private void ApplyDisplayAppearance()
     {
         SpectrumHueValue.Text = $"{SpectrumHueSlider.Value:0}°";
@@ -5151,11 +5956,99 @@ public partial class MainWindow : Window
         WaterfallContrastValue.Text = $"{WaterfallContrastSlider.Value:0.00}×";
         WaterfallBrightnessValue.Text = FormatSignedPercent(WaterfallBrightnessSlider.Value);
         WaterfallSensitivityValue.Text = $"{WaterfallSensitivitySlider.Value:0} dB";
+        WaterfallGammaValue.Text = SpectrumDisplayPolicy.FormatGamma(WaterfallGammaSlider.Value);
+        WaterfallSpeedValue.Text = SpectrumDisplayPolicy.FormatRowsPerSecond(WaterfallSpeedSlider.Value);
+        WaterfallHistoryValue.Text = SpectrumDisplayPolicy.FormatHistoryRows((int)Math.Round(WaterfallHistorySlider.Value));
+        PeakDecayValue.Text = SpectrumDisplayPolicy.FormatPeakDecay(PeakDecaySlider.Value);
+        SpectrumSmoothingValue.Text = SpectrumDisplayPolicy.FormatSmoothing(SpectrumSmoothingSlider.Value);
+        TraceThicknessValue.Text = SpectrumDisplayPolicy.FormatTraceThickness(TraceThicknessSlider.Value);
 
         Display.SetSpectrumAppearance(SpectrumHueSlider.Value, SpectrumContrastSlider.Value, SpectrumBrightnessSlider.Value);
         Display.SetSpectrumSensitivity(SpectrumSensitivitySlider.Value);
-        Display.SetWaterfallAppearance(WaterfallHueSlider.Value, WaterfallContrastSlider.Value, WaterfallBrightnessSlider.Value);
+        Display.SetSpectrumSmoothing(SpectrumSmoothingSlider.Value);
+        Display.SetTraceThickness(TraceThicknessSlider.Value);
+        Display.SetGridStyle(GetSelectedGridDensity(), GetSelectedFrequencyUnit(), GetSelectedLabelFormat());
+        Display.SetNoiseFloorLine(_noiseFloorLineEnabled && _noiseFloorTracker.HasEstimate, _noiseFloorTracker.NoiseFloorDb);
+        Display.SetWaterfallAppearance(
+            WaterfallHueSlider.Value,
+            WaterfallContrastSlider.Value,
+            WaterfallBrightnessSlider.Value,
+            GetSelectedWaterfallPalette(),
+            WaterfallGammaSlider.Value);
         Display.SetWaterfallSensitivity(WaterfallSensitivitySlider.Value);
+        Display.SetWaterfallSpeed(
+            WaterfallSpeedSlider.Value,
+            (int)Math.Round(WaterfallHistorySlider.Value));
+        Display.SetTraceSettings(GetSelectedTraceMode(), PeakDecaySlider.Value);
+    }
+
+    private void FftWindowCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing) return;
+        var tag = (FftWindowCombo.SelectedItem as ComboBoxItem)?.Tag as string;
+        _fftWindow = tag switch
+        {
+            "BlackmanHarris" => FftWindow.BlackmanHarris,
+            "FlatTop" => FftWindow.FlatTop,
+            "Hamming" => FftWindow.Hamming,
+            "Rectangular" => FftWindow.Rectangular,
+            _ => FftWindow.Hann,
+        };
+        ApplyFftSettings(showToast: true);
+    }
+
+    private void FftSizeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing) return;
+        var tag = (FftSizeCombo.SelectedItem as ComboBoxItem)?.Tag as string;
+        if (!int.TryParse(tag, NumberStyles.Integer, CultureInfo.InvariantCulture, out var size)) return;
+        _fftSize = FftPolicy.NormalizeSize(size);
+        ApplyFftSettings(showToast: true);
+    }
+
+    private void FftAveragingCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing) return;
+        var tag = (FftAveragingCombo.SelectedItem as ComboBoxItem)?.Tag as string;
+        if (!int.TryParse(tag, NumberStyles.Integer, CultureInfo.InvariantCulture, out var averaging)) return;
+        _fftAveraging = FftPolicy.NormalizeAveraging(averaging);
+        ApplyFftSettings(showToast: true);
+    }
+
+    private void FftOverlapCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing) return;
+        var tag = (FftOverlapCombo.SelectedItem as ComboBoxItem)?.Tag as string;
+        if (!int.TryParse(tag, NumberStyles.Integer, CultureInfo.InvariantCulture, out var overlap)) return;
+        _fftOverlapPercent = FftPolicy.NormalizeOverlapPercent(overlap);
+        ApplyFftSettings(showToast: true);
+    }
+
+    private void ApplyFftSettings(bool showToast)
+    {
+        _engine.SetFftSettings(_fftSize, _fftWindow, _fftAveraging, _fftOverlapPercent);
+        if (_fftSize != _displayFftSize)
+        {
+            _displayFftSize = _fftSize;
+            ClearSpectrumHistory();
+        }
+
+        UpdateFftUi();
+        UpdateStatusTexts();
+        SaveSettings();
+        if (showToast)
+        {
+            ShowToast(FftPolicy.FormatSummary(_fftSize, _fftWindow, _fftAveraging, _fftOverlapPercent));
+        }
+    }
+
+    private void UpdateFftUi()
+    {
+        if (FftSettingsHint == null) return;
+        var text = FftPolicy.FormatSummary(_fftSize, _fftWindow, _fftAveraging, _fftOverlapPercent);
+        if (_fftSettingsHintText == text) return;
+        _fftSettingsHintText = text;
+        FftSettingsHint.Text = text;
     }
 
     private void ResetDisplayButton_Click(object sender, RoutedEventArgs e)
@@ -5169,12 +6062,26 @@ public partial class MainWindow : Window
         WaterfallContrastSlider.Value = 1;
         WaterfallBrightnessSlider.Value = 0;
         WaterfallSensitivitySlider.Value = -100;
+        WaterfallPaletteCombo.SelectedIndex = 0;
+        WaterfallGammaSlider.Value = SpectrumDisplayPolicy.DefaultGamma;
+        WaterfallSpeedSlider.Value = SpectrumDisplayPolicy.DefaultRowsPerSecond;
+        WaterfallHistorySlider.Value = SpectrumDisplayPolicy.DefaultHistoryRows;
+        TraceModeCombo.SelectedIndex = 0;
+        PeakDecaySlider.Value = SpectrumDisplayPolicy.DefaultPeakDecayDbPerSecond;
+        SpectrumSmoothingSlider.Value = SpectrumDisplayPolicy.DefaultSmoothing;
+        GridDensityCombo.SelectedIndex = 1;
+        FrequencyUnitCombo.SelectedIndex = 0;
+        LabelFormatCombo.SelectedIndex = 0;
+        TraceThicknessSlider.Value = SpectrumDisplayPolicy.DefaultTraceThickness;
+        _noiseFloorLineEnabled = true;
+        NoiseFloorLineSwitch.IsChecked = true;
         _autoNoiseFloorEnabled = false;
         AutoNoiseFloorSwitch.IsChecked = false;
         _noiseFloorTracker.Reset();
         _initializing = false;
         UpdateAutoNoiseFloorUi();
         ApplyDisplayAppearance();
+        Display.ClearTraces();
         ShowToast("Display appearance reset");
     }
 
@@ -5190,17 +6097,51 @@ public partial class MainWindow : Window
         }
         else
         {
-            UpdateAutoNoiseFloorUi();
+            if (_lastSpectrumVersion >= 0) UpdateAutoNoiseFloor();
+            else UpdateAutoNoiseFloorUi();
         }
 
         ShowToast(_autoNoiseFloorEnabled ? "Auto noise floor enabled" : "Auto noise floor disabled");
     }
 
+    private void NoiseFloorLineSwitch_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        _noiseFloorLineEnabled = NoiseFloorLineSwitch.IsChecked == true;
+        if (_noiseFloorLineEnabled)
+        {
+            _noiseFloorTracker.Reset();
+            if (_lastSpectrumVersion >= 0) UpdateAutoNoiseFloor();
+            else
+            {
+                Display.SetNoiseFloorLine(false, 0);
+                UpdateAutoNoiseFloorUi();
+            }
+        }
+        else
+        {
+            Display.SetNoiseFloorLine(false, 0);
+            UpdateAutoNoiseFloorUi();
+        }
+
+        ShowToast(_noiseFloorLineEnabled ? "Noise floor line enabled" : "Noise floor line disabled");
+    }
+
     private void UpdateAutoNoiseFloor()
     {
-        if (!_autoNoiseFloorEnabled || _lastSpectrumVersion < 0) return;
-        var changed = _noiseFloorTracker.Update(_displaySpectrum);
-        if (changed && _noiseFloorTracker.HasEstimate)
+        if (_lastSpectrumVersion < 0) return;
+        if (!_autoNoiseFloorEnabled && !_noiseFloorLineEnabled)
+        {
+            Display.SetNoiseFloorLine(false, 0);
+            UpdateAutoNoiseFloorUi();
+            return;
+        }
+
+        var changed = _noiseFloorTracker.Update(_displaySpectrum.AsSpan(0, Math.Min(_displayFftSize, _displaySpectrum.Length)));
+        Display.SetNoiseFloorLine(
+            _noiseFloorLineEnabled && _noiseFloorTracker.HasEstimate,
+            _noiseFloorTracker.HasEstimate ? _noiseFloorTracker.NoiseFloorDb : 0);
+        if (changed && _autoNoiseFloorEnabled && _noiseFloorTracker.HasEstimate)
         {
             var reference = _noiseFloorTracker.ReferenceFloorDb;
             _updatingAutoNoiseFloor = true;
@@ -5221,11 +6162,15 @@ public partial class MainWindow : Window
             : _noiseFloorTracker.HasEstimate
                 ? $"{_noiseFloorTracker.NoiseFloorDb:0.0} dBFS"
                 : "Tracking…";
-        AutoNoiseFloorHint.Text = !_autoNoiseFloorEnabled
-            ? "Tracks noise floor and adjusts display reference"
-            : _noiseFloorTracker.HasEstimate
+        AutoNoiseFloorHint.Text = _autoNoiseFloorEnabled
+            ? _noiseFloorTracker.HasEstimate
                 ? $"Noise floor {_noiseFloorTracker.NoiseFloorDb:0.0} dBFS · reference {_noiseFloorTracker.ReferenceFloorDb:0} dB"
-                : "Waiting for spectrum…";
+                : "Waiting for spectrum…"
+            : _noiseFloorLineEnabled
+                ? _noiseFloorTracker.HasEstimate
+                    ? $"Noise floor line {_noiseFloorTracker.NoiseFloorDb:0.0} dBFS"
+                    : "Noise floor line waiting for spectrum…"
+                : "Tracks noise floor and adjusts display reference";
         SpectrumSensitivitySlider.IsEnabled = !_autoNoiseFloorEnabled;
         WaterfallSensitivitySlider.IsEnabled = !_autoNoiseFloorEnabled;
     }
@@ -5265,6 +6210,83 @@ public partial class MainWindow : Window
         }
     }
 
+    private Slider[] GetEqualizerSliders() => new[]
+    {
+        EqualizerSlider31, EqualizerSlider62, EqualizerSlider125, EqualizerSlider250, EqualizerSlider500,
+        EqualizerSlider1000, EqualizerSlider2000, EqualizerSlider4000, EqualizerSlider8000, EqualizerSlider16000,
+    };
+
+    private TextBlock[] GetEqualizerGainLabels() => new[]
+    {
+        EqualizerGain31, EqualizerGain62, EqualizerGain125, EqualizerGain250, EqualizerGain500,
+        EqualizerGain1000, EqualizerGain2000, EqualizerGain4000, EqualizerGain8000, EqualizerGain16000,
+    };
+
+    private void SetEqualizerSliders()
+    {
+        var sliders = GetEqualizerSliders();
+        for (var i = 0; i < sliders.Length; i++)
+        {
+            var gain = i < _equalizerGains.Length ? _equalizerGains[i] : 0.0;
+            sliders[i].Value = Math.Clamp(gain, sliders[i].Minimum, sliders[i].Maximum);
+        }
+    }
+
+    private void ReadEqualizerSliders()
+    {
+        var sliders = GetEqualizerSliders();
+        for (var i = 0; i < sliders.Length; i++)
+        {
+            _equalizerGains[i] = AudioEqualizerPolicy.NormalizeGain(sliders[i].Value);
+        }
+    }
+
+    private void EqualizerSwitch_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        _equalizerEnabled = EqualizerSwitch.IsChecked == true;
+        UpdateEqualizerUi();
+        ApplyEqualizer();
+    }
+
+    private void EqualizerSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_initializing) return;
+        ReadEqualizerSliders();
+        UpdateEqualizerUi();
+        ApplyEqualizer();
+    }
+
+    private void EqualizerFlatButton_Click(object sender, RoutedEventArgs e)
+    {
+        _initializing = true;
+        _equalizerGains = AudioEqualizerPolicy.CreateFlatGains();
+        SetEqualizerSliders();
+        _initializing = false;
+        UpdateEqualizerUi();
+        ApplyEqualizer();
+    }
+
+    private void UpdateEqualizerUi()
+    {
+        var labels = GetEqualizerGainLabels();
+        for (var i = 0; i < labels.Length; i++)
+        {
+            labels[i].Text = AudioEqualizerPolicy.FormatGainValue(i < _equalizerGains.Length ? _equalizerGains[i] : 0.0);
+        }
+
+        EqualizerValue.Text = AudioEqualizerPolicy.FormatSummary(_equalizerEnabled, _equalizerGains);
+        EqualizerHint.Text = AudioEqualizerPolicy.FormatHint(_equalizerEnabled, _equalizerGains);
+    }
+
+    private void ApplyEqualizer()
+    {
+        if (_running)
+        {
+            _engine.SetEqualizer(_equalizerEnabled, _equalizerGains);
+        }
+    }
+
     private void NoiseReductionSwitch_Changed(object sender, RoutedEventArgs e)
     {
         if (_initializing) return;
@@ -5272,6 +6294,9 @@ public partial class MainWindow : Window
         _anlEnabled = AnlSwitch.IsChecked == true;
         _notchEnabled = NotchSwitch.IsChecked == true;
         _autoNotchEnabled = AutoNotchSwitch.IsChecked == true;
+        _spectralNrEnabled = SpectralNrSwitch.IsChecked == true;
+        _adaptiveFilterEnabled = AdaptiveFilterSwitch.IsChecked == true;
+        UpdateNoiseReductionLabels();
         ApplyNoiseReduction();
     }
 
@@ -5282,6 +6307,30 @@ public partial class MainWindow : Window
         _anlLevel = AnlSlider.Value;
         _notchFrequencyHz = NotchSlider.Value;
         _autoNotchLevel = AutoNotchSlider.Value;
+        _spectralNrStrength = SpectralNrSlider.Value;
+        _adaptiveFilterStrength = AdaptiveFilterSlider.Value;
+        UpdateNoiseReductionLabels();
+        ApplyNoiseReduction();
+    }
+
+    private void AdaptiveFilterModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing) return;
+        var tag = (AdaptiveFilterModeCombo.SelectedItem as ComboBoxItem)?.Tag as string;
+        _adaptiveFilterMode = tag == "Rls"
+            ? AdaptiveFilterMode.Rls
+            : AdaptiveFilterMode.Lms;
+        UpdateNoiseReductionLabels();
+        ApplyNoiseReduction();
+    }
+
+    private void SpectralNrModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing) return;
+        var tag = (SpectralNrModeCombo.SelectedItem as ComboBoxItem)?.Tag as string;
+        _spectralNrMode = tag == "SpectralSubtraction"
+            ? SpectralNoiseReductionMode.SpectralSubtraction
+            : SpectralNoiseReductionMode.Wiener;
         UpdateNoiseReductionLabels();
         ApplyNoiseReduction();
     }
@@ -5294,6 +6343,14 @@ public partial class MainWindow : Window
             ? $"{NotchSlider.Value / 1000.0:0.00} kHz"
             : $"{NotchSlider.Value:0} Hz";
         AutoNotchValue.Text = $"{AutoNotchSlider.Value:0}%";
+        SpectralNrStrengthValue.Text = $"{SpectralNrSlider.Value:0}%";
+        SpectralNrValue.Text = _spectralNrEnabled
+            ? $"{SpectralNoiseReductionPolicy.Label(_spectralNrMode)} {SpectralNrSlider.Value:0}%"
+            : "Off";
+        AdaptiveFilterStrengthValue.Text = $"{AdaptiveFilterSlider.Value:0}%";
+        AdaptiveFilterValue.Text = _adaptiveFilterEnabled
+            ? $"{AdaptiveFilterPolicy.Label(_adaptiveFilterMode)} {AdaptiveFilterSlider.Value:0}%"
+            : "Off";
     }
 
     private void ApplyNoiseReduction()
@@ -5302,6 +6359,8 @@ public partial class MainWindow : Window
         _engine.SetAnl(_anlEnabled, _anlLevel);
         _engine.SetNotch(_notchEnabled, _notchFrequencyHz);
         _engine.SetAutoNotch(_autoNotchEnabled, _autoNotchLevel);
+        _engine.SetSpectralNoiseReduction(_spectralNrEnabled, _spectralNrMode, _spectralNrStrength);
+        _engine.SetAdaptiveNoiseFilter(_adaptiveFilterEnabled, _adaptiveFilterMode, _adaptiveFilterStrength);
     }
 
     private static string FormatSignedPercent(double value)
@@ -5368,12 +6427,7 @@ public partial class MainWindow : Window
                 }
 
                 _engine.StartRecording(path);
-                _recording = true;
-                _lastRecordPath = path;
-                RecordLabel.Text = "Stop Rec";
-                System.Windows.Automation.AutomationProperties.SetName(RecordToggle, RecordLabel.Text);
-                RecordDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "RecordDotBrush");
-                RecordStatusText.Text = "Recording 00:00";
+                BeginRecordingUi(path, scheduled: false);
                 ShowToast($"Recording to {Path.GetFileName(path)}");
             }
             catch (Exception ex)
@@ -5382,18 +6436,13 @@ public partial class MainWindow : Window
                 RecordToggle.IsChecked = false;
                 _initializing = false;
                 _recording = false;
+                _scheduledRecordingActive = false;
                 ShowToast($"Could not start recording: {ex.Message}", error: true);
             }
         }
         else if (_recording)
         {
-            var path = _engine.StopRecording();
-            _recording = false;
-            _lastRecordPath = path;
-            RecordLabel.Text = "Record";
-            System.Windows.Automation.AutomationProperties.SetName(RecordToggle, RecordLabel.Text);
-            RecordDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "RedBrush");
-            RecordStatusText.Text = path != null ? $"Saved {Path.GetFileName(path)}" : "Ready to record";
+            var path = StopRecordingInternal();
             if (path != null)
             {
                 ShowToast($"Saved {Path.GetFileName(path)}");
@@ -5401,7 +6450,358 @@ public partial class MainWindow : Window
         }
     }
 
-    private static string BuildRecordingPath()
+    private void BeginRecordingUi(string path, bool scheduled)
+    {
+        _recording = true;
+        _scheduledRecordingActive = scheduled;
+        _lastRecordPath = path;
+        _initializing = true;
+        RecordToggle.IsChecked = true;
+        _initializing = false;
+        RecordLabel.Text = "Stop Rec";
+        System.Windows.Automation.AutomationProperties.SetName(RecordToggle, RecordLabel.Text);
+        RecordDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "RecordDotBrush");
+        RecordStatusText.Text = "Recording 00:00";
+    }
+
+    private string? StopRecordingInternal()
+    {
+        var path = _recording ? _engine.StopRecording() : null;
+        _recording = false;
+        _scheduledRecordingActive = false;
+        if (path != null) _lastRecordPath = path;
+        _initializing = true;
+        RecordToggle.IsChecked = false;
+        _initializing = false;
+        RecordLabel.Text = "Record";
+        System.Windows.Automation.AutomationProperties.SetName(RecordToggle, RecordLabel.Text);
+        RecordDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "RedBrush");
+        RecordStatusText.Text = path != null ? $"Saved {Path.GetFileName(path)}" : "Ready to record";
+        return path;
+    }
+
+    private void StartScheduledRecording()
+    {
+        if (!_running)
+        {
+            StartReceiver();
+            if (!_running)
+            {
+                ShowToast("Scheduled recording could not start: receiver is not running.", error: true);
+                return;
+            }
+        }
+
+        if (_recording) return;
+        try
+        {
+            var path = BuildUniqueRecordingPath();
+            _engine.StartRecording(path);
+            BeginRecordingUi(path, scheduled: true);
+            ShowToast($"Scheduled recording to {Path.GetFileName(path)}");
+        }
+        catch (Exception ex)
+        {
+            _scheduledRecordingActive = false;
+            ShowToast($"Could not start scheduled recording: {ex.Message}", error: true);
+        }
+    }
+
+    private void StopScheduledRecording()
+    {
+        if (!_recording || !_scheduledRecordingActive)
+        {
+            _scheduledRecordingActive = false;
+            return;
+        }
+
+        var path = StopRecordingInternal();
+        if (path != null)
+        {
+            ShowToast($"Scheduled recording saved {Path.GetFileName(path)}");
+        }
+    }
+
+    private void UpdateRecordSchedule(DateTime now)
+    {
+        if (_initializing || _shuttingDown || !_startupComplete) return;
+        var enabled = _recordScheduleEnabled;
+        var inWindow = enabled && RecordSchedulePolicy.IsInWindow(_recordScheduleStartMinutes, _recordScheduleStopMinutes, now);
+        var action = RecordSchedulePolicy.NextAction(
+            enabled,
+            _recordScheduleWasInWindow,
+            _scheduledRecordingActive,
+            _recording,
+            _recordScheduleStartMinutes,
+            _recordScheduleStopMinutes,
+            now);
+        _recordScheduleWasInWindow = inWindow;
+        if (action == RecordScheduleAction.Start)
+        {
+            StartScheduledRecording();
+        }
+        else if (action == RecordScheduleAction.Stop)
+        {
+            StopScheduledRecording();
+        }
+
+        UpdateRecordScheduleUi(now);
+    }
+
+    private void UpdateRecordScheduleUi(DateTime now)
+    {
+        if (RecordScheduleHint == null) return;
+        if (!string.IsNullOrEmpty(_recordScheduleError))
+        {
+            SetHintText(RecordScheduleHint, _recordScheduleError, true, ref _recordScheduleHintText, ref _recordScheduleHintIsError);
+            return;
+        }
+
+        var inWindow = _recordScheduleEnabled && RecordSchedulePolicy.IsInWindow(_recordScheduleStartMinutes, _recordScheduleStopMinutes, now);
+        var text = RecordSchedulePolicy.FormatHint(
+            _recordScheduleEnabled,
+            _recordScheduleStartMinutes,
+            _recordScheduleStopMinutes,
+            _scheduledRecordingActive,
+            inWindow,
+            _recording,
+            now);
+        SetHintText(RecordScheduleHint, text, false, ref _recordScheduleHintText, ref _recordScheduleHintIsError);
+    }
+
+    private void RecordScheduleSwitch_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        var wantEnabled = RecordScheduleSwitch.IsChecked == true;
+        if (wantEnabled)
+        {
+            if (!RecordSchedulePolicy.TryValidateTimes(RecordScheduleStartBox.Text, RecordScheduleStopBox.Text, out var start, out var stop, out var error))
+            {
+                _recordScheduleError = error;
+                _initializing = true;
+                RecordScheduleSwitch.IsChecked = false;
+                _initializing = false;
+                UpdateRecordScheduleUi(DateTime.Now);
+                ShowToast(error, error: true);
+                return;
+            }
+
+            _recordScheduleError = string.Empty;
+            _recordScheduleStartMinutes = start;
+            _recordScheduleStopMinutes = stop;
+            RecordScheduleStartBox.Text = RecordSchedulePolicy.FormatTime(start);
+            RecordScheduleStopBox.Text = RecordSchedulePolicy.FormatTime(stop);
+            _recordScheduleEnabled = true;
+            SaveSettings();
+            ShowToast($"Recording schedule enabled · {RecordSchedulePolicy.FormatTime(start)}-{RecordSchedulePolicy.FormatTime(stop)} daily");
+            UpdateRecordSchedule(DateTime.Now);
+        }
+        else
+        {
+            _recordScheduleEnabled = false;
+            _recordScheduleError = string.Empty;
+            SaveSettings();
+            ShowToast("Recording schedule disabled");
+            UpdateRecordSchedule(DateTime.Now);
+        }
+    }
+
+    private void RecordScheduleApplyButton_Click(object sender, RoutedEventArgs e) => ApplyRecordScheduleFromUi();
+
+    private void RecordScheduleBox_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        ApplyRecordScheduleFromUi();
+        e.Handled = true;
+    }
+
+    private void ApplyRecordScheduleFromUi()
+    {
+        if (!RecordSchedulePolicy.TryValidateTimes(RecordScheduleStartBox.Text, RecordScheduleStopBox.Text, out var start, out var stop, out var error))
+        {
+            _recordScheduleError = error;
+            UpdateRecordScheduleUi(DateTime.Now);
+            ShowToast(error, error: true);
+            return;
+        }
+
+        _recordScheduleError = string.Empty;
+        _recordScheduleStartMinutes = start;
+        _recordScheduleStopMinutes = stop;
+        RecordScheduleStartBox.Text = RecordSchedulePolicy.FormatTime(start);
+        RecordScheduleStopBox.Text = RecordSchedulePolicy.FormatTime(stop);
+        UpdateRecordSchedule(DateTime.Now);
+        UpdateRecordScheduleUi(DateTime.Now);
+        SaveSettings();
+        ShowToast($"Recording schedule set · {RecordSchedulePolicy.FormatTime(start)}-{RecordSchedulePolicy.FormatTime(stop)} daily");
+    }
+
+    private void RecordFormatCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing) return;
+        var tag = (RecordFormatCombo.SelectedItem as ComboBoxItem)?.Tag as string;
+        _recordFormat = tag switch
+        {
+            "Flac" => RecordingFormat.Flac,
+            "Ogg" => RecordingFormat.Ogg,
+            _ => RecordingFormat.Wav,
+        };
+        ApplyRecordFormatConfiguration(showToast: true);
+    }
+
+    private void ApplyRecordFormatConfiguration(bool showToast)
+    {
+        _engine.SetRecordingFormat(_recordFormat);
+        UpdateRecordFormatUi();
+        SaveSettings();
+        if (showToast)
+        {
+            ShowToast($"Recording format: {RecordingFormatPolicy.Label(_recordFormat)}");
+        }
+    }
+
+    private void UpdateRecordFormatUi()
+    {
+        if (RecordFormatHint != null)
+        {
+            SetHintText(RecordFormatHint, RecordingFormatPolicy.FormatSummary(_recordFormat), false, ref _recordFormatHintText, ref _recordFormatHintIsError);
+        }
+
+        if (RecordMetadataHint != null)
+        {
+            RecordMetadataHint.Text = RecordingFormatPolicy.SidecarSummary(_recordFormat);
+        }
+
+        UpdateRecordToggleHelp();
+    }
+
+    private void UpdateRecordToggleHelp()
+    {
+        if (RecordToggle == null) return;
+        var formatLabel = RecordingFormatPolicy.Label(_recordFormat);
+        var recordShortcut = ShortcutText(ShortcutAction.ToggleRecord);
+        SetShortcutToolTip(RecordToggle, $"Record demodulated audio to {formatLabel}", ShortcutAction.ToggleRecord);
+        System.Windows.Automation.AutomationProperties.SetHelpText(RecordToggle,
+            string.IsNullOrEmpty(recordShortcut)
+                ? $"Start or stop {formatLabel} recording of demodulated audio."
+                : $"Start or stop {formatLabel} recording of demodulated audio. {recordShortcut}.");
+    }
+
+    private void RecordSplitModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing) return;
+        var tag = (RecordSplitModeCombo.SelectedItem as ComboBoxItem)?.Tag as string;
+        _recordSplitMode = tag switch
+        {
+            "Duration" => RecordingSplitMode.Duration,
+            "Size" => RecordingSplitMode.Size,
+            _ => RecordingSplitMode.None,
+        };
+        _recordSplitError = string.Empty;
+        UpdateRecordSplitValueBox();
+        ApplyRecordSplitConfiguration(showToast: false);
+    }
+
+    private void RecordSplitApplyButton_Click(object sender, RoutedEventArgs e) => ApplyRecordSplitFromUi();
+
+    private void RecordSplitValueBox_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        ApplyRecordSplitFromUi();
+        e.Handled = true;
+    }
+
+    private void ApplyRecordSplitFromUi()
+    {
+        if (_recordSplitMode == RecordingSplitMode.None)
+        {
+            _recordSplitError = string.Empty;
+            UpdateRecordSplitUi();
+            return;
+        }
+
+        if (!RecordingSplitPolicy.TryParseLimit(RecordSplitValueBox.Text, _recordSplitMode, out var value, out var error))
+        {
+            _recordSplitError = error;
+            UpdateRecordSplitUi();
+            ShowToast(error, error: true);
+            return;
+        }
+
+        _recordSplitError = string.Empty;
+        if (_recordSplitMode == RecordingSplitMode.Duration)
+        {
+            _recordSplitDurationSeconds = RecordingSplitPolicy.NormalizeDurationSeconds(value);
+        }
+        else
+        {
+            _recordSplitSizeMb = RecordingSplitPolicy.NormalizeSizeMb(value);
+        }
+
+        UpdateRecordSplitValueBox();
+        ApplyRecordSplitConfiguration(showToast: true);
+    }
+
+    private void ApplyRecordSplitConfiguration(bool showToast)
+    {
+        _engine.SetRecordingSplit(_recordSplitMode, _recordSplitDurationSeconds, _recordSplitSizeMb);
+        UpdateRecordSplitUi();
+        SaveSettings();
+        if (showToast)
+        {
+            ShowToast($"Recording split: {RecordingSplitPolicy.FormatSummary(_recordSplitMode, _recordSplitDurationSeconds, _recordSplitSizeMb)}");
+        }
+    }
+
+    private void UpdateRecordSplitValueBox()
+    {
+        var value = _recordSplitMode == RecordingSplitMode.Size ? _recordSplitSizeMb : _recordSplitDurationSeconds;
+        RecordSplitValueBox.Text = value.ToString(CultureInfo.InvariantCulture);
+    }
+
+    private void UpdateRecordSplitUi()
+    {
+        if (RecordSplitHint == null) return;
+        var active = _recordSplitMode != RecordingSplitMode.None;
+        RecordSplitValueBox.IsEnabled = active;
+        RecordSplitApplyButton.IsEnabled = active;
+        RecordSplitUnitText.Text = RecordingSplitPolicy.UnitLabel(_recordSplitMode);
+        if (!string.IsNullOrEmpty(_recordSplitError))
+        {
+            SetHintText(RecordSplitHint, _recordSplitError, true, ref _recordSplitHintText, ref _recordSplitHintIsError);
+            return;
+        }
+
+        var text = RecordingSplitPolicy.FormatSummary(_recordSplitMode, _recordSplitDurationSeconds, _recordSplitSizeMb);
+        SetHintText(RecordSplitHint, text, false, ref _recordSplitHintText, ref _recordSplitHintIsError);
+    }
+
+    private static void SetHintText(TextBlock hint, string text, bool error, ref string cachedText, ref bool cachedError)
+    {
+        if (cachedText == text && cachedError == error) return;
+        cachedText = text;
+        cachedError = error;
+        hint.Text = text;
+        hint.SetResourceReference(TextBlock.ForegroundProperty, error ? "RedBrush" : "MutedBrush");
+    }
+
+    private string BuildUniqueRecordingPath()
+    {
+        var path = BuildRecordingPath();
+        if (!File.Exists(path)) return path;
+        var directory = Path.GetDirectoryName(path) ?? string.Empty;
+        var name = Path.GetFileNameWithoutExtension(path);
+        var extension = RecordingFormatPolicy.Extension(_recordFormat);
+        for (var i = 2; i < 1000; i++)
+        {
+            var candidate = Path.Combine(directory, $"{name}_{i}{extension}");
+            if (!File.Exists(candidate)) return candidate;
+        }
+
+        return Path.Combine(directory, $"{name}_{DateTime.Now.Ticks}{extension}");
+    }
+
+    private string BuildRecordingPath()
     {
         var documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
         if (string.IsNullOrWhiteSpace(documents))
@@ -5412,7 +6812,214 @@ public partial class MainWindow : Window
         var folder = Path.Combine(documents, "AetherSDR", "Recordings");
         Directory.CreateDirectory(folder);
         var baseName = $"aether_{DateTime.Now:yyyyMMdd_HHmmss}";
-        return Path.Combine(folder, baseName + ".wav");
+        return Path.Combine(folder, baseName + RecordingFormatPolicy.Extension(_recordFormat));
+    }
+
+    private void IqRecordToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        var wantRecording = IqRecordToggle.IsChecked == true;
+        if (wantRecording)
+        {
+            if (!_running || _iqPlaybackActive)
+            {
+                _initializing = true;
+                IqRecordToggle.IsChecked = false;
+                _initializing = false;
+                ShowToast(_iqPlaybackActive ? "Stop IQ playback before recording IQ." : "Start the receiver before recording IQ.", error: true);
+                UpdateIqUi();
+                return;
+            }
+
+            try
+            {
+                var path = BuildIqRecordingPath();
+                _engine.StartIqRecording(path);
+                _iqRecording = true;
+                _lastIqRecordPath = null;
+                UpdateIqUi();
+                IqStatusText.Text = $"Recording IQ 00:00 · {Path.GetFileName(path)}";
+                ShowToast($"Recording IQ to {Path.GetFileName(path)}");
+            }
+            catch (Exception ex)
+            {
+                _iqRecording = false;
+                UpdateIqUi();
+                ShowToast($"Could not start IQ recording: {ex.Message}", error: true);
+            }
+        }
+        else if (_iqRecording)
+        {
+            var path = StopIqRecordingInternal();
+            if (path != null)
+            {
+                ShowToast($"Saved IQ {Path.GetFileName(path)}");
+            }
+        }
+    }
+
+    private string? StopIqRecordingInternal()
+    {
+        var path = _iqRecording ? _engine.StopIqRecording() : null;
+        _iqRecording = false;
+        if (path != null) _lastIqRecordPath = path;
+        UpdateIqUi();
+        IqStatusText.Text = path != null ? $"Saved {Path.GetFileName(path)}" : "Ready to record IQ";
+        return path;
+    }
+
+    private void PlayIqButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_iqPlaybackActive)
+        {
+            StopReceiver(showToast: false);
+            return;
+        }
+
+        var dialog = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "Select IQ file to play",
+            Filter = "Raw IQ files (*.iq;*.iq.json)|*.iq;*.iq.json|All files (*.*)|*.*",
+            DefaultExt = ".iq",
+            CheckFileExists = true,
+            Multiselect = false,
+        };
+        try
+        {
+            if (dialog.ShowDialog(this) != true) return;
+        }
+        catch (Exception ex)
+        {
+            ShowToast($"Could not open IQ file picker: {ex.Message}", error: true);
+            return;
+        }
+
+        StartIqPlayback(IqRecordingPolicy.NormalizePlaybackPath(dialog.FileName));
+    }
+
+    private void StartIqPlayback(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+        {
+            ShowToast("IQ file not found.", error: true);
+            return;
+        }
+
+        if (_recording)
+        {
+            var savedAudio = StopRecordingInternal();
+            if (savedAudio != null) ShowToast($"Saved {Path.GetFileName(savedAudio)}");
+        }
+
+        if (_iqRecording)
+        {
+            StopIqRecordingInternal();
+        }
+
+        StopScan(found: false);
+        var metadata = IqRecordingMetadataStore.Read(path);
+        var fallbackRate = _actualSampleRate > 0 ? (int)_actualSampleRate : (int)GetRequestedSampleRate();
+        var sampleRate = metadata != null && IqRecordingPolicy.IsValidSampleRate(metadata.SampleRateHz)
+            ? metadata.SampleRateHz
+            : IqRecordingPolicy.NormalizeSampleRate(fallbackRate);
+        var centerHz = metadata != null && metadata.CenterFrequencyHz > 0 ? metadata.CenterFrequencyHz : _currentVfo;
+        centerHz = Math.Clamp(centerHz, 0.0, MaxFrequency);
+        var vfoHz = metadata != null && metadata.VfoFrequencyHz > 0 ? metadata.VfoFrequencyHz : centerHz;
+        vfoHz = Math.Clamp(vfoHz, 0.0, MaxFrequency);
+        var center = (uint)Math.Round(centerHz);
+        var vfo = (uint)Math.Round(vfoHz);
+
+        try
+        {
+            _engine.StartIqPlayback(path, sampleRate, center, vfo);
+        }
+        catch (Exception ex)
+        {
+            _running = false;
+            _iqPlaybackActive = false;
+            _iqPlaybackPath = null;
+            UpdateUiState();
+            ShowToast($"Could not play IQ file: {ex.Message}", error: true);
+            return;
+        }
+
+        _running = true;
+        _iqPlaybackActive = true;
+        _iqPlaybackPath = path;
+        _iqRecording = false;
+        _audioErrorShown = false;
+        _lastSpectrumVersion = -1;
+        _lastCenterFrequency = -1;
+
+        var status = _engine.GetStatus();
+        _actualSampleRate = status.ActualSampleRate;
+        _lastTunerShort = ShortTunerName(status.TunerName);
+        _lastAudioAvailable = status.AudioAvailable;
+        _lastDroppedBytes = status.DroppedBytes;
+        Display.SampleRate = _actualSampleRate;
+        _currentCenter = status.CenterFrequency;
+        _currentVfo = status.VfoFrequency;
+        if (metadata != null && !string.IsNullOrWhiteSpace(metadata.Mode) &&
+            Enum.TryParse<DemodMode>(metadata.Mode, true, out var mode))
+        {
+            _currentMode = mode;
+            _initializing = true;
+            SetModeRadio(mode);
+            _initializing = false;
+            ConfigureBandwidthForMode(mode, metadata.BandwidthHz > 0 ? metadata.BandwidthHz : null);
+        }
+
+        UpdateFrequencyReadouts(_currentCenter, _currentVfo);
+        UpdateUiState();
+        var totalBytes = new FileInfo(path).Length & ~1L;
+        var totalSeconds = IqRecordingPolicy.DurationSeconds(totalBytes, sampleRate);
+        IqStatusText.Text = $"Playing {Path.GetFileName(path)} · 00:00 / {IqRecordingPolicy.FormatDuration(totalSeconds)} · {IqRecordingPolicy.FormatSampleRate(sampleRate)}";
+        if (metadata == null)
+        {
+            ShowToast($"IQ playback · {Path.GetFileName(path)} · no sidecar; using {IqRecordingPolicy.FormatSampleRate(sampleRate)} centered {IqRecordingPolicy.FormatFrequencyMHz(center)}");
+        }
+        else
+        {
+            ShowToast($"IQ playback · {Path.GetFileName(path)} · {IqRecordingPolicy.FormatSampleRate(sampleRate)}");
+        }
+    }
+
+    private void UpdateIqUi()
+    {
+        if (IqRecordToggle != null)
+        {
+            var wasInitializing = _initializing;
+            _initializing = true;
+            IqRecordToggle.IsChecked = _iqRecording;
+            _initializing = wasInitializing;
+            IqRecordToggle.Content = _iqRecording ? "Stop IQ" : "IQ Record";
+            System.Windows.Automation.AutomationProperties.SetName(IqRecordToggle, _iqRecording ? "Stop IQ recording" : "IQ record");
+            IqRecordToggle.IsEnabled = _running && !_iqPlaybackActive;
+        }
+
+        if (PlayIqButton != null)
+        {
+            PlayIqButton.Content = _iqPlaybackActive ? "Stop IQ" : "Play IQ...";
+            System.Windows.Automation.AutomationProperties.SetName(PlayIqButton, _iqPlaybackActive ? "Stop IQ playback" : "Play IQ file");
+        }
+
+        if (IqStatusText != null && !_iqRecording && !_iqPlaybackActive)
+        {
+            IqStatusText.Text = _lastIqRecordPath != null ? $"Saved {Path.GetFileName(_lastIqRecordPath)}" : "Ready to record IQ";
+        }
+    }
+
+    private string BuildIqRecordingPath()
+    {
+        var documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        if (string.IsNullOrWhiteSpace(documents))
+        {
+            documents = AppContext.BaseDirectory;
+        }
+
+        var folder = Path.Combine(documents, "AetherSDR", "Recordings");
+        Directory.CreateDirectory(folder);
+        return IqRecordingPolicy.BuildUniquePath(folder, DateTime.Now);
     }
 
     private void OpenRecordingsButton_Click(object sender, RoutedEventArgs e)
@@ -5440,6 +7047,198 @@ public partial class MainWindow : Window
         {
             _engine.SetAudioDevice(_selectedAudioDeviceId);
             ShowToast($"Audio output: {device.Name}");
+        }
+    }
+
+    private void AudioSampleRateCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing) return;
+        var tag = (AudioSampleRateCombo.SelectedItem as ComboBoxItem)?.Tag as string;
+        if (!int.TryParse(tag, NumberStyles.Integer, CultureInfo.InvariantCulture, out var rate)) return;
+        _audioOutputSampleRate = AudioOutputPolicy.NormalizeSampleRate(rate);
+        ApplyAudioOutputConfiguration(showToast: true);
+    }
+
+    private void AudioExclusiveSwitch_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        var wantExclusive = AudioExclusiveSwitch.IsChecked == true;
+        if (wantExclusive == _audioExclusiveMode) return;
+        _audioExclusiveMode = wantExclusive;
+        if (wantExclusive && _audioLatencyMs == AudioOutputPolicy.SharedLatencyMs && _audioJitterBufferMs == AudioOutputPolicy.SharedBufferMs)
+        {
+            _audioLatencyMs = AudioOutputPolicy.ExclusiveLatencyMs;
+            _audioJitterBufferMs = AudioOutputPolicy.ExclusiveBufferMs;
+        }
+        else if (!wantExclusive && _audioLatencyMs == AudioOutputPolicy.ExclusiveLatencyMs && _audioJitterBufferMs == AudioOutputPolicy.ExclusiveBufferMs)
+        {
+            _audioLatencyMs = AudioOutputPolicy.SharedLatencyMs;
+            _audioJitterBufferMs = AudioOutputPolicy.SharedBufferMs;
+        }
+
+        AudioLatencyBox.Text = _audioLatencyMs.ToString(CultureInfo.InvariantCulture);
+        AudioJitterBufferBox.Text = _audioJitterBufferMs.ToString(CultureInfo.InvariantCulture);
+        ApplyAudioOutputConfiguration(showToast: false);
+        var status = _engine.GetStatus();
+        if (!_running)
+        {
+            ShowToast(wantExclusive ? "WASAPI exclusive mode requested · start receiver to apply" : "WASAPI shared mode");
+        }
+        else if (!status.AudioAvailable)
+        {
+            ShowToast($"Audio output unavailable: {status.AudioError}", error: true);
+        }
+        else if (wantExclusive && status.AudioExclusiveActive)
+        {
+            ShowToast("WASAPI exclusive mode active");
+        }
+        else if (wantExclusive && status.AudioExclusiveFallback)
+        {
+            ShowToast("WASAPI exclusive mode unavailable · using shared output", error: true);
+        }
+        else
+        {
+            ShowToast("WASAPI shared mode");
+        }
+    }
+
+    private void AudioChannelModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing) return;
+        var tag = (AudioChannelModeCombo.SelectedItem as ComboBoxItem)?.Tag as string;
+        _audioChannelMode = tag switch
+        {
+            "Left" => AudioChannelMode.Left,
+            "Right" => AudioChannelMode.Right,
+            "MonoMix" => AudioChannelMode.MonoMix,
+            _ => AudioChannelMode.Stereo,
+        };
+        ApplyAudioChannelRoutingConfiguration(showToast: true);
+    }
+
+    private void AudioChannelMappingCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing) return;
+        var tag = (AudioChannelMappingCombo.SelectedItem as ComboBoxItem)?.Tag as string;
+        _audioChannelMapping = tag switch
+        {
+            "Swap" => AudioChannelMapping.Swap,
+            "LeftOnly" => AudioChannelMapping.LeftOnly,
+            "RightOnly" => AudioChannelMapping.RightOnly,
+            _ => AudioChannelMapping.Stereo,
+        };
+        ApplyAudioChannelRoutingConfiguration(showToast: true);
+    }
+
+    private void ApplyAudioChannelRoutingConfiguration(bool showToast)
+    {
+        _engine.SetAudioChannelRouting(_audioChannelMode, _audioChannelMapping);
+        UpdateAudioOutputUi();
+        SaveSettings();
+        if (showToast)
+        {
+            ShowToast(AudioChannelRoutingPolicy.FormatSummary(_audioChannelMode, _audioChannelMapping));
+        }
+    }
+
+    private void AudioBufferBox_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        ApplyAudioBufferFromUi();
+        e.Handled = true;
+    }
+
+    private void AudioBufferApplyButton_Click(object sender, RoutedEventArgs e) => ApplyAudioBufferFromUi();
+
+    private void ApplyAudioBufferFromUi()
+    {
+        if (!AudioOutputPolicy.TryParseLatencyMs(AudioLatencyBox.Text, out var latencyMs, out var latencyError))
+        {
+            _audioBufferError = latencyError;
+            UpdateAudioOutputUi();
+            ShowToast(latencyError, error: true);
+            return;
+        }
+
+        if (!AudioOutputPolicy.TryParseJitterBufferMs(AudioJitterBufferBox.Text, out var jitterMs, out var jitterError))
+        {
+            _audioBufferError = jitterError;
+            UpdateAudioOutputUi();
+            ShowToast(jitterError, error: true);
+            return;
+        }
+
+        _audioBufferError = string.Empty;
+        _audioLatencyMs = latencyMs;
+        _audioJitterBufferMs = jitterMs;
+        AudioLatencyBox.Text = _audioLatencyMs.ToString(CultureInfo.InvariantCulture);
+        AudioJitterBufferBox.Text = _audioJitterBufferMs.ToString(CultureInfo.InvariantCulture);
+        ApplyAudioOutputConfiguration(showToast: true);
+    }
+
+    private void ApplyAudioOutputConfiguration(bool showToast)
+    {
+        _audioBufferError = string.Empty;
+        _engine.SetAudioOutputSettings(_audioExclusiveMode, _audioLatencyMs, _audioJitterBufferMs, _audioOutputSampleRate);
+        UpdateAudioOutputUi();
+        SaveSettings();
+        if (showToast)
+        {
+            var status = _engine.GetStatus();
+            var summary = AudioOutputPolicy.FormatSummary(_audioExclusiveMode, _audioLatencyMs, _audioJitterBufferMs, _audioOutputSampleRate);
+            if (_running && !status.AudioAvailable)
+            {
+                ShowToast($"{summary} · audio output unavailable: {status.AudioError}", error: true);
+            }
+            else if (_running && _audioExclusiveMode && status.AudioExclusiveFallback)
+            {
+                ShowToast($"{summary} · exclusive unavailable, using shared output", error: true);
+            }
+            else
+            {
+                ShowToast(summary);
+            }
+        }
+    }
+
+    private void UpdateAudioOutputUi(EngineStatus? status = null)
+    {
+        if (AudioSampleRateHint != null)
+        {
+            AudioSampleRateHint.Text = AudioOutputPolicy.FormatSampleRateHint(_audioOutputSampleRate);
+        }
+
+        if (AudioChannelHint != null)
+        {
+            AudioChannelHint.Text = AudioChannelRoutingPolicy.FormatSummary(_audioChannelMode, _audioChannelMapping);
+        }
+
+        if (AudioBufferHint != null)
+        {
+            if (!string.IsNullOrEmpty(_audioBufferError))
+            {
+                SetHintText(AudioBufferHint, _audioBufferError, true, ref _audioBufferHintText, ref _audioBufferHintIsError);
+            }
+            else
+            {
+                var bufferText = string.Create(CultureInfo.InvariantCulture, $"WASAPI {_audioLatencyMs} ms latency · {_audioJitterBufferMs} ms jitter buffer");
+                SetHintText(AudioBufferHint, bufferText, false, ref _audioBufferHintText, ref _audioBufferHintIsError);
+            }
+        }
+
+        if (AudioExclusiveHint != null)
+        {
+            var current = status ?? _engine.GetStatus();
+            var text = AudioOutputPolicy.FormatExclusiveStatus(
+                _audioExclusiveMode,
+                _running,
+                current.AudioExclusiveActive,
+                current.AudioExclusiveFallback,
+                current.AudioAvailable,
+                current.AudioError,
+                current.AudioFallbackReason);
+            var isError = AudioOutputPolicy.IsError(_audioExclusiveMode, _running, current.AudioExclusiveFallback, current.AudioAvailable);
+            SetHintText(AudioExclusiveHint, text, isError, ref _audioExclusiveHintText, ref _audioExclusiveHintIsError);
         }
     }
 
@@ -5496,6 +7295,8 @@ public partial class MainWindow : Window
         RefreshDevices(showToast: true);
         SwitchReceiverProfileSwap();
         UpdateUsbBufferUi();
+        UpdateSoapyStreamArgsUi();
+        UpdateGainTableUi();
         UpdateTunerFilterBandwidthUi();
         UpdateUpconverterUi();
         UpdateSensorsUi();
@@ -6237,6 +8038,176 @@ public partial class MainWindow : Window
             : $"{summary} · applied on next Start Receiver";
     }
 
+    private void SoapyStreamArgsBox_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        e.Handled = true;
+        ApplySoapyStreamArgsFromBox();
+    }
+
+    private void SoapyStreamArgsButton_Click(object sender, RoutedEventArgs e)
+    {
+        ApplySoapyStreamArgsFromBox();
+    }
+
+    private void ApplySoapyStreamArgsFromBox()
+    {
+        var soapy = SdrReceiverCatalog.Get(_selectedModelId).Backend == SdrBackendKind.SoapySdr;
+        if (!soapy)
+        {
+            ShowToast("SoapySDR stream arguments are only used on SoapySDR receivers.", error: true);
+            return;
+        }
+
+        if (!SoapyStreamArgsPolicy.TryParseInput(SoapyStreamArgsBox.Text, out var parsed, out var error))
+        {
+            ShowToast(error ?? "Invalid SoapySDR stream arguments.", error: true);
+            SoapyStreamArgsBox.Focus();
+            SoapyStreamArgsBox.SelectAll();
+            return;
+        }
+
+        _soapyStreamArgs = parsed;
+        SoapyStreamArgsBox.Text = SoapyStreamArgsPolicy.Format(parsed);
+        SaveSettings();
+        UpdateSoapyStreamArgsUi();
+        var pending = _running &&
+            !SoapyStreamArgsPolicy.AreEqual(SoapyStreamArgsPolicy.ToArray(_soapyStreamArgs), _activeSoapyStreamArgs);
+        if (pending)
+        {
+            ShowToast("Stream args saved · restart receiver to apply");
+        }
+        else
+        {
+            ShowToast(parsed.Count == 0 ? "Stream args cleared" : "Stream args saved");
+        }
+    }
+
+    private void UpdateSoapyStreamArgsUi()
+    {
+        if (SoapyStreamArgsHint == null || SoapyStreamArgsBox == null || SoapyStreamArgsButton == null) return;
+        var soapy = SdrReceiverCatalog.Get(_selectedModelId).Backend == SdrBackendKind.SoapySdr;
+        SoapyStreamArgsBox.IsEnabled = soapy;
+        SoapyStreamArgsButton.IsEnabled = soapy;
+        if (!soapy)
+        {
+            SoapyStreamArgsHint.Text = "SoapySDR stream arguments are only used on SoapySDR receivers.";
+            return;
+        }
+
+        var configured = SoapyStreamArgsPolicy.ToArray(_soapyStreamArgs);
+        var configuredText = SoapyStreamArgsPolicy.FormatSummary(configured);
+        var activeText = SoapyStreamArgsPolicy.FormatSummary(_activeSoapyStreamArgs);
+        if (configured.Length == 0 && _activeSoapyStreamArgs.Length == 0)
+        {
+            SoapyStreamArgsHint.Text = $"Stream args: none · example {SoapyStreamArgsPolicy.Example} · applied on next Start Receiver";
+            return;
+        }
+
+        if (_running && !SoapyStreamArgsPolicy.AreEqual(configured, _activeSoapyStreamArgs))
+        {
+            SoapyStreamArgsHint.Text = $"Configured: {configuredText} · active: {activeText} · restart the receiver to apply";
+        }
+        else if (_running)
+        {
+            SoapyStreamArgsHint.Text = $"Stream args: {activeText} · active";
+        }
+        else
+        {
+            SoapyStreamArgsHint.Text = $"Configured: {configuredText} · applied on next Start Receiver";
+        }
+    }
+
+    private void SoapyModulePathsBox_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        e.Handled = true;
+        ApplySoapyModuleSearchPathsFromBox();
+    }
+
+    private void SoapyModulePathsButton_Click(object sender, RoutedEventArgs e)
+    {
+        ApplySoapyModuleSearchPathsFromBox();
+    }
+
+    private void ApplySoapyModuleSearchPathsFromBox()
+    {
+        var soapy = SdrReceiverCatalog.Get(_selectedModelId).Backend == SdrBackendKind.SoapySdr;
+        if (!soapy)
+        {
+            ShowToast("SoapySDR module search paths are only used on SoapySDR receivers.", error: true);
+            return;
+        }
+
+        if (!SoapyModuleSearchPathPolicy.TryParseInput(SoapyModulePathsBox.Text, out var parsed, out var error))
+        {
+            ShowToast(error ?? "Invalid SoapySDR module search paths.", error: true);
+            SoapyModulePathsBox.Focus();
+            SoapyModulePathsBox.SelectAll();
+            return;
+        }
+
+        _soapyModuleSearchPaths = parsed;
+        SoapyModulePathsBox.Text = SoapyModuleSearchPathPolicy.Format(parsed);
+        ApplySoapyModuleSearchPathsToEnvironment();
+        SaveSettings();
+        var modulesAvailable = SoapySdrNative.LoadModules(out _);
+        RefreshDevices(showToast: false);
+        UpdateSoapyModulePathsUi();
+        if (!modulesAvailable || _lastDeviceRefreshError != null) return;
+
+        var modules = SoapySdrNative.GetModules();
+        var cleared = parsed.Count == 0;
+        if (_devices.Count > 0)
+        {
+            ShowToast($"{(cleared ? "Module paths cleared" : "Module paths saved")} · {_devices.Count} device{(_devices.Count == 1 ? string.Empty : "s")} found");
+        }
+        else if (modules.Count > 0)
+        {
+            ShowToast($"{(cleared ? "Module paths cleared" : "Module paths saved")} · {modules.Count} module{(modules.Count == 1 ? string.Empty : "s")} found");
+        }
+        else
+        {
+            ShowToast(cleared ? "Module paths cleared" : "Module paths saved");
+        }
+    }
+
+    private void ApplySoapyModuleSearchPathsToEnvironment()
+    {
+        SoapyModuleSearchPathPolicy.ApplyEnvironment(_originalSoapyPluginPath, _soapyModuleSearchPaths);
+    }
+
+    private void UpdateSoapyModulePathsUi()
+    {
+        if (SoapyModulePathsHint == null || SoapyModulePathsBox == null || SoapyModulePathsButton == null) return;
+        var soapy = SdrReceiverCatalog.Get(_selectedModelId).Backend == SdrBackendKind.SoapySdr;
+        SoapyModulePathsBox.IsEnabled = soapy;
+        SoapyModulePathsButton.IsEnabled = soapy;
+        if (!soapy)
+        {
+            SoapyModulePathsHint.Text = "SoapySDR module search paths are only used on SoapySDR receivers.";
+            return;
+        }
+
+        var configured = SoapyModuleSearchPathPolicy.Normalize(_soapyModuleSearchPaths);
+        var configuredText = SoapyModuleSearchPathPolicy.FormatSummary(configured);
+        var active = SoapySdrNative.GetModuleSearchPaths();
+        var modules = SoapySdrNative.GetModules();
+        var missing = SoapyModuleSearchPathPolicy.CountMissingFolders(configured);
+        var missingText = missing > 0 ? $" · {missing} folder{(missing == 1 ? string.Empty : "s")} not found" : string.Empty;
+        if (configured.Count == 0)
+        {
+            SoapyModulePathsHint.Text = active.Count == 0
+                ? "Module paths: none · SoapySDR module search paths unavailable (SoapySDR.dll not loaded)"
+                : $"Module paths: none · active: {active.Count} path{(active.Count == 1 ? string.Empty : "s")}, {modules.Count} module{(modules.Count == 1 ? string.Empty : "s")}";
+            return;
+        }
+
+        SoapyModulePathsHint.Text = active.Count == 0
+            ? $"Configured: {configuredText}{missingText} · active search paths unavailable"
+            : $"Configured: {configuredText}{missingText} · active: {active.Count} path{(active.Count == 1 ? string.Empty : "s")}, {modules.Count} module{(modules.Count == 1 ? string.Empty : "s")}";
+    }
+
     private void TunerFilterBandwidthCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_initializing) return;
@@ -6698,7 +8669,18 @@ public partial class MainWindow : Window
         if (_initializing) return;
         _gainAuto = AutoGainSwitch.IsChecked == true;
         UpdateGainUi();
-        if (_running) _engine.SetGain(_gainAuto, _gainTenthDb);
+        if (!_running) return;
+        _engine.SetGain(_gainAuto, _gainTenthDb);
+        if (!_gainAuto && _r82xxGainStagesSupported && _r82xxGainDistribution.HasValue)
+        {
+            var saved = _r82xxGainDistribution.Value;
+            if (!_engine.SetR82xxGainDistribution(saved.LnaIndex, saved.MixerIndex, saved.VgaIndex))
+            {
+                _r82xxGainDistribution = null;
+            }
+        }
+
+        RefreshGainStatusFromEngine();
     }
 
     private void GainSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -6710,8 +8692,39 @@ public partial class MainWindow : Window
             _gainTenthDb = _tunerGains[index];
         }
 
+        _r82xxGainDistribution = null;
         UpdateGainUi();
-        if (_running) _engine.SetGain(false, _gainTenthDb);
+        if (!_running) return;
+        _engine.SetGain(false, _gainTenthDb);
+        RefreshGainStatusFromEngine();
+    }
+
+    private void RefreshGainStatusFromEngine()
+    {
+        if (!_running) return;
+        var status = _engine.GetStatus();
+        _gainAuto = status.GainAuto;
+        _gainTenthDb = status.GainTenthDb;
+        _tunerGains = status.TunerGainsTenthDb;
+        _builtInTunerGains = status.BuiltInTunerGainsTenthDb;
+        _gainStagesSupported = status.GainStagesSupported;
+        _gainStages = status.GainStages;
+        _r82xxGainStagesSupported = status.R82xxGainStagesSupported;
+        _r82xxLnaIndex = status.R82xxLnaIndex;
+        _r82xxMixerIndex = status.R82xxMixerIndex;
+        _r82xxVgaIndex = status.R82xxVgaIndex;
+        if (_tunerGains.Length > 0)
+        {
+            _updatingGainSlider = true;
+            GainSlider.Minimum = 0;
+            GainSlider.Maximum = _tunerGains.Length - 1;
+            GainSlider.Value = FindClosestGainIndex(_tunerGains, _gainTenthDb);
+            _updatingGainSlider = false;
+        }
+
+        UpdateGainStageUi();
+        UpdateGainUi();
+        UpdateGainTableUi();
     }
 
     private void ConfigureGainSlider(int[] gains, int currentTenthDb)
@@ -6723,7 +8736,6 @@ public partial class MainWindow : Window
             GainSlider.Minimum = 0;
             GainSlider.Maximum = gains.Length - 1;
             GainSlider.Value = FindClosestGainIndex(gains, currentTenthDb);
-            _gainTenthDb = gains[(int)Math.Round(GainSlider.Value)];
         }
         else
         {
@@ -6757,6 +8769,9 @@ public partial class MainWindow : Window
     {
         GainValue.Text = _gainAuto ? "Auto" : $"{_gainTenthDb / 10.0:0.0} dB";
         GainSlider.IsEnabled = !_gainAuto;
+        GainSlider.ToolTip = _r82xxGainStagesSupported && !_gainAuto
+            ? "Tuner gain (LNA + mixer RF gain). Moving this slider resets R820T/R828D per-stage gain distribution to automatic."
+            : "Tuner gain";
         UpdateGainStageEnableState();
     }
 
@@ -6778,8 +8793,12 @@ public partial class MainWindow : Window
 
     private string BuildGainStageSignature()
     {
-        if (!_gainStagesSupported || _gainStages.Length == 0) return "none";
-        return string.Join("|", _gainStages.Select(s => $"{s.Name}:{s.MinTenthDb}:{s.MaxTenthDb}:{s.StepTenthDb}"));
+        if (_gainStagesSupported && _gainStages.Length > 0)
+        {
+            return string.Join("|", _gainStages.Select(s => $"{s.Name}:{s.MinTenthDb}:{s.MaxTenthDb}:{s.StepTenthDb}"));
+        }
+
+        return _r82xxGainStagesSupported ? "r82xx" : "none";
     }
 
     private void BuildGainStageControls()
@@ -6788,7 +8807,7 @@ public partial class MainWindow : Window
         GainStagesList.Children.Clear();
         _gainStageSliders.Clear();
         _gainStageValueLabels.Clear();
-        if (_gainStagesSupported)
+        if (_gainStagesSupported && _gainStages.Length > 0)
         {
             foreach (var stage in _gainStages)
             {
@@ -6839,9 +8858,77 @@ public partial class MainWindow : Window
                 _gainStageValueLabels[stage.Name] = value;
             }
         }
+        else if (_r82xxGainStagesSupported)
+        {
+            BuildR82xxGainStageControls();
+        }
 
         _updatingGainStages = false;
         UpdateGainStageValues();
+    }
+
+    private void BuildR82xxGainStageControls()
+    {
+        foreach (var stageName in R82xxGainPolicy.StageNames)
+        {
+            var index = R82xxGainPolicy.IndexForStage(
+                new R82xxGainDistribution(_r82xxLnaIndex, _r82xxMixerIndex, _r82xxVgaIndex),
+                stageName);
+            var maxIndex = R82xxGainPolicy.MaxIndexForStage(stageName);
+            var container = new StackPanel { Margin = new Thickness(0, 4, 0, 0) };
+            var header = new Grid();
+            header.ColumnDefinitions.Add(new ColumnDefinition());
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var label = new TextBlock
+            {
+                Text = R82xxGainPolicy.LabelForStage(stageName),
+                FontSize = 12,
+                Foreground = (Brush)FindResource("TextBrush"),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            var value = new TextBlock
+            {
+                Text = FormatR82xxStageValue(stageName, index),
+                Style = (Style)FindResource("ValueLabel"),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            Grid.SetColumn(value, 1);
+            header.Children.Add(label);
+            header.Children.Add(value);
+            var slider = new Slider
+            {
+                Style = (Style)FindResource("DarkSlider"),
+                Minimum = R82xxGainPolicy.MinStageIndex,
+                Maximum = maxIndex,
+                TickFrequency = 1,
+                SmallChange = 1,
+                LargeChange = 1,
+                IsSnapToTickEnabled = true,
+                Value = index,
+                Tag = stageName,
+                Margin = new Thickness(0, 2, 0, 0),
+                IsEnabled = !_gainAuto,
+            };
+            System.Windows.Automation.AutomationProperties.SetAutomationId(slider, $"GainStageSlider_{SanitizeAutomationId(stageName)}");
+            System.Windows.Automation.AutomationProperties.SetName(slider, $"{R82xxGainPolicy.LabelForStage(stageName)} gain");
+            var rangeText = stageName == R82xxGainPolicy.VgaStage
+                ? $"index 0-16, where 16 selects AGC, current {FormatR82xxStageValue(stageName, index)}"
+                : $"index 0-15, current {FormatR82xxStageValue(stageName, index)}";
+            System.Windows.Automation.AutomationProperties.SetHelpText(slider, $"Adjust the R820T/R828D {R82xxGainPolicy.LabelForStage(stageName)} gain stage ({rangeText}).");
+            slider.ValueChanged += R82xxGainStageSlider_ValueChanged;
+            container.Children.Add(header);
+            container.Children.Add(slider);
+            GainStagesList.Children.Add(container);
+            _gainStageSliders[stageName] = slider;
+            _gainStageValueLabels[stageName] = value;
+        }
+    }
+
+    private static string FormatR82xxStageValue(string stageName, int index)
+    {
+        var normalized = R82xxGainPolicy.NormalizeStageName(stageName);
+        return R82xxGainPolicy.FormatStageGain(normalized, index);
     }
 
     private static string SanitizeAutomationId(string name)
@@ -6852,19 +8939,46 @@ public partial class MainWindow : Window
 
     private void UpdateGainStageValues()
     {
-        if (!_gainStagesSupported || _gainStages.Length == 0) return;
-        _updatingGainStages = true;
-        foreach (var stage in _gainStages)
+        if (_gainStagesSupported && _gainStages.Length > 0)
         {
-            if (_gainStageSliders.TryGetValue(stage.Name, out var slider) && !slider.IsMouseCaptured)
+            _updatingGainStages = true;
+            foreach (var stage in _gainStages)
             {
-                var value = GainStagePolicy.ClampTenthDb(stage.TenthDb, stage.MinTenthDb, stage.MaxTenthDb) / 10.0;
-                if (Math.Abs(slider.Value - value) > 1e-6) slider.Value = value;
+                if (_gainStageSliders.TryGetValue(stage.Name, out var slider) && !slider.IsMouseCaptured)
+                {
+                    var value = GainStagePolicy.ClampTenthDb(stage.TenthDb, stage.MinTenthDb, stage.MaxTenthDb) / 10.0;
+                    if (Math.Abs(slider.Value - value) > 1e-6) slider.Value = value;
+                }
+
+                if (_gainStageValueLabels.TryGetValue(stage.Name, out var label))
+                {
+                    label.Text = GainStagePolicy.FormatDb(stage.TenthDb);
+                }
             }
 
-            if (_gainStageValueLabels.TryGetValue(stage.Name, out var label))
+            _updatingGainStages = false;
+            return;
+        }
+
+        UpdateR82xxGainStageValues();
+    }
+
+    private void UpdateR82xxGainStageValues()
+    {
+        if (!_r82xxGainStagesSupported) return;
+        var distribution = new R82xxGainDistribution(_r82xxLnaIndex, _r82xxMixerIndex, _r82xxVgaIndex);
+        _updatingGainStages = true;
+        foreach (var stageName in R82xxGainPolicy.StageNames)
+        {
+            var index = R82xxGainPolicy.IndexForStage(distribution, stageName);
+            if (_gainStageSliders.TryGetValue(stageName, out var slider) && !slider.IsMouseCaptured)
             {
-                label.Text = GainStagePolicy.FormatDb(stage.TenthDb);
+                if (Math.Abs(slider.Value - index) > 1e-6) slider.Value = index;
+            }
+
+            if (_gainStageValueLabels.TryGetValue(stageName, out var label))
+            {
+                label.Text = FormatR82xxStageValue(stageName, index);
             }
         }
 
@@ -6873,11 +8987,18 @@ public partial class MainWindow : Window
 
     private void UpdateGainStageEnableState()
     {
-        var hasStages = _gainStagesSupported && _gainStages.Length > 0;
+        var hasSoapyStages = _gainStagesSupported && _gainStages.Length > 0;
+        var hasR82xxStages = !hasSoapyStages && _r82xxGainStagesSupported;
+        var hasStages = hasSoapyStages || hasR82xxStages;
         var enabled = hasStages && !_gainAuto;
         foreach (var slider in _gainStageSliders.Values)
         {
             slider.IsEnabled = enabled;
+        }
+
+        if (GainStagesTitle != null)
+        {
+            GainStagesTitle.Text = hasR82xxStages ? "TUNER GAIN DISTRIBUTION" : "FRONTEND GAIN STAGES";
         }
 
         if (!hasStages)
@@ -6888,7 +9009,21 @@ public partial class MainWindow : Window
 
         if (_gainAuto)
         {
-            GainStagesHint.Text = "Turn off Auto gain to adjust the receiver's frontend gain stages.";
+            GainStagesHint.Text = hasR82xxStages
+                ? "Turn off Auto gain to adjust the R820T/R828D LNA, Mixer, and VGA gain stages."
+                : "Turn off Auto gain to adjust the receiver's frontend gain stages.";
+            return;
+        }
+
+        if (hasR82xxStages)
+        {
+            var distribution = new R82xxGainDistribution(_r82xxLnaIndex, _r82xxMixerIndex, _r82xxVgaIndex);
+            var rfTotal = R82xxGainPolicy.TotalRfGainTenthDb(distribution.LnaIndex, distribution.MixerIndex);
+            GainStagesHint.Text =
+                $"LNA {FormatR82xxStageValue(R82xxGainPolicy.LnaStage, distribution.LnaIndex)} · " +
+                $"Mixer {FormatR82xxStageValue(R82xxGainPolicy.MixerStage, distribution.MixerIndex)} · " +
+                $"VGA {FormatR82xxStageValue(R82xxGainPolicy.VgaStage, distribution.VgaIndex)} · " +
+                $"RF total {GainStagePolicy.FormatDb(rfTotal)}. Adjusting a stage overrides tuner gain distribution; moving the tuner gain slider resets stages.";
             return;
         }
 
@@ -6909,12 +9044,139 @@ public partial class MainWindow : Window
         }
 
         _gainStageTenthDb[stage.Name] = tenthDb;
-        if (_running && !_engine.SetGainStage(stage.Name, tenthDb))
+        if (_running)
         {
-            _gainStageTenthDb.Remove(stage.Name);
-            ShowToast($"Could not set {stage.Label} gain to {GainStagePolicy.FormatDb(tenthDb)}", error: true);
-            UpdateGainStageValues();
+            if (!_engine.SetGainStage(stage.Name, tenthDb))
+            {
+                _gainStageTenthDb.Remove(stage.Name);
+                ShowToast($"Could not set {stage.Label} gain to {GainStagePolicy.FormatDb(tenthDb)}", error: true);
+                UpdateGainStageValues();
+                return;
+            }
+
+            RefreshGainStatusFromEngine();
         }
+    }
+
+    private void R82xxGainStageSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_initializing || _updatingGainStages || _gainAuto) return;
+        if (sender is not Slider { Tag: string name } slider) return;
+        var normalizedName = R82xxGainPolicy.NormalizeStageName(name);
+        if (!R82xxGainPolicy.IsKnownStage(normalizedName)) return;
+        var index = R82xxGainPolicy.NormalizeIndex(normalizedName, (int)Math.Round(slider.Value));
+        if (_gainStageValueLabels.TryGetValue(normalizedName, out var label))
+        {
+            label.Text = FormatR82xxStageValue(normalizedName, index);
+        }
+
+        if (_running)
+        {
+            if (!_engine.SetR82xxGainStage(normalizedName, index))
+            {
+                ShowToast($"Could not set {normalizedName} gain stage to {FormatR82xxStageValue(normalizedName, index)}", error: true);
+                RefreshGainStatusFromEngine();
+                return;
+            }
+
+            RefreshGainStatusFromEngine();
+            _r82xxGainDistribution = new R82xxGainDistribution(_r82xxLnaIndex, _r82xxMixerIndex, _r82xxVgaIndex);
+            return;
+        }
+
+        var current = _r82xxGainDistribution ?? new R82xxGainDistribution(_r82xxLnaIndex, _r82xxMixerIndex, _r82xxVgaIndex);
+        var updated = R82xxGainPolicy.WithStageIndex(current, normalizedName, index);
+        _r82xxGainDistribution = updated;
+        _r82xxLnaIndex = updated.LnaIndex;
+        _r82xxMixerIndex = updated.MixerIndex;
+        _r82xxVgaIndex = updated.VgaIndex;
+        UpdateGainStageEnableState();
+    }
+
+    private void UpdateGainTableUi()
+    {
+        if (GainTableButton == null || GainTableSummary == null) return;
+        var rtl = SdrReceiverCatalog.Get(_selectedModelId).Backend == SdrBackendKind.RtlSdr;
+        GainTableButton.IsEnabled = rtl;
+        if (!rtl)
+        {
+            GainTableSummary.Text = "Manual gain table is only used on RTL-SDR receivers.";
+            return;
+        }
+
+        if (_rtlGainTable.Count > 0)
+        {
+            var active = _running ? " · active" : " · applied on next Start Receiver";
+            GainTableSummary.Text = $"Manual gain table: {RtlGainTablePolicy.FormatSummary(_rtlGainTable)}{active}";
+            return;
+        }
+
+        var builtIn = _builtInTunerGains.Length > 0
+            ? $"Built-in tuner steps ({_builtInTunerGains.Length})"
+            : "Built-in tuner steps";
+        GainTableSummary.Text = $"Manual gain table: off · {builtIn}";
+    }
+
+    private void GainTableButton_Click(object sender, RoutedEventArgs e)
+    {
+        var result = GainTableDialog.Show(this, _builtInTunerGains, _rtlGainTable);
+        if (result == null) return;
+        ApplyRtlGainTable(result);
+    }
+
+    private void ApplyRtlGainTable(IReadOnlyList<int> steps)
+    {
+        _rtlGainTable = RtlGainTablePolicy.Normalize(steps).ToList();
+        if (_running)
+        {
+            var applied = _engine.SetGainTable(_rtlGainTable.Count > 0 ? _rtlGainTable.ToArray() : Array.Empty<int>());
+            if (!applied)
+            {
+                ShowToast("Manual gain table is only applied on RTL-SDR receivers.", error: true);
+                UpdateGainTableUi();
+                return;
+            }
+
+            if (_r82xxGainStagesSupported && !_gainAuto && _r82xxGainDistribution.HasValue)
+            {
+                var saved = _r82xxGainDistribution.Value;
+                if (!_engine.SetR82xxGainDistribution(saved.LnaIndex, saved.MixerIndex, saved.VgaIndex))
+                {
+                    _r82xxGainDistribution = null;
+                }
+            }
+
+            var status = _engine.GetStatus();
+            _gainAuto = status.GainAuto;
+            _gainTenthDb = status.GainTenthDb;
+            _tunerGains = status.TunerGainsTenthDb;
+            _builtInTunerGains = status.BuiltInTunerGainsTenthDb;
+            _gainStagesSupported = status.GainStagesSupported;
+            _gainStages = status.GainStages;
+            _r82xxGainStagesSupported = status.R82xxGainStagesSupported;
+            _r82xxLnaIndex = status.R82xxLnaIndex;
+            _r82xxMixerIndex = status.R82xxMixerIndex;
+            _r82xxVgaIndex = status.R82xxVgaIndex;
+            ConfigureGainSlider(_tunerGains, _gainTenthDb);
+            UpdateGainStageUi();
+        }
+        else
+        {
+            _tunerGains = _rtlGainTable.Count > 0 ? _rtlGainTable.ToArray() : _builtInTunerGains;
+            if (_tunerGains.Length > 0)
+            {
+                _gainTenthDb = _tunerGains[FindClosestGainIndex(_tunerGains, _gainTenthDb)];
+            }
+
+            ConfigureGainSlider(_tunerGains, _gainTenthDb);
+        }
+
+        UpdateGainTableUi();
+        UpdateGainUi();
+        SaveSettings();
+        ShowToast(_rtlGainTable.Count == 0
+            ? "Manual gain table cleared · using built-in tuner steps"
+            : $"Manual gain table saved · {_rtlGainTable.Count} custom steps");
     }
 
     private void PpmSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -6926,15 +9188,81 @@ public partial class MainWindow : Window
         _ppmTimer.Start();
     }
 
+    private void PpmBandSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_initializing) return;
+        var value = PpmBandCalibrationPolicy.NormalizeOffset((int)Math.Round(e.NewValue));
+        if (ReferenceEquals(sender, PpmHfSlider)) _ppmHfOffset = value;
+        else if (ReferenceEquals(sender, PpmVhfSlider)) _ppmVhfOffset = value;
+        else if (ReferenceEquals(sender, PpmUhfSlider)) _ppmUhfOffset = value;
+        UpdatePpmLabel();
+        _ppmTimer.Stop();
+        _ppmTimer.Start();
+    }
+
+    private PpmBand GetActivePpmBand() => PpmBandCalibrationPolicy.ResolveBand(_currentVfo);
+
+    private int GetPpmBandOffset(PpmBand band) =>
+        PpmBandCalibrationPolicy.OffsetFor(band, _ppmHfOffset, _ppmVhfOffset, _ppmUhfOffset);
+
+    private int GetEffectivePpm() =>
+        PpmBandCalibrationPolicy.EffectivePpm(_ppm, _ppmHfOffset, _ppmVhfOffset, _ppmUhfOffset, _currentVfo);
+
+    private void SetPpmBandOffset(PpmBand band, int offset)
+    {
+        offset = PpmBandCalibrationPolicy.NormalizeOffset(offset);
+        _initializing = true;
+        switch (band)
+        {
+            case PpmBand.Hf:
+                _ppmHfOffset = offset;
+                PpmHfSlider.Value = offset;
+                break;
+            case PpmBand.Vhf:
+                _ppmVhfOffset = offset;
+                PpmVhfSlider.Value = offset;
+                break;
+            case PpmBand.Uhf:
+                _ppmUhfOffset = offset;
+                PpmUhfSlider.Value = offset;
+                break;
+        }
+
+        _initializing = false;
+        UpdatePpmLabel();
+    }
+
     private void UpdatePpmLabel()
     {
-        PpmValue.Text = _ppm > 0 ? $"+{_ppm} ppm" : $"{_ppm} ppm";
+        if (PpmValue == null || PpmBandHint == null) return;
+        var band = GetActivePpmBand();
+        var offset = GetPpmBandOffset(band);
+        var effective = GetEffectivePpm();
+        PpmValue.Text = PpmBandCalibrationPolicy.FormatPpm(effective);
+        PpmHfValue.Text = PpmBandCalibrationPolicy.FormatPpm(_ppmHfOffset);
+        PpmVhfValue.Text = PpmBandCalibrationPolicy.FormatPpm(_ppmVhfOffset);
+        PpmUhfValue.Text = PpmBandCalibrationPolicy.FormatPpm(_ppmUhfOffset);
+        PpmBandHint.Text =
+            $"Active: {PpmBandCalibrationPolicy.Label(band)} ({PpmBandCalibrationPolicy.RangeLabel(band)}) · " +
+            $"base {PpmBandCalibrationPolicy.FormatPpm(_ppm)} + offset {PpmBandCalibrationPolicy.FormatPpm(offset)} = " +
+            $"effective {PpmBandCalibrationPolicy.FormatPpm(effective)}";
+        PpmHfLabel.FontWeight = band == PpmBand.Hf ? FontWeights.Bold : FontWeights.Normal;
+        PpmVhfLabel.FontWeight = band == PpmBand.Vhf ? FontWeights.Bold : FontWeights.Normal;
+        PpmUhfLabel.FontWeight = band == PpmBand.Uhf ? FontWeights.Bold : FontWeights.Normal;
+    }
+
+    private void ApplyEffectivePpm(bool force = false)
+    {
+        var effective = GetEffectivePpm();
+        if (!force && effective == _lastAppliedPpm) return;
+        _lastAppliedPpm = effective;
+        if (_running) _engine.SetPpm(effective);
     }
 
     private void PpmTimer_Tick(object? sender, EventArgs e)
     {
         _ppmTimer.Stop();
-        if (_running) _engine.SetPpm(_ppm);
+        ApplyEffectivePpm();
     }
 
     private void PpmCalibrationButton_Click(object sender, RoutedEventArgs e)
@@ -6945,27 +9273,23 @@ public partial class MainWindow : Window
             return;
         }
 
+        _ppmTimer.Stop();
+        ApplyEffectivePpm(force: true);
+        var band = GetActivePpmBand();
+        var effective = GetEffectivePpm();
         var result = PpmCalibrationDialog.Show(
             this,
             _currentVfo,
-            _ppm,
+            effective,
+            band,
             known => _engine.TryMeasurePpmCorrection(known, out var measurement) ? measurement : null);
-        if (result is not int ppm) return;
+        if (result is not int suggestedPpm) return;
 
-        ApplyPpmCorrection(ppm);
-        ShowToast($"PPM correction set to {(ppm > 0 ? $"+{ppm}" : ppm.ToString(CultureInfo.InvariantCulture))} ppm");
-    }
-
-    private void ApplyPpmCorrection(int ppm)
-    {
-        ppm = Math.Clamp(ppm, -100, 100);
-        _ppmTimer.Stop();
-        _ppm = ppm;
-        _initializing = true;
-        PpmSlider.Value = ppm;
-        _initializing = false;
-        UpdatePpmLabel();
-        if (_running) _engine.SetPpm(ppm);
+        var offset = PpmBandCalibrationPolicy.OffsetForTarget(_ppm, suggestedPpm);
+        SetPpmBandOffset(band, offset);
+        ApplyEffectivePpm();
+        var appliedEffective = GetEffectivePpm();
+        ShowToast($"{PpmBandCalibrationPolicy.Label(band)} PPM offset set to {PpmBandCalibrationPolicy.FormatPpm(offset)} · effective {PpmBandCalibrationPolicy.FormatPpm(appliedEffective)}");
     }
 
     private void RtlAgcSwitch_Changed(object sender, RoutedEventArgs e)
@@ -7325,10 +9649,10 @@ public partial class MainWindow : Window
         }
 
         var estimate = ScanThresholdPolicy.Estimate(
-            _displaySpectrum,
+            _displaySpectrum.AsSpan(0, Math.Min(_displayFftSize, _displaySpectrum.Length)),
             _currentBandwidth,
             _actualSampleRate,
-            SdrEngine.FftSize);
+            _displayFftSize);
         _autoScanNoiseFloorDbfs = estimate.NoiseFloorDb;
         _autoScanThresholdDbfs = estimate.ThresholdDb;
         UpdateAutoThresholdSummary();

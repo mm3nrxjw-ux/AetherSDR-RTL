@@ -11,15 +11,18 @@ namespace AetherSdr.App.Dialogs;
 public partial class PpmCalibrationDialog : Window
 {
     private readonly Func<double, PpmCalibrationMeasurement?> _measure;
+    private readonly PpmBand _band;
     private PpmCalibrationMeasurement? _measurement;
     private bool _attempted;
 
     public int? Result { get; private set; }
 
-    public PpmCalibrationDialog(double initialCarrierHz, int currentPpm, Func<double, PpmCalibrationMeasurement?> measure)
+    public PpmCalibrationDialog(double initialCarrierHz, int currentPpm, PpmBand band, Func<double, PpmCalibrationMeasurement?> measure)
     {
         InitializeComponent();
         _measure = measure;
+        _band = band;
+        CurrentBandText.Text = $"{PpmBandCalibrationPolicy.Label(band)} ({PpmBandCalibrationPolicy.RangeLabel(band)})";
         CarrierBox.Text = FrequencyParser.FormatMHz(Math.Clamp(
             initialCarrierHz,
             PpmCalibrationPolicy.MinCarrierHz,
@@ -100,7 +103,7 @@ public partial class PpmCalibrationDialog : Window
         SetStatus(
             $"Carrier measured {FormatSignedHz(measurement.MeasuredOffsetHz)} from center (expected {FormatSignedHz(measurement.ExpectedOffsetHz)}). " +
             $"Residual offset {FormatSignedHz(measurement.FrequencyErrorHz)}; estimated crystal error {FormatSignedPpm(measurement.EstimatedPpm)}; SNR {measurement.SnrDb:0.0} dB. " +
-            $"Suggested correction {FormatPpm(measurement.SuggestedPpm)}.",
+            $"Suggested correction {FormatPpm(measurement.SuggestedPpm)}. Apply writes the {PpmBandCalibrationPolicy.Label(_band)} offset to reach this effective correction.",
             error: false);
         UpdateApplyState();
     }
@@ -140,9 +143,10 @@ public partial class PpmCalibrationDialog : Window
         Window? owner,
         double initialCarrierHz,
         int currentPpm,
+        PpmBand band,
         Func<double, PpmCalibrationMeasurement?> measure)
     {
-        var dialog = new PpmCalibrationDialog(initialCarrierHz, currentPpm, measure);
+        var dialog = new PpmCalibrationDialog(initialCarrierHz, currentPpm, band, measure);
         if (owner != null && owner.IsVisible)
         {
             dialog.Owner = owner;

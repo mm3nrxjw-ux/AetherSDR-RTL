@@ -82,7 +82,7 @@ public static class SoapySdrNative
     public static extern int SoapySDRDevice_writeSetting(IntPtr device, string key, string value);
 
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
-    public static extern IntPtr SoapySDRDevice_setupStream(
+    private static extern IntPtr SoapySDRDevice_setupStream(
         IntPtr device,
         int direction,
         string format,
@@ -159,6 +159,15 @@ public static class SoapySdrNative
 
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
     private static extern void SoapySDRStrings_clear(ref IntPtr elems, nuint length);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr SoapySDR_listSearchPaths(out nuint length);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr SoapySDR_listModules(out nuint length);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern void SoapySDR_loadModules();
 
     public static IReadOnlyList<SdrDeviceInfo> GetDevices(string driverKey)
     {
@@ -246,6 +255,66 @@ public static class SoapySdrNative
 
             Marshal.FreeHGlobal(keysArray);
             Marshal.FreeHGlobal(valuesArray);
+        }
+    }
+
+    public static IntPtr SetupStream(
+        IntPtr device,
+        int direction,
+        string format,
+        IntPtr channels,
+        nuint numChannels,
+        IReadOnlyDictionary<string, string>? args)
+    {
+        if (args == null || args.Count == 0)
+        {
+            return SoapySDRDevice_setupStream(device, direction, format, channels, numChannels, IntPtr.Zero);
+        }
+
+        var entries = args
+            .Where(pair => !string.IsNullOrWhiteSpace(pair.Key))
+            .ToArray();
+        if (entries.Length == 0)
+        {
+            return SoapySDRDevice_setupStream(device, direction, format, channels, numChannels, IntPtr.Zero);
+        }
+
+        var count = entries.Length;
+        var keyPtrs = new IntPtr[count];
+        var valuePtrs = new IntPtr[count];
+        var keysArray = Marshal.AllocHGlobal(IntPtr.Size * count);
+        var valuesArray = Marshal.AllocHGlobal(IntPtr.Size * count);
+        var kwargsPtr = Marshal.AllocHGlobal(Marshal.SizeOf<SoapySDRKwargs>());
+        try
+        {
+            for (var i = 0; i < count; i++)
+            {
+                keyPtrs[i] = Marshal.StringToHGlobalAnsi(entries[i].Key.Trim());
+                valuePtrs[i] = Marshal.StringToHGlobalAnsi((entries[i].Value ?? string.Empty).Trim());
+                Marshal.WriteIntPtr(keysArray, i * IntPtr.Size, keyPtrs[i]);
+                Marshal.WriteIntPtr(valuesArray, i * IntPtr.Size, valuePtrs[i]);
+            }
+
+            var kwargs = new SoapySDRKwargs
+            {
+                size = (nuint)count,
+                keys = keysArray,
+                vals = valuesArray,
+            };
+            Marshal.StructureToPtr(kwargs, kwargsPtr, false);
+            return SoapySDRDevice_setupStream(device, direction, format, channels, numChannels, kwargsPtr);
+        }
+        finally
+        {
+            for (var i = 0; i < count; i++)
+            {
+                if (keyPtrs[i] != IntPtr.Zero) Marshal.FreeHGlobal(keyPtrs[i]);
+                if (valuePtrs[i] != IntPtr.Zero) Marshal.FreeHGlobal(valuePtrs[i]);
+            }
+
+            Marshal.FreeHGlobal(keysArray);
+            Marshal.FreeHGlobal(valuesArray);
+            Marshal.FreeHGlobal(kwargsPtr);
         }
     }
 
@@ -369,6 +438,52 @@ public static class SoapySdrNative
         catch (EntryPointNotFoundException)
         {
             return Array.Empty<string>();
+        }
+    }
+
+    public static IReadOnlyList<string> GetModuleSearchPaths()
+    {
+        try
+        {
+            var list = SoapySDR_listSearchPaths(out var length);
+            return ReadStringList(ref list, length);
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or BadImageFormatException or EntryPointNotFoundException)
+        {
+            return Array.Empty<string>();
+        }
+    }
+
+    public static IReadOnlyList<string> GetModules()
+    {
+        try
+        {
+            var list = SoapySDR_listModules(out var length);
+            return ReadStringList(ref list, length);
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or BadImageFormatException or EntryPointNotFoundException)
+        {
+            return Array.Empty<string>();
+        }
+    }
+
+    public static bool LoadModules(out string? error)
+    {
+        try
+        {
+            SoapySDR_loadModules();
+            error = null;
+            return true;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            error = null;
+            return true;
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or BadImageFormatException)
+        {
+            error = ex.Message;
+            return false;
         }
     }
 
@@ -570,6 +685,15 @@ public static class SoapySdrNative
         nuint length;
         try
         {
+            try
+            {
+                SoapySDR_loadModules();
+            }
+            catch (EntryPointNotFoundException)
+            {
+                // Older SoapySDR builds load modules automatically during enumerate.
+            }
+
             list = SoapySDRDevice_enumerate(IntPtr.Zero, out length);
         }
         catch (DllNotFoundException)

@@ -17,13 +17,21 @@
     <Border Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" Padding="20">
         <StackPanel>
             <TextBlock Text="PPM calibration wizard" FontSize="18" FontWeight="Bold" Foreground="{DynamicResource TextBrush}" AutomationProperties.AutomationId="PpmCalibrationTitle"/>
-            <TextBlock Text="Enter the exact frequency of a known steady carrier, such as a signal generator or broadcast station. AetherSDR briefly tunes to the carrier, measures its offset, calculates the crystal error, and writes the correction you apply." FontSize="11.5" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,5,0,12"/>
+            <TextBlock Text="Enter the exact frequency of a known steady carrier, such as a signal generator or broadcast station. AetherSDR briefly tunes to the carrier, measures its offset, calculates the crystal error, and writes the correction to the active band's PPM offset." FontSize="11.5" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,5,0,12"/>
             <Grid Margin="0,0,0,8">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <TextBlock Grid.Column="0" Text="CURRENT CORRECTION" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
+                <TextBlock Grid.Column="0" Text="ACTIVE BAND" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
+                <TextBlock x:Name="CurrentBandText" Grid.Column="1" Text="HF (below 30 MHz)" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right" VerticalAlignment="Center" AutomationProperties.AutomationId="PpmBandValue"/>
+            </Grid>
+            <Grid Margin="0,0,0,8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0" Text="CURRENT EFFECTIVE CORRECTION" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
                 <TextBlock x:Name="CurrentPpmText" Grid.Column="1" Text="0 ppm" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right" VerticalAlignment="Center" AutomationProperties.AutomationId="PpmCurrentValue"/>
             </Grid>
             <TextBlock Text="KNOWN CARRIER (MHz)" Style="{StaticResource FieldLabel}" Margin="0,0,0,3"/>

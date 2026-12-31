@@ -36,6 +36,7 @@ public sealed class SoapySdrReceiver : ISdrReceiver
     private IReadOnlyList<SdrGpioBank> _gpioBanks = Array.Empty<SdrGpioBank>();
     private long _gpioTicks;
     private bool _gpioInitialized;
+    private IReadOnlyDictionary<string, string> _streamArgs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
     public SoapySdrReceiver(string driverKey, string modelName)
     {
@@ -48,6 +49,16 @@ public sealed class SoapySdrReceiver : ISdrReceiver
     public string TunerName { get; private set; } = "SoapySDR";
 
     public int[] TunerGainsTenthDb { get; private set; } = Array.Empty<int>();
+
+    public int[] BuiltInTunerGainsTenthDb => TunerGainsTenthDb;
+
+    public bool R82xxGainStagesSupported => false;
+
+    public int R82xxLnaIndex => 0;
+
+    public int R82xxMixerIndex => 0;
+
+    public int R82xxVgaIndex => 0;
 
     public bool GainStagesSupported => _gainStages.Count > 0;
 
@@ -90,6 +101,8 @@ public sealed class SoapySdrReceiver : ISdrReceiver
     public IReadOnlyList<string> TimeSources { get; private set; } = Array.Empty<string>();
 
     public string TimeSource { get; private set; } = "Internal";
+
+    public IReadOnlyDictionary<string, string> StreamArgs => _streamArgs;
 
     public IReadOnlyList<SdrSensor> ReadSensors()
     {
@@ -229,6 +242,7 @@ public sealed class SoapySdrReceiver : ISdrReceiver
         try
         {
             TunerName = string.IsNullOrWhiteSpace(options.ModelName) ? "SoapySDR" : options.ModelName;
+            _streamArgs = SoapyStreamArgsPolicy.Normalize(options.StreamArgs);
 
             _globalSensorNames = SoapySdrNative.GetSensorNames(_device).ToList();
             _channelSensorNames = SoapySdrNative.GetChannelSensorNames(_device, RxDirection, 0).ToList();
@@ -369,7 +383,7 @@ public sealed class SoapySdrReceiver : ISdrReceiver
             Marshal.WriteIntPtr(channels, IntPtr.Zero);
             foreach (var format in new[] { "CS8", "CS16", "CF32" })
             {
-                var stream = SoapySdrNative.SoapySDRDevice_setupStream(_device, RxDirection, format, channels, 1, IntPtr.Zero);
+                var stream = SoapySdrNative.SetupStream(_device, RxDirection, format, channels, 1, _streamArgs);
                 if (stream == IntPtr.Zero) continue;
                 _stream = stream;
                 _streamFormat = format;
@@ -487,6 +501,12 @@ public sealed class SoapySdrReceiver : ISdrReceiver
     public bool SetTunerFilterBandwidth(TunerFilterBandwidthMode mode) => false;
 
     public bool SetUpconverter(bool enabled, double loHz, UpconverterMode mode = UpconverterMode.Sum) => false;
+
+    public bool SetGainTable(IReadOnlyList<int>? customGainTable) => false;
+
+    public bool SetR82xxGainStage(string name, int index) => false;
+
+    public bool SetR82xxGainDistribution(int lnaIndex, int mixerIndex, int vgaIndex) => false;
 
     public bool SetGainStage(string name, int tenthDb)
     {

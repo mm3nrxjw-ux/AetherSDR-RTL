@@ -7,7 +7,7 @@ using NAudio.Wave;
 namespace AetherSdr.Core.Engine;
 
 /// <summary>
-/// Owns the selected SDR receiver backend, DSP thread, audio output and WAV recorder.
+/// Owns the selected SDR receiver backend, DSP thread, audio output and audio recorder.
 /// All public control methods are safe to call from the UI thread.
 /// </summary>
 public sealed class SdrEngine : IDisposable
@@ -15,7 +15,8 @@ public sealed class SdrEngine : IDisposable
     public const uint TunerMinFrequencyHz = 24_000_000;
     public const uint DirectSamplingMinFrequencyHz = 500_000;
     public const uint MaxFrequencyHz = 1_766_000_000;
-    public const int FftSize = 4096;
+    public const int FftSize = FftPolicy.DefaultSize;
+    public const int MaxFftSize = FftPolicy.MaxSize;
     public const int AudioSampleRate = Demodulator.AudioSampleRate;
 
     private const int BlockBytes = 32768;
@@ -23,6 +24,7 @@ public sealed class SdrEngine : IDisposable
     private const int RingCapacity = 4 * 1024 * 1024;
     private const int AutoTuneFftSize = 32768;
     private const int AutoTuneSnapshotBytes = AutoTuneFftSize * 2;
+    private const int FftHistoryCapacityBytes = FftPolicy.MaxSize * FftPolicy.MaxAveraging * 2;
 
     private readonly ByteRingBuffer _ring = new(RingCapacity);
     private readonly AutoResetEvent _dataEvent = new(false);
@@ -45,10 +47,20 @@ public sealed class SdrEngine : IDisposable
     private readonly float[] _audioR = new float[8192];
     private readonly short[] _pcm = new short[8192 * 2];
     private readonly byte[] _pcmBytes = new byte[8192 * 4];
-    private readonly float[] _fftScratch = new float[FftSize];
-    private readonly float[] _latestSpectrum = new float[FftSize];
-    private readonly SpectrumAnalyzer _analyzer = new(FftSize);
+    private readonly byte[] _fftHistory = new byte[FftHistoryCapacityBytes];
+    private readonly byte[] _fftInputScratch = new byte[FftHistoryCapacityBytes];
+    private readonly float[] _fftScratch = new float[FftPolicy.MaxSize];
+    private readonly float[] _fftPowerScratch = new float[FftPolicy.MaxSize];
+    private readonly float[] _latestSpectrum = new float[FftPolicy.MaxSize];
+    private SpectrumAnalyzer _analyzer = new(FftPolicy.DefaultSize, FftWindow.Hann);
+    private int _fftSize = FftPolicy.DefaultSize;
+    private FftWindow _fftWindow = FftWindow.Hann;
+    private int _fftAveraging = FftPolicy.DefaultAveraging;
+    private int _fftOverlapPercent = FftPolicy.DefaultOverlapPercent;
+    private int _fftHistoryWrite;
+    private int _fftHistoryCount;
     private readonly AudioAgc _agc = new();
+    private readonly AudioEqualizer _equalizer = new(Demodulator.AudioSampleRate);
     private readonly AudioCompressor _compressor = new(Demodulator.AudioSampleRate);
     private readonly NoiseReductionChain _noiseReduction = new();
     private readonly FmNoiseReduction _fmNoiseReduction = new();
@@ -120,6 +132,14 @@ public sealed class SdrEngine : IDisposable
     private double _notchFrequencyHz = 1000.0;
     private bool _autoNotchEnabled;
     private double _autoNotchLevel = 50.0;
+    private bool _spectralNrEnabled;
+    private SpectralNoiseReductionMode _spectralNrMode = SpectralNoiseReductionMode.Wiener;
+    private double _spectralNrStrength = SpectralNoiseReductionPolicy.DefaultStrength;
+    private bool _adaptiveFilterEnabled;
+    private AdaptiveFilterMode _adaptiveFilterMode = AdaptiveFilterMode.Lms;
+    private double _adaptiveFilterStrength = AdaptiveFilterPolicy.DefaultStrength;
+    private bool _equalizerEnabled;
+    private double[] _equalizerGains = AudioEqualizerPolicy.CreateFlatGains();
     private int _configVersion;
 
     private double _signalDbfs = -120;
@@ -138,6 +158,11 @@ public sealed class SdrEngine : IDisposable
     private int _gainTenthDb = 300;
     private bool _gainStagesSupported;
     private GainStage[] _gainStages = Array.Empty<GainStage>();
+    private int[] _builtInTunerGainsTenthDb = Array.Empty<int>();
+    private bool _r82xxGainStagesSupported;
+    private int _r82xxLnaIndex;
+    private int _r82xxMixerIndex;
+    private int _r82xxVgaIndex = R82xxGainPolicy.VgaAgcIndex;
     private bool _usbTransferSupported;
     private int _usbBufferCount = RtlUsbBufferPolicy.DefaultBufferCount;
     private int _usbBufferSizeKb = RtlUsbBufferPolicy.DefaultBufferSizeKb;
@@ -167,6 +192,7 @@ public sealed class SdrEngine : IDisposable
     private double _hardwareCenterFrequency;
     private bool _sensorsSupported;
     private bool _gpioSupported;
+    private string[] _streamArgs = Array.Empty<string>();
     private string _receiverModelId = SdrReceiverCatalog.Default.Id;
     private int[] _tunerGainsTenthDb = Array.Empty<int>();
 
@@ -176,10 +202,44 @@ public sealed class SdrEngine : IDisposable
     private bool _audioAvailable;
     private string? _audioError;
     private string? _audioDeviceId;
+    private bool _audioExclusiveMode;
+    private int _audioLatencyMs = AudioOutputPolicy.SharedLatencyMs;
+    private int _audioJitterBufferMs = AudioOutputPolicy.SharedBufferMs;
+    private int _audioOutputSampleRate = AudioOutputPolicy.DefaultSampleRateHz;
+    private AudioChannelMode _audioChannelMode = AudioChannelMode.Stereo;
+    private AudioChannelMapping _audioChannelMapping = AudioChannelMapping.Stereo;
+    private bool _audioExclusiveActive;
+    private bool _audioExclusiveFallback;
+    private string? _audioFallbackReason;
+    private AudioOutputResampler? _audioResampler;
 
-    private WaveFileWriter? _waveWriter;
+    private IRecordingEncoder? _recorder;
     private string? _recordPath;
+    private string? _recordBasePath;
+    private RecordingMetadata? _recordMetadata;
+    private RecordingFormat _recordFormat = RecordingFormat.Wav;
+    private RecordingSplitMode _recordSplitMode = RecordingSplitMode.None;
+    private int _recordSplitDurationSeconds = RecordingSplitPolicy.DefaultDurationSeconds;
+    private int _recordSplitSizeMb = RecordingSplitPolicy.DefaultSizeMb;
+    private long _recordBytesWritten;
+    private int _recordSegmentIndex = 1;
     private readonly Stopwatch _recordStopwatch = new();
+
+    private readonly object _iqRecordLock = new();
+    private readonly object _playbackLock = new();
+    private FileStream? _iqRecordStream;
+    private string? _iqRecordPath;
+    private IqRecordingMetadata? _iqRecordMetadata;
+    private int _iqRecordSampleRate;
+    private long _iqRecordBytes;
+    private volatile bool _playbackActive;
+    private bool _playbackFinished;
+    private string? _playbackPath;
+    private Thread? _playbackThread;
+    private int _playbackSampleRate;
+    private long _playbackTotalBytes;
+    private long _playbackBytesRead;
+    private readonly Stopwatch _playbackStopwatch = new();
 
     public SdrEngine()
     {
@@ -258,11 +318,15 @@ public sealed class SdrEngine : IDisposable
                     options.TunerFilterBandwidth,
                     _upconverterEnabled,
                     _upconverterLoHz,
-                    _upconverterMode));
+                    _upconverterMode,
+                    StreamArgs: options.StreamArgs,
+                    CustomGainTableTenthDb: options.CustomGainTableTenthDb,
+                    R82xxGainDistribution: options.R82xxGainDistribution));
 
                 _receiver = receiver;
                 var tunerName = receiver.TunerName;
                 var gains = receiver.TunerGainsTenthDb;
+                var builtInGains = receiver.BuiltInTunerGainsTenthDb;
                 var actualRate = receiver.ActualSampleRate;
                 _sampleRateFallback = receiver.SampleRateFallback;
                 var actualCenter = receiver.ActualCenterFrequency;
@@ -279,6 +343,10 @@ public sealed class SdrEngine : IDisposable
                 var actualGain = receiver.ActualGainTenthDb;
                 var gainStagesSupported = receiver.GainStagesSupported;
                 var gainStages = receiver.GainStages.ToArray();
+                var r82xxGainStagesSupported = receiver.R82xxGainStagesSupported;
+                var r82xxLnaIndex = receiver.R82xxLnaIndex;
+                var r82xxMixerIndex = receiver.R82xxMixerIndex;
+                var r82xxVgaIndex = receiver.R82xxVgaIndex;
                 var usbTransferSupported = receiver.UsbTransferSupported;
                 var usbBufferCount = receiver.UsbBufferCount;
                 var usbBufferSizeKb = receiver.UsbBufferSizeKb;
@@ -300,6 +368,7 @@ public sealed class SdrEngine : IDisposable
                 var timeSources = receiver.TimeSources.ToArray();
                 var timeSource = receiver.TimeSource;
                 var gpioSupported = receiver.GpioSupported;
+                var streamArgs = SoapyStreamArgsPolicy.ToArray(receiver.StreamArgs);
 
                 lock (_tuneLock)
                 {
@@ -364,6 +433,14 @@ public sealed class SdrEngine : IDisposable
                     _notchFrequencyHz = Math.Clamp(options.NotchFrequencyHz, 50.0, 5000.0);
                     _autoNotchEnabled = options.AutoNotchEnabled;
                     _autoNotchLevel = Math.Clamp(options.AutoNotchLevel, 0.0, 100.0);
+                    _spectralNrEnabled = options.SpectralNrEnabled;
+                    _spectralNrMode = SpectralNoiseReductionPolicy.NormalizeMode(options.SpectralNrMode);
+                    _spectralNrStrength = SpectralNoiseReductionPolicy.NormalizeStrength(options.SpectralNrStrength);
+                    _adaptiveFilterEnabled = options.AdaptiveFilterEnabled;
+                    _adaptiveFilterMode = AdaptiveFilterPolicy.NormalizeMode(options.AdaptiveFilterMode);
+                    _adaptiveFilterStrength = AdaptiveFilterPolicy.NormalizeStrength(options.AdaptiveFilterStrength);
+                    _equalizerEnabled = options.EqualizerEnabled;
+                    _equalizerGains = AudioEqualizerPolicy.ParseGains(options.EqualizerGains);
                     _offsetTuningEnabled = options.OffsetTuningEnabled;
                     _offsetTuningHz = Math.Clamp(options.OffsetTuningHz, 50_000.0, 1_000_000.0);
                     _upconverterEnabled = upconverterEnabled;
@@ -377,10 +454,15 @@ public sealed class SdrEngine : IDisposable
                     _deviceName = options.DeviceName;
                     _tunerName = tunerName;
                     _tunerGainsTenthDb = gains;
+                    _builtInTunerGainsTenthDb = builtInGains;
                     _gainAuto = options.GainAuto;
                     _gainTenthDb = actualGain;
                     _gainStagesSupported = gainStagesSupported;
                     _gainStages = gainStages;
+                    _r82xxGainStagesSupported = r82xxGainStagesSupported;
+                    _r82xxLnaIndex = r82xxLnaIndex;
+                    _r82xxMixerIndex = r82xxMixerIndex;
+                    _r82xxVgaIndex = r82xxVgaIndex;
                     _usbTransferSupported = usbTransferSupported;
                     _usbBufferCount = usbBufferCount;
                     _usbBufferSizeKb = usbBufferSizeKb;
@@ -404,6 +486,7 @@ public sealed class SdrEngine : IDisposable
                     _hardwareCenterFrequency = hardwareCenter;
                     _sensorsSupported = receiver.BackendName == "SoapySDR";
                     _gpioSupported = gpioSupported;
+                    _streamArgs = streamArgs;
                     _clockSourceSupported = clockSourceSupported;
                     _clockSources = clockSources;
                     _clockSource = string.IsNullOrWhiteSpace(clockSource) ? "Internal" : clockSource;
@@ -431,7 +514,15 @@ public sealed class SdrEngine : IDisposable
                 _squelchGain = 1.0;
                 _lastFftTicks = 0;
                 _lastAutoModeTicks = 0;
+                lock (_spectrumLock)
+                {
+                    _fftHistoryWrite = 0;
+                    _fftHistoryCount = 0;
+                    Array.Fill(_latestSpectrum, -140f);
+                    _spectrumVersion++;
+                }
                 _agc.Reset();
+                _equalizer.Reset();
                 _compressor.Reset();
                 _noiseReduction.Reset();
                 _fmNoiseReduction.Reset();
@@ -467,6 +558,11 @@ public sealed class SdrEngine : IDisposable
     public void Stop()
     {
         _running = false;
+        lock (_playbackLock)
+        {
+            _playbackActive = false;
+        }
+
         var receiver = _receiver;
         if (receiver != null)
         {
@@ -489,8 +585,26 @@ public sealed class SdrEngine : IDisposable
             dspThread.Join(2000);
         }
 
+        var playbackThread = _playbackThread;
+        _playbackThread = null;
+        if (playbackThread != null && playbackThread != Thread.CurrentThread)
+        {
+            playbackThread.Join(2000);
+        }
+
         StopAudioOutput();
         StopRecording();
+        StopIqRecording();
+        _playbackStopwatch.Stop();
+        lock (_playbackLock)
+        {
+            _playbackActive = false;
+            _playbackFinished = false;
+            _playbackPath = null;
+            _playbackSampleRate = 0;
+            _playbackTotalBytes = 0;
+            _playbackBytesRead = 0;
+        }
 
         lock (_controlLock)
         {
@@ -527,11 +641,18 @@ public sealed class SdrEngine : IDisposable
             _hardwareCenterFrequency = 0;
             _sensorsSupported = false;
             _gpioSupported = false;
+            _streamArgs = Array.Empty<string>();
         }
     }
 
     public void TuneTo(double frequencyHz)
     {
+        if (_playbackActive)
+        {
+            SetPlaybackVfo(frequencyHz);
+            return;
+        }
+
         var requested = ClampFrequency(frequencyHz);
         var hardwareCenter = ComputeHardwareCenter(requested, _actualSampleRate);
         uint actual = hardwareCenter;
@@ -563,6 +684,12 @@ public sealed class SdrEngine : IDisposable
 
     public void SetVfoFrequency(double frequencyHz)
     {
+        if (_playbackActive)
+        {
+            SetPlaybackVfo(frequencyHz);
+            return;
+        }
+
         var requested = ClampFrequency(frequencyHz);
         double center;
         uint rate;
@@ -591,6 +718,10 @@ public sealed class SdrEngine : IDisposable
         var actualGain = gainTenthDb;
         GainStage[] stages = Array.Empty<GainStage>();
         var stagesSupported = false;
+        var r82xxSupported = false;
+        var lnaIndex = 0;
+        var mixerIndex = 0;
+        var vgaIndex = R82xxGainPolicy.VgaAgcIndex;
         lock (_controlLock)
         {
             if (_receiver != null)
@@ -599,6 +730,10 @@ public sealed class SdrEngine : IDisposable
                 actualGain = _receiver.ActualGainTenthDb;
                 stages = _receiver.GainStages.ToArray();
                 stagesSupported = _receiver.GainStagesSupported;
+                r82xxSupported = _receiver.R82xxGainStagesSupported;
+                lnaIndex = _receiver.R82xxLnaIndex;
+                mixerIndex = _receiver.R82xxMixerIndex;
+                vgaIndex = _receiver.R82xxVgaIndex;
             }
         }
 
@@ -608,7 +743,161 @@ public sealed class SdrEngine : IDisposable
             if (!auto) _gainTenthDb = actualGain;
             _gainStages = stages;
             _gainStagesSupported = stagesSupported;
+            _r82xxGainStagesSupported = r82xxSupported;
+            _r82xxLnaIndex = lnaIndex;
+            _r82xxMixerIndex = mixerIndex;
+            _r82xxVgaIndex = vgaIndex;
         }
+    }
+
+    public bool SetGainTable(IReadOnlyList<int>? customGainTable)
+    {
+        bool auto;
+        int currentGain;
+        lock (_statusLock)
+        {
+            auto = _gainAuto;
+            currentGain = _gainTenthDb;
+        }
+
+        var applied = false;
+        var actualGain = currentGain;
+        int[] gains = Array.Empty<int>();
+        GainStage[] stages = Array.Empty<GainStage>();
+        var stagesSupported = false;
+        var r82xxSupported = false;
+        var lnaIndex = 0;
+        var mixerIndex = 0;
+        var vgaIndex = R82xxGainPolicy.VgaAgcIndex;
+        lock (_controlLock)
+        {
+            if (_receiver == null) return false;
+            applied = _receiver.SetGainTable(customGainTable);
+            if (!applied) return false;
+            gains = _receiver.TunerGainsTenthDb.ToArray();
+            if (!auto && gains.Length > 0)
+            {
+                var targetGain = gains.OrderBy(g => Math.Abs(g - currentGain)).First();
+                if (targetGain != currentGain)
+                {
+                    _receiver.SetGain(false, targetGain);
+                }
+            }
+
+            actualGain = _receiver.ActualGainTenthDb;
+            stages = _receiver.GainStages.ToArray();
+            stagesSupported = _receiver.GainStagesSupported;
+            r82xxSupported = _receiver.R82xxGainStagesSupported;
+            lnaIndex = _receiver.R82xxLnaIndex;
+            mixerIndex = _receiver.R82xxMixerIndex;
+            vgaIndex = _receiver.R82xxVgaIndex;
+        }
+
+        lock (_statusLock)
+        {
+            _tunerGainsTenthDb = gains;
+            if (!auto) _gainTenthDb = actualGain;
+            _gainStages = stages;
+            _gainStagesSupported = stagesSupported;
+            _r82xxGainStagesSupported = r82xxSupported;
+            _r82xxLnaIndex = lnaIndex;
+            _r82xxMixerIndex = mixerIndex;
+            _r82xxVgaIndex = vgaIndex;
+        }
+
+        return true;
+    }
+
+    public bool SetR82xxGainStage(string name, int index)
+    {
+        bool auto;
+        int currentGain;
+        lock (_statusLock)
+        {
+            auto = _gainAuto;
+            currentGain = _gainTenthDb;
+        }
+
+        if (auto) return false;
+
+        var applied = false;
+        var actualGain = currentGain;
+        var supported = false;
+        var lnaIndex = 0;
+        var mixerIndex = 0;
+        var vgaIndex = R82xxGainPolicy.VgaAgcIndex;
+        lock (_controlLock)
+        {
+            if (_receiver == null) return false;
+            applied = _receiver.SetR82xxGainStage(name, index);
+            if (applied)
+            {
+                actualGain = _receiver.ActualGainTenthDb;
+                supported = _receiver.R82xxGainStagesSupported;
+                lnaIndex = _receiver.R82xxLnaIndex;
+                mixerIndex = _receiver.R82xxMixerIndex;
+                vgaIndex = _receiver.R82xxVgaIndex;
+            }
+        }
+
+        if (!applied) return false;
+
+        lock (_statusLock)
+        {
+            _gainTenthDb = actualGain;
+            _r82xxGainStagesSupported = supported;
+            _r82xxLnaIndex = lnaIndex;
+            _r82xxMixerIndex = mixerIndex;
+            _r82xxVgaIndex = vgaIndex;
+        }
+
+        return true;
+    }
+
+    public bool SetR82xxGainDistribution(int lnaIndex, int mixerIndex, int vgaIndex)
+    {
+        bool auto;
+        int currentGain;
+        lock (_statusLock)
+        {
+            auto = _gainAuto;
+            currentGain = _gainTenthDb;
+        }
+
+        if (auto) return false;
+
+        var applied = false;
+        var actualGain = currentGain;
+        var supported = false;
+        var actualLna = 0;
+        var actualMixer = 0;
+        var actualVga = R82xxGainPolicy.VgaAgcIndex;
+        lock (_controlLock)
+        {
+            if (_receiver == null) return false;
+            applied = _receiver.SetR82xxGainDistribution(lnaIndex, mixerIndex, vgaIndex);
+            if (applied)
+            {
+                actualGain = _receiver.ActualGainTenthDb;
+                supported = _receiver.R82xxGainStagesSupported;
+                actualLna = _receiver.R82xxLnaIndex;
+                actualMixer = _receiver.R82xxMixerIndex;
+                actualVga = _receiver.R82xxVgaIndex;
+            }
+        }
+
+        if (!applied) return false;
+
+        lock (_statusLock)
+        {
+            _gainTenthDb = actualGain;
+            _r82xxGainStagesSupported = supported;
+            _r82xxLnaIndex = actualLna;
+            _r82xxMixerIndex = actualMixer;
+            _r82xxVgaIndex = actualVga;
+        }
+
+        return true;
     }
 
     public bool SetTunerFilterBandwidth(TunerFilterBandwidthMode mode)
@@ -651,6 +940,10 @@ public sealed class SdrEngine : IDisposable
         var actualGain = _gainTenthDb;
         GainStage[] stages = Array.Empty<GainStage>();
         var stagesSupported = false;
+        var r82xxSupported = false;
+        var lnaIndex = 0;
+        var mixerIndex = 0;
+        var vgaIndex = R82xxGainPolicy.VgaAgcIndex;
         lock (_controlLock)
         {
             if (_receiver != null)
@@ -661,6 +954,10 @@ public sealed class SdrEngine : IDisposable
                     actualGain = _receiver.ActualGainTenthDb;
                     stages = _receiver.GainStages.ToArray();
                     stagesSupported = _receiver.GainStagesSupported;
+                    r82xxSupported = _receiver.R82xxGainStagesSupported;
+                    lnaIndex = _receiver.R82xxLnaIndex;
+                    mixerIndex = _receiver.R82xxMixerIndex;
+                    vgaIndex = _receiver.R82xxVgaIndex;
                 }
             }
         }
@@ -672,6 +969,10 @@ public sealed class SdrEngine : IDisposable
             _gainTenthDb = actualGain;
             _gainStages = stages;
             _gainStagesSupported = stagesSupported;
+            _r82xxGainStagesSupported = r82xxSupported;
+            _r82xxLnaIndex = lnaIndex;
+            _r82xxMixerIndex = mixerIndex;
+            _r82xxVgaIndex = vgaIndex;
         }
 
         return true;
@@ -1144,6 +1445,35 @@ public sealed class SdrEngine : IDisposable
         }
     }
 
+    public void SetSpectralNoiseReduction(bool enabled, SpectralNoiseReductionMode mode, double strength)
+    {
+        lock (_configLock)
+        {
+            _spectralNrEnabled = enabled;
+            _spectralNrMode = SpectralNoiseReductionPolicy.NormalizeMode(mode);
+            _spectralNrStrength = SpectralNoiseReductionPolicy.NormalizeStrength(strength);
+        }
+    }
+
+    public void SetAdaptiveNoiseFilter(bool enabled, AdaptiveFilterMode mode, double strength)
+    {
+        lock (_configLock)
+        {
+            _adaptiveFilterEnabled = enabled;
+            _adaptiveFilterMode = AdaptiveFilterPolicy.NormalizeMode(mode);
+            _adaptiveFilterStrength = AdaptiveFilterPolicy.NormalizeStrength(strength);
+        }
+    }
+
+    public void SetEqualizer(bool enabled, double[]? gains)
+    {
+        lock (_configLock)
+        {
+            _equalizerEnabled = enabled;
+            _equalizerGains = AudioEqualizerPolicy.NormalizeGains(gains);
+        }
+    }
+
     public static bool IsBroadcastBand(double frequencyHz) =>
         frequencyHz >= 87_500_000.0 && frequencyHz <= 108_000_000.0;
 
@@ -1422,12 +1752,79 @@ public sealed class SdrEngine : IDisposable
         }
     }
 
+    public void SetAudioOutputSettings(bool exclusive, int latencyMs, int jitterBufferMs, int outputSampleRate)
+    {
+        lock (_audioLock)
+        {
+            _audioExclusiveMode = exclusive;
+            _audioLatencyMs = AudioOutputPolicy.NormalizeLatencyMs(latencyMs);
+            _audioJitterBufferMs = AudioOutputPolicy.NormalizeJitterBufferMs(jitterBufferMs);
+            _audioOutputSampleRate = AudioOutputPolicy.NormalizeSampleRate(outputSampleRate);
+        }
+
+        if (_running && (_receiver != null || _playbackActive))
+        {
+            StartAudioOutput(_audioDeviceId);
+        }
+    }
+
+    public void SetAudioChannelRouting(AudioChannelMode mode, AudioChannelMapping mapping)
+    {
+        lock (_configLock)
+        {
+            _audioChannelMode = AudioChannelRoutingPolicy.NormalizeMode(mode);
+            _audioChannelMapping = AudioChannelRoutingPolicy.NormalizeMapping(mapping);
+        }
+    }
+
+    public void SetFftSettings(int fftSize, FftWindow window, int averaging, int overlapPercent)
+    {
+        fftSize = FftPolicy.NormalizeSize(fftSize);
+        window = FftPolicy.NormalizeWindow(window);
+        averaging = FftPolicy.NormalizeAveraging(averaging);
+        overlapPercent = FftPolicy.NormalizeOverlapPercent(overlapPercent);
+        lock (_spectrumLock)
+        {
+            if (fftSize == _fftSize && window == _fftWindow && averaging == _fftAveraging && overlapPercent == _fftOverlapPercent)
+            {
+                return;
+            }
+
+            _fftSize = fftSize;
+            _fftWindow = window;
+            _fftAveraging = averaging;
+            _fftOverlapPercent = overlapPercent;
+            _analyzer = new SpectrumAnalyzer(fftSize, window);
+            Array.Fill(_latestSpectrum, -140f);
+            _spectrumVersion++;
+            _lastFftTicks = 0;
+        }
+    }
+
     public void SetAudioDevice(string? deviceId)
     {
         _audioDeviceId = deviceId;
         if (_running)
         {
             StartAudioOutput(deviceId);
+        }
+    }
+
+    public void SetRecordingFormat(RecordingFormat format)
+    {
+        lock (_recordLock)
+        {
+            _recordFormat = RecordingFormatPolicy.Normalize(format);
+        }
+    }
+
+    public void SetRecordingSplit(RecordingSplitMode mode, int durationSeconds, int sizeMb)
+    {
+        lock (_recordLock)
+        {
+            _recordSplitMode = RecordingSplitPolicy.NormalizeMode(mode);
+            _recordSplitDurationSeconds = RecordingSplitPolicy.NormalizeDurationSeconds(durationSeconds);
+            _recordSplitSizeMb = RecordingSplitPolicy.NormalizeSizeMb(sizeMb);
         }
     }
 
@@ -1441,10 +1838,21 @@ public sealed class SdrEngine : IDisposable
 
         lock (_recordLock)
         {
-            _waveWriter?.Dispose();
-            _waveWriter = new WaveFileWriter(path, new WaveFormat(AudioSampleRate, 16, 2));
-            _recordPath = path;
+            try
+            {
+                _recorder?.Dispose();
+            }
+            catch
+            {
+                // Ignore close failures from a superseded recording.
+            }
+
+            _recorder = null;
+            _recordBasePath = path;
+            _recordSegmentIndex = 1;
+            _recordBytesWritten = 0;
             _recordStopwatch.Restart();
+            StartRecordingSegmentLocked(path, DateTimeOffset.Now);
         }
     }
 
@@ -1453,21 +1861,533 @@ public sealed class SdrEngine : IDisposable
         lock (_recordLock)
         {
             var path = _recordPath;
-            _waveWriter?.Dispose();
-            _waveWriter = null;
+            if (_recorder != null)
+            {
+                try
+                {
+                    _recorder.Complete();
+                }
+                catch
+                {
+                    // Keep the metadata update best-effort if finalization fails.
+                }
+                finally
+                {
+                    try
+                    {
+                        _recorder.Dispose();
+                    }
+                    catch
+                    {
+                        // Ignore close failures after stopping a recording.
+                    }
+
+                    _recorder = null;
+                }
+
+                FinalizeRecordingSegmentLocked("Stopped");
+            }
+
             _recordPath = null;
+            _recordBasePath = null;
+            _recordMetadata = null;
+            _recordBytesWritten = 0;
+            _recordSegmentIndex = 1;
             _recordStopwatch.Stop();
             return path;
         }
     }
 
-    public bool TryGetSpectrum(float[] destination, out long version)
+    public string StartIqRecording(string path)
+    {
+        if (!_running || _receiver == null || _playbackActive)
+        {
+            throw new InvalidOperationException("Start the receiver before recording IQ.");
+        }
+
+        var directory = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(directory))
+        {
+            Directory.CreateDirectory(directory);
+        }
+
+        double center, vfo, bandwidth;
+        lock (_tuneLock)
+        {
+            center = _centerFrequency;
+            vfo = _vfoFrequency;
+        }
+
+        DemodMode mode;
+        uint rate;
+        lock (_configLock)
+        {
+            mode = _mode;
+            rate = _actualSampleRate;
+            bandwidth = _bandwidthHz;
+        }
+
+        string deviceName, tunerName;
+        lock (_statusLock)
+        {
+            deviceName = _deviceName;
+            tunerName = _tunerName;
+        }
+
+        var sampleRate = (int)rate;
+        if (sampleRate <= 0) sampleRate = IqRecordingPolicy.DefaultSampleRateHz;
+        lock (_iqRecordLock)
+        {
+            try
+            {
+                _iqRecordStream?.Dispose();
+            }
+            catch
+            {
+                // Ignore close failures from a superseded IQ recording.
+            }
+
+            _iqRecordStream = null;
+            try
+            {
+                _iqRecordStream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.Read);
+                _iqRecordPath = path;
+                _iqRecordSampleRate = sampleRate;
+                _iqRecordBytes = 0;
+                _iqRecordMetadata = new IqRecordingMetadata
+                {
+                    RecordingFile = Path.GetFileName(path),
+                    Format = IqRecordingPolicy.FormatLabel,
+                    SampleFormat = IqRecordingPolicy.SampleFormat,
+                    SampleRateHz = sampleRate,
+                    CenterFrequencyHz = center,
+                    CenterFrequencyMHz = Math.Round(center / 1_000_000.0, 6),
+                    VfoFrequencyHz = vfo,
+                    VfoFrequencyMHz = Math.Round(vfo / 1_000_000.0, 6),
+                    Mode = mode.ToString(),
+                    BandwidthHz = bandwidth,
+                    StartTime = DateTimeOffset.Now,
+                    DeviceName = deviceName,
+                    TunerName = tunerName,
+                };
+                IqRecordingMetadataStore.TryWrite(path, _iqRecordMetadata, out _);
+                return path;
+            }
+            catch
+            {
+                try
+                {
+                    _iqRecordStream?.Dispose();
+                }
+                catch
+                {
+                    // Ignore cleanup failures while propagating the start error.
+                }
+
+                _iqRecordStream = null;
+                _iqRecordPath = null;
+                _iqRecordMetadata = null;
+                _iqRecordBytes = 0;
+                _iqRecordSampleRate = 0;
+                throw;
+            }
+        }
+    }
+
+    public string? StopIqRecording()
+    {
+        lock (_iqRecordLock)
+        {
+            var path = _iqRecordPath;
+            if (_iqRecordStream != null)
+            {
+                try
+                {
+                    _iqRecordStream.Flush();
+                }
+                catch
+                {
+                    // Keep metadata finalization best-effort.
+                }
+
+                try
+                {
+                    _iqRecordStream.Dispose();
+                }
+                catch
+                {
+                    // Ignore close failures after stopping IQ recording.
+                }
+
+                _iqRecordStream = null;
+                if (_iqRecordMetadata != null && path != null)
+                {
+                    _iqRecordMetadata.EndTime = DateTimeOffset.Now;
+                    _iqRecordMetadata.ByteCount = _iqRecordBytes;
+                    _iqRecordMetadata.SampleCount = IqRecordingPolicy.SampleCount(_iqRecordBytes);
+                    _iqRecordMetadata.DurationSeconds = IqRecordingPolicy.DurationSeconds(_iqRecordBytes, _iqRecordSampleRate);
+                    _iqRecordMetadata.EndReason = "Stopped";
+                    IqRecordingMetadataStore.TryWrite(path, _iqRecordMetadata, out _);
+                }
+            }
+
+            _iqRecordPath = null;
+            _iqRecordMetadata = null;
+            _iqRecordBytes = 0;
+            _iqRecordSampleRate = 0;
+            return path;
+        }
+    }
+
+    private void WriteIqRecordingChunk(ReadOnlySpan<byte> rawIq)
+    {
+        if (rawIq.Length == 0) return;
+        lock (_iqRecordLock)
+        {
+            if (_iqRecordStream == null) return;
+            try
+            {
+                _iqRecordStream.Write(rawIq);
+                _iqRecordBytes += rawIq.Length;
+            }
+            catch
+            {
+                try
+                {
+                    _iqRecordStream.Dispose();
+                }
+                catch
+                {
+                    // Ignore close failures after an IQ recording write error.
+                }
+
+                _iqRecordStream = null;
+                _iqRecordPath = null;
+                _iqRecordMetadata = null;
+                _iqRecordBytes = 0;
+                _iqRecordSampleRate = 0;
+            }
+        }
+    }
+
+    public void StartIqPlayback(string path, int sampleRateHz, uint centerFrequencyHz, uint vfoFrequencyHz)
+    {
+        if (string.IsNullOrWhiteSpace(path)) throw new ArgumentException("IQ file path is required.", nameof(path));
+        if (!File.Exists(path)) throw new FileNotFoundException("IQ file not found.", path);
+        var fileLength = new FileInfo(path).Length;
+        if (fileLength < 2) throw new InvalidOperationException("IQ file is empty or too short.");
+        if (!IqRecordingPolicy.IsValidSampleRate(sampleRateHz))
+        {
+            throw new ArgumentOutOfRangeException(nameof(sampleRateHz),
+                string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"IQ sample rate must be between {IqRecordingPolicy.MinSampleRateHz} and {IqRecordingPolicy.MaxSampleRateHz} Hz."));
+        }
+
+        Stop();
+
+        var rate = IqRecordingPolicy.NormalizeSampleRate(sampleRateHz);
+        var center = Math.Clamp((double)centerFrequencyHz, 0.0, MaxFrequencyHz);
+        var requestedVfo = vfoFrequencyHz > 0 ? (double)vfoFrequencyHz : center;
+        var vfo = IqRecordingPolicy.ClampVfoFrequency(center, rate, requestedVfo);
+        var totalBytes = fileLength & ~1L;
+
+        lock (_tuneLock)
+        {
+            _centerFrequency = center;
+            _vfoFrequency = vfo;
+            _vfoOffset = vfo - center;
+        }
+
+        lock (_configLock)
+        {
+            _sampleRate = (uint)rate;
+            _actualSampleRate = (uint)rate;
+            _configVersion++;
+        }
+
+        lock (_statusLock)
+        {
+            _deviceName = "IQ playback";
+            _tunerName = Path.GetFileName(path);
+            _hardwareCenterFrequency = center;
+            _lastError = null;
+            _sampleRateFallback = false;
+            _signalDbfs = -120;
+            _stereoLocked = false;
+            _rdsState = RdsState.Empty;
+            _cwState = CwDecoderState.Empty;
+            _audioPeak = 0;
+            _sensorsSupported = false;
+            _gpioSupported = false;
+            _streamArgs = Array.Empty<string>();
+        }
+
+        _ring.Clear();
+        lock (_snapshotLock)
+        {
+            _iqSnapshotFilled = 0;
+        }
+
+        _demodulator = null;
+        _demodulatorConfigVersion = -1;
+        _demodulatorRate = 0;
+        _squelchGain = 1.0;
+        _lastFftTicks = 0;
+        _lastAutoModeTicks = 0;
+        _agc.Reset();
+        _equalizer.Reset();
+        _compressor.Reset();
+        _noiseReduction.Reset();
+        _fmNoiseReduction.Reset();
+        _cwDecoder.Clear();
+        _cwDecoderActive = false;
+
+        lock (_playbackLock)
+        {
+            _playbackActive = true;
+            _playbackFinished = false;
+            _playbackPath = path;
+            _playbackSampleRate = rate;
+            _playbackTotalBytes = totalBytes;
+            _playbackBytesRead = 0;
+            _playbackStopwatch.Restart();
+        }
+
+        try
+        {
+            StartAudioOutput(_audioDeviceId);
+            _running = true;
+            _playbackThread = new Thread(IqPlaybackLoop) { IsBackground = true, Name = "AetherSDR IQ Playback" };
+            _playbackThread.Start();
+        }
+        catch
+        {
+            _running = false;
+            lock (_playbackLock)
+            {
+                _playbackActive = false;
+                _playbackFinished = false;
+                _playbackPath = null;
+            }
+
+            StopAudioOutput();
+            throw;
+        }
+    }
+
+    public void StopIqPlayback() => Stop();
+
+    private void SetPlaybackVfo(double frequencyHz)
+    {
+        double center;
+        lock (_tuneLock)
+        {
+            center = _centerFrequency;
+        }
+
+        int rate;
+        lock (_playbackLock)
+        {
+            rate = _playbackSampleRate;
+        }
+
+        var clamped = IqRecordingPolicy.ClampVfoFrequency(center, rate, frequencyHz);
+        lock (_tuneLock)
+        {
+            _vfoFrequency = clamped;
+            _vfoOffset = clamped - center;
+        }
+    }
+
+    private void IqPlaybackLoop()
+    {
+        string path;
+        int rate;
+        long totalBytes;
+        lock (_playbackLock)
+        {
+            path = _playbackPath ?? string.Empty;
+            rate = _playbackSampleRate;
+            totalBytes = _playbackTotalBytes;
+        }
+
+        var bytesPerSecond = (double)IqRecordingPolicy.BytesPerSecond(rate);
+        var blockSamples = Math.Clamp(rate / 100, 1024, MaxBlockSamples);
+        var blockBytes = blockSamples * 2;
+        var buffer = new byte[blockBytes];
+        long bytesRead = 0;
+        var stopwatch = Stopwatch.StartNew();
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 64 * 1024, FileOptions.SequentialScan);
+            while (_running && _playbackActive)
+            {
+                var count = stream.Read(buffer, 0, blockBytes);
+                if (count < 2) break;
+                if ((count & 1) != 0) count--;
+                var samples = count / 2;
+                ProcessBlock(buffer.AsSpan(0, count), samples);
+                bytesRead += count;
+                lock (_playbackLock)
+                {
+                    _playbackBytesRead = bytesRead;
+                }
+
+                var targetMs = bytesRead * 1000.0 / bytesPerSecond;
+                var delay = targetMs - stopwatch.Elapsed.TotalMilliseconds;
+                if (delay > 1.5)
+                {
+                    if (delay > 250) delay = 250;
+                    Thread.Sleep((int)Math.Round(delay));
+                }
+            }
+
+            if (_running && _playbackActive)
+            {
+                lock (_playbackLock)
+                {
+                    _playbackActive = false;
+                    _playbackFinished = true;
+                    _playbackBytesRead = Math.Min(bytesRead, totalBytes);
+                }
+
+                _running = false;
+            }
+        }
+        catch (Exception ex)
+        {
+            lock (_playbackLock)
+            {
+                _playbackActive = false;
+                _playbackFinished = false;
+            }
+
+            SetError($"IQ playback failed: {ex.Message}");
+            _running = false;
+        }
+    }
+
+    private void StartRecordingSegmentLocked(string path, DateTimeOffset startTime)
+    {
+        _recorder = RecordingEncoderFactory.Create(_recordFormat, path, AudioSampleRate);
+        _recordPath = path;
+        _recordBytesWritten = 0;
+        _recordMetadata = new RecordingMetadata
+        {
+            RecordingFile = Path.GetFileName(path),
+            SegmentIndex = _recordSegmentIndex,
+            FrequencyHz = _vfoFrequency,
+            FrequencyMHz = Math.Round(_vfoFrequency / 1_000_000.0, 6),
+            Mode = _mode.ToString(),
+            Format = RecordingFormatPolicy.Label(_recordFormat),
+            BandwidthHz = _bandwidthHz,
+            StartTime = startTime,
+            SampleRateHz = AudioSampleRate,
+            BitsPerSample = 16,
+            Channels = 2,
+            DeviceName = _deviceName,
+            TunerName = _tunerName,
+        };
+        RecordingMetadataStore.TryWrite(path, _recordMetadata, out _);
+    }
+
+    private void FinalizeRecordingSegmentLocked(string endReason)
+    {
+        if (_recordMetadata == null || _recordPath == null) return;
+        _recordMetadata.EndTime = DateTimeOffset.Now;
+        _recordMetadata.DurationSeconds = _recordBytesWritten / (double)RecordingSplitPolicy.BytesPerSecond(AudioSampleRate);
+        _recordMetadata.EndReason = endReason;
+        RecordingMetadataStore.TryWrite(_recordPath, _recordMetadata, out _);
+    }
+
+    private void WriteRecordingChunkLocked(int frames)
+    {
+        if (_recorder == null) return;
+        try
+        {
+            var sampleCount = frames * 2;
+            _recorder.Write(_pcm, sampleCount);
+            _recordBytesWritten += (long)sampleCount * sizeof(short);
+            if (_recordMetadata != null)
+            {
+                _recordMetadata.DurationSeconds = _recordBytesWritten / (double)RecordingSplitPolicy.BytesPerSecond(AudioSampleRate);
+            }
+
+            if (RecordingSplitPolicy.ShouldSplit(
+                _recordSplitMode,
+                _recordSplitDurationSeconds,
+                _recordSplitSizeMb,
+                _recordBytesWritten,
+                _recorder.EncodedBytes,
+                AudioSampleRate))
+            {
+                RotateRecordingSegmentLocked(_recordSplitMode == RecordingSplitMode.Duration ? "DurationLimit" : "SizeLimit");
+            }
+        }
+        catch
+        {
+            try
+            {
+                _recorder?.Dispose();
+            }
+            catch
+            {
+                // Ignore close failures after a recording write error.
+            }
+
+            _recorder = null;
+            _recordPath = null;
+            _recordBasePath = null;
+            _recordMetadata = null;
+        }
+    }
+
+    private void RotateRecordingSegmentLocked(string endReason)
+    {
+        if (_recordBasePath == null) return;
+        try
+        {
+            if (_recorder != null)
+            {
+                _recorder.Complete();
+                _recorder.Dispose();
+                _recorder = null;
+            }
+
+            FinalizeRecordingSegmentLocked(endReason);
+            _recordSegmentIndex++;
+            var nextPath = RecordingSplitPolicy.SegmentPath(_recordBasePath, _recordSegmentIndex);
+            StartRecordingSegmentLocked(nextPath, DateTimeOffset.Now);
+        }
+        catch
+        {
+            try
+            {
+                _recorder?.Dispose();
+            }
+            catch
+            {
+                // Ignore close failures after a split error.
+            }
+
+            _recorder = null;
+            _recordPath = null;
+            _recordBasePath = null;
+            _recordMetadata = null;
+        }
+    }
+
+    public bool TryGetSpectrum(float[] destination, out long version) =>
+        TryGetSpectrum(destination, out version, out _);
+
+    public bool TryGetSpectrum(float[] destination, out long version, out int fftSize)
     {
         lock (_spectrumLock)
         {
             version = _spectrumVersion;
-            if (destination.Length < FftSize) return false;
-            Array.Copy(_latestSpectrum, destination, FftSize);
+            fftSize = _fftSize;
+            if (destination.Length < fftSize) return false;
+            Array.Copy(_latestSpectrum, destination, fftSize);
             return true;
         }
     }
@@ -1502,6 +2422,16 @@ public sealed class SdrEngine : IDisposable
         double cwPitchHz, cwDecoderWpm, cwDecoderThresholdPercent;
         double ssbLowCutHz, ssbHighCutHz, fmNoiseReductionPercent;
         bool cwDecoderEnabled;
+        bool spectralNrEnabled;
+        SpectralNoiseReductionMode spectralNrMode;
+        double spectralNrStrength;
+        bool adaptiveFilterEnabled;
+        AdaptiveFilterMode adaptiveFilterMode;
+        double adaptiveFilterStrength;
+        bool equalizerEnabled;
+        double[] equalizerGains;
+        AudioChannelMode audioChannelMode;
+        AudioChannelMapping audioChannelMapping;
         lock (_configLock)
         {
             mode = _mode;
@@ -1534,16 +2464,78 @@ public sealed class SdrEngine : IDisposable
             iqImbalanceEnabled = _iqImbalanceEnabled;
             iqImbalanceAmplitudeDb = _iqImbalanceAmplitudeDb;
             iqImbalancePhaseDeg = _iqImbalancePhaseDeg;
+            audioChannelMode = _audioChannelMode;
+            audioChannelMapping = _audioChannelMapping;
+            spectralNrEnabled = _spectralNrEnabled;
+            spectralNrMode = _spectralNrMode;
+            spectralNrStrength = _spectralNrStrength;
+            adaptiveFilterEnabled = _adaptiveFilterEnabled;
+            adaptiveFilterMode = _adaptiveFilterMode;
+            adaptiveFilterStrength = _adaptiveFilterStrength;
+            equalizerEnabled = _equalizerEnabled;
+            equalizerGains = _equalizerGains;
+        }
+
+        bool audioAvailable, audioExclusiveMode, audioExclusiveActive, audioExclusiveFallback;
+        string? audioError, audioFallbackReason;
+        int audioLatencyMs, audioJitterBufferMs, audioOutputSampleRate;
+        lock (_audioLock)
+        {
+            audioAvailable = _audioAvailable;
+            audioError = _audioError;
+            audioExclusiveMode = _audioExclusiveMode;
+            audioExclusiveActive = _audioExclusiveActive;
+            audioExclusiveFallback = _audioExclusiveFallback;
+            audioFallbackReason = _audioFallbackReason;
+            audioLatencyMs = _audioLatencyMs;
+            audioJitterBufferMs = _audioJitterBufferMs;
+            audioOutputSampleRate = _audioOutputSampleRate;
+        }
+
+        int fftSize, fftAveraging, fftOverlapPercent;
+        FftWindow fftWindow;
+        lock (_spectrumLock)
+        {
+            fftSize = _fftSize;
+            fftWindow = _fftWindow;
+            fftAveraging = _fftAveraging;
+            fftOverlapPercent = _fftOverlapPercent;
         }
 
         bool recording;
         string? recordPath;
         double recordSeconds;
+        int recordSegmentIndex;
         lock (_recordLock)
         {
-            recording = _waveWriter != null;
+            recording = _recorder != null;
             recordPath = _recordPath;
             recordSeconds = recording ? _recordStopwatch.Elapsed.TotalSeconds : 0;
+            recordSegmentIndex = recording ? _recordSegmentIndex : 0;
+        }
+
+        bool iqRecording;
+        string? iqRecordPath;
+        double iqRecordSeconds;
+        long iqRecordBytes;
+        lock (_iqRecordLock)
+        {
+            iqRecording = _iqRecordStream != null;
+            iqRecordPath = _iqRecordPath;
+            iqRecordSeconds = iqRecording ? IqRecordingPolicy.DurationSeconds(_iqRecordBytes, _iqRecordSampleRate) : 0;
+            iqRecordBytes = iqRecording ? _iqRecordBytes : 0;
+        }
+
+        bool iqPlaybackActive, iqPlaybackFinished;
+        string? iqPlaybackPath;
+        double iqPlaybackSeconds, iqPlaybackTotalSeconds;
+        lock (_playbackLock)
+        {
+            iqPlaybackActive = _playbackActive;
+            iqPlaybackFinished = _playbackFinished;
+            iqPlaybackPath = _playbackPath;
+            iqPlaybackSeconds = IqRecordingPolicy.DurationSeconds(_playbackBytesRead, _playbackSampleRate);
+            iqPlaybackTotalSeconds = IqRecordingPolicy.DurationSeconds(_playbackTotalBytes, _playbackSampleRate);
         }
 
         SdrSensor[] sensors;
@@ -1565,7 +2557,7 @@ public sealed class SdrEngine : IDisposable
         lock (_statusLock)
         {
             return new EngineStatus(
-                _running && _receiver != null,
+                _running && (_receiver != null || iqPlaybackActive),
                 _deviceName,
                 _tunerName,
                 sampleRate,
@@ -1606,9 +2598,9 @@ public sealed class SdrEngine : IDisposable
                 recordPath,
                 recordSeconds,
                 _audioDeviceId,
-                _audioAvailable,
-                _audioError,
-                FftSize,
+                audioAvailable,
+                audioError,
+                fftSize,
                 actualRate,
                 (int[])_tunerGainsTenthDb.Clone(),
                 sampleRate,
@@ -1662,7 +2654,43 @@ public sealed class SdrEngine : IDisposable
                 _sensorsSupported,
                 sensors,
                 _gpioSupported,
-                gpioBanks);
+                gpioBanks,
+                (string[])_streamArgs.Clone(),
+                (int[])_builtInTunerGainsTenthDb.Clone(),
+                _r82xxGainStagesSupported,
+                _r82xxLnaIndex,
+                _r82xxMixerIndex,
+                _r82xxVgaIndex,
+                recordSegmentIndex,
+                iqRecording,
+                iqRecordPath,
+                iqRecordSeconds,
+                iqRecordBytes,
+                iqPlaybackActive,
+                iqPlaybackPath,
+                iqPlaybackSeconds,
+                iqPlaybackTotalSeconds,
+                iqPlaybackFinished,
+                audioExclusiveMode,
+                audioExclusiveActive,
+                audioExclusiveFallback,
+                audioFallbackReason,
+                audioLatencyMs,
+                audioJitterBufferMs,
+                audioOutputSampleRate,
+                audioChannelMode,
+                audioChannelMapping,
+                fftWindow,
+                fftAveraging,
+                fftOverlapPercent,
+                spectralNrEnabled,
+                spectralNrMode,
+                spectralNrStrength,
+                adaptiveFilterEnabled,
+                adaptiveFilterMode,
+                adaptiveFilterStrength,
+                equalizerEnabled,
+                (double[])equalizerGains.Clone());
         }
     }
 
@@ -1703,7 +2731,9 @@ public sealed class SdrEngine : IDisposable
                 if (bytesRead < 2) break;
 
                 var samples = bytesRead / 2;
-                ProcessBlock(_rawBlock.AsSpan(0, samples * 2), samples);
+                var validBytes = samples * 2;
+                ProcessBlock(_rawBlock.AsSpan(0, validBytes), samples);
+                WriteIqRecordingChunk(_rawBlock.AsSpan(0, validBytes));
                 if (bytesRead < _rawBlock.Length) break;
             }
         }
@@ -1723,6 +2753,14 @@ public sealed class SdrEngine : IDisposable
         FmDeEmphasisMode fmDeEmphasis;
         double fmPilotLockThresholdPercent, fmStereoBlendPercent;
         bool nbEnabled, anlEnabled, notchEnabled, autoNotchEnabled;
+        bool spectralNrEnabled;
+        SpectralNoiseReductionMode spectralNrMode;
+        double spectralNrStrength;
+        bool adaptiveFilterEnabled;
+        AdaptiveFilterMode adaptiveFilterMode;
+        double adaptiveFilterStrength;
+        bool equalizerEnabled;
+        double[] equalizerGains;
         double nbLevel, anlLevel, notchFrequencyHz, autoNotchLevel;
         AgcMode agcMode;
         double agcTargetLevelPercent, agcAttackMs, agcReleaseMs, agcDecayMs;
@@ -1737,6 +2775,8 @@ public sealed class SdrEngine : IDisposable
         double iqImbalanceAmplitudeDb, iqImbalancePhaseDeg;
         bool upconverterEnabled;
         UpconverterMode upconverterMode;
+        AudioChannelMode audioChannelMode;
+        AudioChannelMapping audioChannelMapping;
         lock (_configLock)
         {
             mode = _mode;
@@ -1777,6 +2817,14 @@ public sealed class SdrEngine : IDisposable
             notchFrequencyHz = _notchFrequencyHz;
             autoNotchEnabled = _autoNotchEnabled;
             autoNotchLevel = _autoNotchLevel;
+            spectralNrEnabled = _spectralNrEnabled;
+            spectralNrMode = _spectralNrMode;
+            spectralNrStrength = _spectralNrStrength;
+            adaptiveFilterEnabled = _adaptiveFilterEnabled;
+            adaptiveFilterMode = _adaptiveFilterMode;
+            adaptiveFilterStrength = _adaptiveFilterStrength;
+            equalizerEnabled = _equalizerEnabled;
+            equalizerGains = _equalizerGains;
             configVersion = _configVersion;
             dcOffset = _dcOffsetCorrector.Update(rawIq, _dcOffsetMode, _dcOffsetManualI, _dcOffsetManualQ);
             _dcOffsetAppliedI = dcOffset.IOffset;
@@ -1786,6 +2834,8 @@ public sealed class SdrEngine : IDisposable
             iqImbalancePhaseDeg = _iqImbalancePhaseDeg;
             upconverterEnabled = _upconverterEnabled;
             upconverterMode = _upconverterMode;
+            audioChannelMode = _audioChannelMode;
+            audioChannelMapping = _audioChannelMapping;
         }
         var iqImbalance = IqImbalancePolicy.Resolve(iqImbalanceEnabled, iqImbalanceAmplitudeDb, iqImbalancePhaseDeg);
         var invertSpectrum = upconverterEnabled && UpconverterPolicy.InvertsSpectrum(upconverterMode);
@@ -1821,7 +2871,13 @@ public sealed class SdrEngine : IDisposable
             notchEnabled,
             notchFrequencyHz,
             autoNotchEnabled,
-            autoNotchLevel);
+            autoNotchLevel,
+            spectralNrEnabled,
+            spectralNrMode,
+            spectralNrStrength,
+            adaptiveFilterEnabled,
+            adaptiveFilterMode,
+            adaptiveFilterStrength);
         _noiseReduction.Process(_audioL.AsSpan(0, frames), _audioR.AsSpan(0, frames), frames);
 
         if (mode is DemodMode.WFM or DemodMode.NFM)
@@ -1864,6 +2920,8 @@ public sealed class SdrEngine : IDisposable
         _agc.ReleaseMs = AgcPolicy.NormalizeReleaseMs(agcReleaseMs);
         _agc.DecayMs = AgcPolicy.NormalizeDecayMs(agcDecayMs);
         _agc.Process(_audioL.AsSpan(0, frames), _audioR.AsSpan(0, frames), frames, squelchOpen && _squelchGain > 0.5, agcMode);
+        _equalizer.Configure(equalizerEnabled, equalizerGains);
+        _equalizer.Process(_audioL.AsSpan(0, frames), _audioR.AsSpan(0, frames), frames);
         _compressor.Configure(compressorEnabled, compressorThresholdDb, compressorRatio, compressorAttackMs, compressorReleaseMs);
         _compressor.Process(_audioL.AsSpan(0, frames), _audioR.AsSpan(0, frames), frames);
 
@@ -1909,9 +2967,11 @@ public sealed class SdrEngine : IDisposable
             _pcm[i * 2 + 1] = (short)Math.Clamp(_audioR[i] * 32767f, -32768f, 32767f);
         }
 
+        AudioChannelRoutingPolicy.Apply(_pcm, frames, audioChannelMode, audioChannelMapping);
+
         lock (_recordLock)
         {
-            _waveWriter?.WriteSamples(_pcm, 0, frames * 2);
+            WriteRecordingChunkLocked(frames);
         }
 
         var outputVolume = muted ? 0f : (float)volume;
@@ -1933,24 +2993,109 @@ public sealed class SdrEngine : IDisposable
         {
             if (_audioProvider != null)
             {
-                Buffer.BlockCopy(_pcm, 0, _pcmBytes, 0, frames * 4);
-                _audioProvider.AddSamples(_pcmBytes, 0, frames * 4);
+                if (_audioResampler == null)
+                {
+                    Buffer.BlockCopy(_pcm, 0, _pcmBytes, 0, frames * 4);
+                    _audioProvider.AddSamples(_pcmBytes, 0, frames * 4);
+                }
+                else
+                {
+                    _audioResampler.Process(_pcm, frames, out var resampledBytes, out var resampledByteCount);
+                    _audioProvider.AddSamples(resampledBytes, 0, resampledByteCount);
+                }
             }
         }
 
-        if (samples >= FftSize)
+        AppendFftHistory(rawIq);
+        var now = Stopwatch.GetTimestamp();
+        if (now - _lastFftTicks >= Stopwatch.Frequency / 30)
         {
-            var now = Stopwatch.GetTimestamp();
-            if (now - _lastFftTicks >= Stopwatch.Frequency / 30)
+            _lastFftTicks = now;
+            UpdateSpectrum(swapIq, dcOffset, iqImbalance, invertSpectrum);
+        }
+    }
+
+    private void AppendFftHistory(ReadOnlySpan<byte> rawIq)
+    {
+        if (rawIq.Length == 0) return;
+        lock (_spectrumLock)
+        {
+            var capacity = _fftHistory.Length;
+            if (rawIq.Length >= capacity)
             {
-                _lastFftTicks = now;
-                _analyzer.Compute(rawIq, _fftScratch, swapIq, dcOffset, iqImbalance, invertSpectrum);
-                lock (_spectrumLock)
+                rawIq.Slice(rawIq.Length - capacity).CopyTo(_fftHistory);
+                _fftHistoryWrite = 0;
+                _fftHistoryCount = capacity;
+                return;
+            }
+
+            var first = Math.Min(rawIq.Length, capacity - _fftHistoryWrite);
+            rawIq.Slice(0, first).CopyTo(_fftHistory.AsSpan(_fftHistoryWrite));
+            if (first < rawIq.Length)
+            {
+                rawIq.Slice(first).CopyTo(_fftHistory);
+            }
+
+            _fftHistoryWrite = (_fftHistoryWrite + rawIq.Length) % capacity;
+            _fftHistoryCount = Math.Min(capacity, _fftHistoryCount + rawIq.Length);
+        }
+    }
+
+    private void CopyLatestFftHistory(Span<byte> destination)
+    {
+        var capacity = _fftHistory.Length;
+        var count = destination.Length;
+        var start = (_fftHistoryWrite - count + capacity) % capacity;
+        var first = Math.Min(count, capacity - start);
+        _fftHistory.AsSpan(start, first).CopyTo(destination);
+        if (first < count)
+        {
+            _fftHistory.AsSpan(0, count - first).CopyTo(destination.Slice(first));
+        }
+    }
+
+    private void UpdateSpectrum(bool swapIq, DcOffsetCorrection dcOffset, IqImbalanceCorrection iqImbalance, bool invertSpectrum)
+    {
+        lock (_spectrumLock)
+        {
+            var size = _fftSize;
+            var averaging = _fftAveraging;
+            var overlap = _fftOverlapPercent;
+            var historySamples = _fftHistoryCount / 2;
+            var frames = FftPolicy.AvailableFrameCount(historySamples, size, averaging, overlap);
+            if (frames <= 0) return;
+
+            var hopSamples = FftPolicy.HopSamples(size, overlap);
+            var spanBytes = (size + (frames - 1) * hopSamples) * 2;
+            CopyLatestFftHistory(_fftInputScratch.AsSpan(0, spanBytes));
+            Array.Clear(_fftScratch, 0, size);
+            var frameBytes = size * 2;
+            var hopBytes = hopSamples * 2;
+            for (var frame = 0; frame < frames; frame++)
+            {
+                _analyzer.ComputePower(
+                    _fftInputScratch.AsSpan(frame * hopBytes, frameBytes),
+                    _fftPowerScratch,
+                    swapIq,
+                    dcOffset,
+                    iqImbalance,
+                    invertSpectrum);
+                for (var i = 0; i < size; i++)
                 {
-                    Array.Copy(_fftScratch, _latestSpectrum, FftSize);
-                    _spectrumVersion++;
+                    _fftScratch[i] += _fftPowerScratch[i];
                 }
             }
+
+            var scale = 1f / frames;
+            for (var i = 0; i < size; i++)
+            {
+                var db = 10f * MathF.Log10(_fftScratch[i] * scale + 1e-20f);
+                if (db < -140f) db = -140f;
+                if (db > 12f) db = 12f;
+                _latestSpectrum[i] = db;
+            }
+
+            _spectrumVersion++;
         }
     }
 
@@ -2005,49 +3150,92 @@ public sealed class SdrEngine : IDisposable
         lock (_audioLock)
         {
             StopAudioOutputUnsafe();
+            var exclusiveRequested = _audioExclusiveMode;
+            var latencyMs = AudioOutputPolicy.NormalizeLatencyMs(_audioLatencyMs);
+            var jitterMs = AudioOutputPolicy.NormalizeJitterBufferMs(_audioJitterBufferMs);
+            var sampleRate = AudioOutputPolicy.NormalizeSampleRate(_audioOutputSampleRate);
             try
             {
-                using var enumerator = new MMDeviceEnumerator();
-                MMDevice? device = null;
-                if (!string.IsNullOrEmpty(deviceId))
-                {
-                    try
-                    {
-                        device = enumerator.GetDevice(deviceId);
-                    }
-                    catch
-                    {
-                        device = null;
-                    }
-                }
-
-                device ??= enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
-                _wasapiDevice = device;
-
-                var format = new WaveFormat(AudioSampleRate, 16, 2);
-                _audioProvider = new BufferedWaveProvider(format)
-                {
-                    BufferDuration = TimeSpan.FromMilliseconds(250),
-                    DiscardOnBufferOverflow = true,
-                    ReadFully = true,
-                };
-                _wasapiOut = new WasapiOut(device, AudioClientShareMode.Shared, true, 100);
-                _wasapiOut.Init(_audioProvider);
-                _wasapiOut.Play();
-                _audioAvailable = true;
-                _audioError = null;
+                StartAudioOutputUnsafe(deviceId, exclusiveRequested, latencyMs, jitterMs, sampleRate);
+                _audioExclusiveFallback = false;
+                _audioFallbackReason = null;
+                return;
             }
             catch (Exception ex)
             {
-                _wasapiOut?.Dispose();
-                _wasapiOut = null;
-                _wasapiDevice?.Dispose();
-                _wasapiDevice = null;
-                _audioProvider = null;
-                _audioAvailable = false;
-                _audioError = ex.Message;
+                StopAudioOutputUnsafe();
+                if (!exclusiveRequested)
+                {
+                    _audioExclusiveActive = false;
+                    _audioExclusiveFallback = false;
+                    _audioFallbackReason = null;
+                    _audioAvailable = false;
+                    _audioError = ex.Message;
+                    return;
+                }
+
+                try
+                {
+                    StartAudioOutputUnsafe(deviceId, false, latencyMs, jitterMs, sampleRate);
+                    _audioExclusiveActive = false;
+                    _audioExclusiveFallback = true;
+                    _audioFallbackReason = ex.Message;
+                    _audioError = null;
+                    _audioAvailable = true;
+                }
+                catch (Exception fallbackEx)
+                {
+                    StopAudioOutputUnsafe();
+                    _audioExclusiveActive = false;
+                    _audioExclusiveFallback = false;
+                    _audioFallbackReason = null;
+                    _audioAvailable = false;
+                    _audioError = fallbackEx.Message;
+                }
             }
         }
+    }
+
+    private void StartAudioOutputUnsafe(string? deviceId, bool exclusive, int latencyMs, int jitterMs, int sampleRate)
+    {
+        using var enumerator = new MMDeviceEnumerator();
+        MMDevice? device = null;
+        if (!string.IsNullOrEmpty(deviceId))
+        {
+            try
+            {
+                device = enumerator.GetDevice(deviceId);
+            }
+            catch
+            {
+                device = null;
+            }
+        }
+
+        device ??= enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
+        _wasapiDevice = device;
+
+        var format = new WaveFormat(sampleRate, 16, 2);
+        if (exclusive && !device.AudioClient.IsFormatSupported(AudioClientShareMode.Exclusive, format, out _))
+        {
+            throw new InvalidOperationException($"{sampleRate} Hz 16-bit stereo is not supported in exclusive mode by the selected output device.");
+        }
+
+        _audioProvider = new BufferedWaveProvider(format)
+        {
+            BufferDuration = TimeSpan.FromMilliseconds(jitterMs),
+            DiscardOnBufferOverflow = true,
+            ReadFully = true,
+        };
+        _audioResampler = sampleRate == AudioSampleRate ? null : new AudioOutputResampler(AudioSampleRate, sampleRate);
+        _wasapiOut = new WasapiOut(device, exclusive ? AudioClientShareMode.Exclusive : AudioClientShareMode.Shared, true, latencyMs);
+        _wasapiOut.Init(_audioProvider);
+        _wasapiOut.Play();
+        _audioExclusiveActive = exclusive;
+        _audioExclusiveFallback = false;
+        _audioFallbackReason = null;
+        _audioAvailable = true;
+        _audioError = null;
     }
 
     private void StopAudioOutput()
@@ -2074,6 +3262,10 @@ public sealed class SdrEngine : IDisposable
         _wasapiDevice?.Dispose();
         _wasapiDevice = null;
         _audioProvider = null;
+        _audioResampler = null;
+        _audioExclusiveActive = false;
+        _audioExclusiveFallback = false;
+        _audioFallbackReason = null;
         _audioAvailable = false;
     }
 

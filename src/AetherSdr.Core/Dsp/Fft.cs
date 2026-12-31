@@ -8,6 +8,7 @@ namespace AetherSdr.Core.Dsp;
 public sealed class SpectrumAnalyzer
 {
     private readonly int _size;
+    private readonly FftWindow _windowType;
     private readonly float[] _window;
     private readonly float[] _re;
     private readonly float[] _im;
@@ -16,7 +17,7 @@ public sealed class SpectrumAnalyzer
     private readonly float[] _sin;
     private readonly float _normalisation;
 
-    public SpectrumAnalyzer(int size = 4096)
+    public SpectrumAnalyzer(int size = FftPolicy.DefaultSize, FftWindow window = FftWindow.Hann)
     {
         if (size < 16 || (size & (size - 1)) != 0)
         {
@@ -24,17 +25,21 @@ public sealed class SpectrumAnalyzer
         }
 
         _size = size;
-        _window = new float[size];
+        _windowType = FftPolicy.NormalizeWindow(window);
+        _window = FftPolicy.CreateWindow(_windowType, size);
         _re = new float[size];
         _im = new float[size];
         _bitReverse = new int[size];
         _cos = new float[size / 2];
         _sin = new float[size / 2];
 
+        var coherentGain = 0.0;
         for (var n = 0; n < size; n++)
         {
-            _window[n] = 0.5f - 0.5f * MathF.Cos(2f * MathF.PI * n / size);
+            coherentGain += _window[n];
         }
+
+        if (coherentGain < 1e-9) coherentGain = 1.0;
 
         var bits = (int)Math.Log2(size);
         for (var i = 0; i < size; i++)
@@ -57,17 +62,35 @@ public sealed class SpectrumAnalyzer
             _sin[i] = (float)Math.Sin(angle);
         }
 
-        var coherentMagnitude = size * 0.5f;
-        _normalisation = 1f / (coherentMagnitude * coherentMagnitude);
+        _normalisation = (float)(1.0 / (coherentGain * coherentGain));
     }
 
     public int Size => _size;
+
+    public FftWindow Window => _windowType;
 
     public void Compute(ReadOnlySpan<byte> rawIq, Span<float> powerDb, bool swapIq = false, DcOffsetCorrection dcOffset = default, IqImbalanceCorrection iqImbalance = default, bool invertSpectrum = false)
     {
         if (powerDb.Length < _size)
         {
             throw new ArgumentException("Destination is smaller than the FFT size.", nameof(powerDb));
+        }
+
+        ComputePower(rawIq, powerDb, swapIq, dcOffset, iqImbalance, invertSpectrum);
+        for (var i = 0; i < _size; i++)
+        {
+            var db = 10f * MathF.Log10(powerDb[i] + 1e-20f);
+            if (db < -140f) db = -140f;
+            if (db > 12f) db = 12f;
+            powerDb[i] = db;
+        }
+    }
+
+    public void ComputePower(ReadOnlySpan<byte> rawIq, Span<float> power, bool swapIq = false, DcOffsetCorrection dcOffset = default, IqImbalanceCorrection iqImbalance = default, bool invertSpectrum = false)
+    {
+        if (power.Length < _size)
+        {
+            throw new ArgumentException("Destination is smaller than the FFT size.", nameof(power));
         }
 
         if (rawIq.Length < _size * 2)
@@ -132,11 +155,9 @@ public sealed class SpectrumAnalyzer
         for (var k = 0; k < _size; k++)
         {
             var magnitudeSquared = _re[k] * _re[k] + _im[k] * _im[k];
-            var db = 10f * MathF.Log10(magnitudeSquared * _normalisation + 1e-20f);
-            if (db < -140f) db = -140f;
-            if (db > 12f) db = 12f;
+            var normalized = magnitudeSquared * _normalisation;
             var shifted = k < halfSize ? k + halfSize : k - halfSize;
-            powerDb[shifted] = db;
+            power[shifted] = normalized;
         }
     }
 }

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -8,6 +9,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using AetherSdr.App.Rendering;
 using AetherSdr.App.Themes;
+using AetherSdr.Core.Dsp;
 using AetherSdr.Core.Engine;
 using AetherSdr.Core.Settings;
 
@@ -19,8 +21,9 @@ namespace AetherSdr.App.Controls;
 public sealed class SdrDisplay : FrameworkElement
 {
     public const int FftSize = 4096;
+    public const int MaxFftSize = 16384;
     private const int WaterfallWidth = 1024;
-    private const int WaterfallHeight = 360;
+    private const int MaxWaterfallRows = SpectrumDisplayPolicy.MaxHistoryRows;
     private const double LeftMargin = 52;
     private const double RightMargin = 14;
     private const double TopMargin = 10;
@@ -57,15 +60,19 @@ public sealed class SdrDisplay : FrameworkElement
     private static readonly Typeface UiBoldTypeface = new(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
     private static readonly Typeface MonoTypeface = new(new FontFamily("Consolas"), FontStyles.Normal, FontWeights.Bold, FontStretches.Normal);
 
-    private readonly float[] _spectrum = new float[FftSize];
-    private readonly float[] _peak = new float[FftSize];
-    private readonly float[] _waterfallDb = new float[WaterfallWidth * WaterfallHeight];
-    private readonly byte[] _waterfallHistory = new byte[WaterfallWidth * WaterfallHeight * 4];
+    private readonly float[] _spectrum = new float[MaxFftSize];
+    private readonly SpectrumTraceProcessor _traces = new();
+    private int _fftSize = FftSize;
+    private readonly float[] _waterfallDb = new float[WaterfallWidth * MaxWaterfallRows];
+    private readonly byte[] _waterfallHistory = new byte[WaterfallWidth * MaxWaterfallRows * 4];
     private readonly WriteableBitmap _waterfallBitmap;
+    private readonly ImageBrush _waterfallBrush;
     private byte[] _waterfallPalette = WaterfallPalette.Bgra;
     private Brush _spectrumFillBrush = Brushes.Transparent;
     private Pen _tracePen = new(Brushes.Transparent, 1.6);
     private Pen _peakPen = new(Brushes.Transparent, 1.0);
+    private Pen _minHoldPen = new(Brushes.Transparent, 1.2);
+    private Pen _noiseFloorLinePen = new(Brushes.Transparent, 1.0);
     private double _spectrumHue = 188.0;
     private double _spectrumContrast = 1.0;
     private double _spectrumBrightness;
@@ -74,10 +81,30 @@ public sealed class SdrDisplay : FrameworkElement
     private double _waterfallContrast = 1.0;
     private double _waterfallBrightness;
     private double _waterfallFloorDb = -100.0;
+    private WaterfallPalettePreset _waterfallPalettePreset = WaterfallPalettePreset.Magma;
+    private double _waterfallGamma = SpectrumDisplayPolicy.DefaultGamma;
+    private double _waterfallRowsPerSecond = SpectrumDisplayPolicy.DefaultRowsPerSecond;
+    private int _waterfallHistoryRows = SpectrumDisplayPolicy.DefaultHistoryRows;
+    private long _lastWaterfallPushTicks;
+    private long _lastTraceTicks;
+    private SpectrumTraceMode _traceMode = SpectrumTraceMode.Live;
+    private double _peakDecayDbPerSecond = SpectrumDisplayPolicy.DefaultPeakDecayDbPerSecond;
+    private double _spectrumSmoothing = SpectrumDisplayPolicy.DefaultSmoothing;
+    private double _traceThickness = SpectrumDisplayPolicy.DefaultTraceThickness;
+    private bool _noiseFloorLineEnabled;
+    private double _noiseFloorLineDb = double.NaN;
+    private FormattedText? _noiseFloorLabel;
+    private string _noiseFloorLabelText = string.Empty;
+    private FormattedText? _centerOffsetLabel;
+    private string _centerOffsetLabelText = string.Empty;
+    private SpectrumGridDensity _gridDensity = SpectrumGridDensity.Standard;
+    private SpectrumFrequencyUnit _frequencyUnit = SpectrumFrequencyUnit.Auto;
+    private SpectrumLabelFormat _labelFormat = SpectrumLabelFormat.Standard;
     private bool _sPointsScale;
     private double[] _gridDbValues = { -100.0, -80.0, -60.0, -40.0, -20.0, 0.0 };
     private FormattedText[] _dbLabels = Array.Empty<FormattedText>();
     private FormattedText[] _frequencyLabels = Array.Empty<FormattedText>();
+    private int[] _frequencyLabelIndices = Array.Empty<int>();
     private FormattedText? _vfoLabel;
     private FormattedText? _hoverLabel;
     private FormattedText? _stoppedTitle;
@@ -106,7 +133,13 @@ public sealed class SdrDisplay : FrameworkElement
         Focusable = true;
         Cursor = Cursors.Cross;
         RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.Linear);
-        _waterfallBitmap = new WriteableBitmap(WaterfallWidth, WaterfallHeight, 96, 96, PixelFormats.Bgra32, null);
+        _waterfallBitmap = new WriteableBitmap(WaterfallWidth, MaxWaterfallRows, 96, 96, PixelFormats.Bgra32, null);
+        _waterfallBrush = new ImageBrush(_waterfallBitmap)
+        {
+            Stretch = Stretch.Fill,
+            ViewboxUnits = BrushMappingMode.RelativeToBoundingBox,
+            Viewbox = new Rect(0, 0, 1, _waterfallHistoryRows / (double)MaxWaterfallRows),
+        };
         ApplyTheme();
         ClearWaterfall();
     }
@@ -139,6 +172,11 @@ public sealed class SdrDisplay : FrameworkElement
         _hoverPen = Freeze(new Pen(ThemeManager.GetBrush("DisplayHoverBrush"), 1) { DashStyle = DashStyles.Dash });
         _tooltipBorderPen = Freeze(new Pen(ThemeManager.GetBrush("DisplayTooltipBorderBrush"), 1));
         _pillBorderPen = Freeze(new Pen(ThemeManager.GetBrush("DisplayPillBorderBrush"), 1));
+        _noiseFloorLinePen = Freeze(new Pen(_axisBrush, 1.0) { DashStyle = DashStyles.Dash });
+        _noiseFloorLabel = null;
+        _noiseFloorLabelText = string.Empty;
+        _centerOffsetLabel = null;
+        _centerOffsetLabelText = string.Empty;
         _stoppedTitle = null;
         _stoppedSubtitle = null;
         _hoverLabel = null;
@@ -256,14 +294,23 @@ public sealed class SdrDisplay : FrameworkElement
         RebuildSpectrumBrushes();
     }
 
-    public void SetWaterfallAppearance(double hue, double contrast, double brightness)
+    public void SetWaterfallAppearance(
+        double hue,
+        double contrast,
+        double brightness,
+        WaterfallPalettePreset preset = WaterfallPalettePreset.Magma,
+        double gamma = SpectrumDisplayPolicy.DefaultGamma)
     {
         hue = Math.Clamp(hue, 0.0, 360.0);
         contrast = Math.Clamp(contrast, 0.5, 2.0);
         brightness = Math.Clamp(brightness, -100.0, 100.0);
+        preset = SpectrumDisplayPolicy.NormalizePalette(preset);
+        gamma = SpectrumDisplayPolicy.NormalizeGamma(gamma);
         if (Math.Abs(hue - _waterfallHue) < 0.01 &&
             Math.Abs(contrast - _waterfallContrast) < 0.001 &&
-            Math.Abs(brightness - _waterfallBrightness) < 0.01)
+            Math.Abs(brightness - _waterfallBrightness) < 0.01 &&
+            preset == _waterfallPalettePreset &&
+            Math.Abs(gamma - _waterfallGamma) < 0.001)
         {
             return;
         }
@@ -271,10 +318,151 @@ public sealed class SdrDisplay : FrameworkElement
         _waterfallHue = hue;
         _waterfallContrast = contrast;
         _waterfallBrightness = brightness;
-        _waterfallPalette = WaterfallPalette.Build(_waterfallHue, _waterfallContrast, _waterfallBrightness);
+        _waterfallPalettePreset = preset;
+        _waterfallGamma = gamma;
+        _waterfallPalette = WaterfallPalette.Build(
+            _waterfallPalettePreset,
+            _waterfallHue,
+            _waterfallContrast,
+            _waterfallBrightness,
+            _waterfallGamma);
         RebuildWaterfallColors();
         WriteFullWaterfall();
         InvalidateVisual();
+    }
+
+    public void SetWaterfallSpeed(double rowsPerSecond, int historyRows)
+    {
+        rowsPerSecond = SpectrumDisplayPolicy.NormalizeRowsPerSecond(rowsPerSecond);
+        historyRows = SpectrumDisplayPolicy.NormalizeHistoryRows(historyRows);
+        var speedChanged = Math.Abs(rowsPerSecond - _waterfallRowsPerSecond) >= 0.001;
+        var rowsChanged = historyRows != _waterfallHistoryRows;
+        if (!speedChanged && !rowsChanged) return;
+
+        _waterfallRowsPerSecond = rowsPerSecond;
+        if (rowsChanged)
+        {
+            var previousRows = _waterfallHistoryRows;
+            _waterfallHistoryRows = historyRows;
+            if (historyRows > previousRows)
+            {
+                var fillDb = SpectrumDisplayPolicy.TraceFloorDb;
+                var floorB = _waterfallPalette[0];
+                var floorG = _waterfallPalette[1];
+                var floorR = _waterfallPalette[2];
+                for (var row = previousRows; row < historyRows; row++)
+                {
+                    var dbOffset = row * WaterfallWidth;
+                    Array.Fill(_waterfallDb, fillDb, dbOffset, WaterfallWidth);
+                    var byteOffset = dbOffset * 4;
+                    for (var col = 0; col < WaterfallWidth; col++)
+                    {
+                        var offset = byteOffset + col * 4;
+                        _waterfallHistory[offset] = floorB;
+                        _waterfallHistory[offset + 1] = floorG;
+                        _waterfallHistory[offset + 2] = floorR;
+                        _waterfallHistory[offset + 3] = 255;
+                    }
+                }
+            }
+
+            WriteFullWaterfall();
+            UpdateWaterfallBrushViewbox();
+            InvalidateVisual();
+        }
+    }
+
+    public void SetTraceSettings(SpectrumTraceMode mode, double peakDecayDbPerSecond)
+    {
+        mode = SpectrumDisplayPolicy.NormalizeTraceMode(mode);
+        peakDecayDbPerSecond = SpectrumDisplayPolicy.NormalizePeakDecay(peakDecayDbPerSecond);
+        if (mode == _traceMode &&
+            Math.Abs(peakDecayDbPerSecond - _peakDecayDbPerSecond) < 0.001)
+        {
+            return;
+        }
+
+        _traceMode = mode;
+        _peakDecayDbPerSecond = peakDecayDbPerSecond;
+        InvalidateVisual();
+    }
+
+    public void ClearTraces()
+    {
+        _traces.Reset();
+        _lastTraceTicks = 0;
+        InvalidateVisual();
+    }
+
+    public void SetSpectrumSmoothing(double smoothing)
+    {
+        smoothing = SpectrumDisplayPolicy.NormalizeSmoothing(smoothing);
+        if (Math.Abs(smoothing - _spectrumSmoothing) < 0.001) return;
+        _spectrumSmoothing = smoothing;
+        InvalidateVisual();
+    }
+
+    public void SetGridStyle(
+        SpectrumGridDensity density,
+        SpectrumFrequencyUnit frequencyUnit,
+        SpectrumLabelFormat labelFormat)
+    {
+        density = SpectrumDisplayPolicy.NormalizeGridDensity(density);
+        frequencyUnit = SpectrumDisplayPolicy.NormalizeFrequencyUnit(frequencyUnit);
+        labelFormat = SpectrumDisplayPolicy.NormalizeLabelFormat(labelFormat);
+        if (density == _gridDensity &&
+            frequencyUnit == _frequencyUnit &&
+            labelFormat == _labelFormat)
+        {
+            return;
+        }
+
+        _gridDensity = density;
+        _frequencyUnit = frequencyUnit;
+        _labelFormat = labelFormat;
+        RebuildDbLabels();
+        RebuildFrequencyLabels();
+        InvalidateVisual();
+    }
+
+    public void SetTraceThickness(double thickness)
+    {
+        thickness = SpectrumDisplayPolicy.NormalizeTraceThickness(thickness);
+        if (Math.Abs(thickness - _traceThickness) < 0.001) return;
+        _traceThickness = thickness;
+        RebuildSpectrumBrushes();
+        InvalidateVisual();
+    }
+
+    public void SetNoiseFloorLine(bool enabled, double noiseFloorDb)
+    {
+        var normalizedDb = double.IsFinite(noiseFloorDb) ? noiseFloorDb : double.NaN;
+        var sameDb = (double.IsNaN(normalizedDb) && double.IsNaN(_noiseFloorLineDb)) ||
+                     Math.Abs(normalizedDb - _noiseFloorLineDb) < 0.001;
+        if (enabled == _noiseFloorLineEnabled && sameDb) return;
+        _noiseFloorLineEnabled = enabled;
+        _noiseFloorLineDb = normalizedDb;
+        if (!sameDb)
+        {
+            _noiseFloorLabel = null;
+            _noiseFloorLabelText = string.Empty;
+        }
+
+        InvalidateVisual();
+    }
+
+    public void SetViewPreset(double centerFrequencyHz, double spanHz)
+    {
+        if (!double.IsFinite(centerFrequencyHz) || !double.IsFinite(spanHz) || spanHz <= 0.0) return;
+        var zoom = Math.Clamp(_sampleRate / spanHz, MinZoom, MaxZoom);
+        _zoom = zoom;
+        _viewSpanHz = _sampleRate / zoom;
+        _viewCenterFrequency = centerFrequencyHz;
+        ClampViewCenter();
+        RebuildFrequencyLabels();
+        ClearWaterfall();
+        ClearTraces();
+        ZoomChanged?.Invoke();
     }
 
     public void SetSpectrumSensitivity(double floorDb)
@@ -373,24 +561,29 @@ public sealed class SdrDisplay : FrameworkElement
         return true;
     }
 
-    public void UpdateFrame(float[] spectrumDb, float[] peakDb)
+    public void UpdateFrame(float[] spectrumDb, int? fftSize = null)
     {
-        var count = Math.Min(FftSize, spectrumDb.Length);
+        var requested = fftSize ?? spectrumDb.Length;
+        var count = Math.Min(Math.Clamp(requested, 16, MaxFftSize), spectrumDb.Length);
+        if (count <= 0) return;
+        _fftSize = count;
         Array.Copy(spectrumDb, _spectrum, count);
-        if (peakDb.Length >= count)
-        {
-            Array.Copy(peakDb, _peak, count);
-        }
-
-        PushWaterfallRow();
+        var now = Stopwatch.GetTimestamp();
+        var elapsedSeconds = _lastTraceTicks == 0
+            ? 0.0
+            : (now - _lastTraceTicks) / (double)Stopwatch.Frequency;
+        _lastTraceTicks = now;
+        _traces.Update(_spectrum.AsSpan(0, count), count, elapsedSeconds, _peakDecayDbPerSecond, SpectrumDisplayPolicy.DefaultAverageAlpha, _spectrumSmoothing);
+        PushWaterfallRow(now);
         InvalidateVisual();
     }
 
     public void ClearWaterfall()
     {
-        Array.Fill(_waterfallDb, -140f);
+        Array.Fill(_waterfallDb, SpectrumDisplayPolicy.TraceFloorDb);
         RebuildWaterfallColors();
         WriteFullWaterfall();
+        _lastWaterfallPushTicks = 0;
         InvalidateVisual();
     }
 
@@ -427,6 +620,8 @@ public sealed class SdrDisplay : FrameworkElement
         DrawGrid(dc);
         DrawWaterfall(dc);
         DrawSpectrum(dc);
+        DrawNoiseFloorLine(dc);
+        DrawCenterOffsetMarker(dc);
         DrawVfoMarker(dc);
         DrawHover(dc);
         DrawFrequencyAxis(dc);
@@ -449,9 +644,10 @@ public sealed class SdrDisplay : FrameworkElement
             dc.DrawText(label, new Point(_spectrumRect.Left - 8 - label.Width, y - label.Height / 2));
         }
 
-        for (var i = 0; i < 7; i++)
+        var verticalDivisions = SpectrumDisplayPolicy.VerticalDivisions(_gridDensity);
+        for (var i = 0; i <= verticalDivisions; i++)
         {
-            var x = _spectrumRect.Left + _spectrumRect.Width * i / 6.0;
+            var x = _spectrumRect.Left + _spectrumRect.Width * i / verticalDivisions;
             dc.DrawLine(_verticalGridPen, new Point(x, _spectrumRect.Top), new Point(x, _spectrumRect.Bottom));
             dc.DrawLine(_verticalGridPen, new Point(x, _waterfallRect.Top), new Point(x, _waterfallRect.Bottom));
         }
@@ -466,7 +662,7 @@ public sealed class SdrDisplay : FrameworkElement
     private void DrawWaterfall(DrawingContext dc)
     {
         dc.PushClip(new RectangleGeometry(_waterfallRect));
-        dc.DrawImage(_waterfallBitmap, _waterfallRect);
+        dc.DrawRectangle(_waterfallBrush, null, _waterfallRect);
         dc.Pop();
         dc.DrawRectangle(null, _waterfallBorderPen, _waterfallRect);
     }
@@ -477,45 +673,39 @@ public sealed class SdrDisplay : FrameworkElement
         var pointCount = Math.Min(plotWidth, 720);
         var points = new Point[pointCount];
         var peakPoints = new Point[pointCount];
+        var maxHoldPoints = new Point[pointCount];
+        var minHoldPoints = new Point[pointCount];
+        var traceReady = _traces.Count >= _fftSize;
+        var traceSource = traceReady
+            ? _traces.ForMode(_traceMode)
+            : _spectrum.AsSpan(0, _fftSize);
+        var peakSource = traceReady
+            ? _traces.Peak
+            : _spectrum.AsSpan(0, _fftSize);
+        var maxHoldSource = traceReady ? _traces.MaxHold : traceSource;
+        var minHoldSource = traceReady ? _traces.MinHold : traceSource;
+        var minMaxMode = _traceMode == SpectrumTraceMode.MinMaxHold;
 
         var viewLeft = _viewCenterFrequency - _viewSpanHz / 2.0;
-        var visibleStart = Math.Clamp((viewLeft - _centerFrequency) / _sampleRate * FftSize + FftSize / 2.0, 0.0, FftSize - 1.0);
-        var visibleEnd = Math.Clamp((viewLeft + _viewSpanHz - _centerFrequency) / _sampleRate * FftSize + FftSize / 2.0, 0.0, FftSize - 1.0);
+        var visibleStart = Math.Clamp((viewLeft - _centerFrequency) / _sampleRate * _fftSize + _fftSize / 2.0, 0.0, _fftSize - 1.0);
+        var visibleEnd = Math.Clamp((viewLeft + _viewSpanHz - _centerFrequency) / _sampleRate * _fftSize + _fftSize / 2.0, 0.0, _fftSize - 1.0);
         var binsVisible = Math.Max(1.0, visibleEnd - visibleStart);
         var interpolate = binsVisible < pointCount;
 
         for (var x = 0; x < pointCount; x++)
         {
-            float max;
-            float peakMax;
-            if (interpolate)
-            {
-                var b = visibleStart + (x + 0.5) / pointCount * binsVisible;
-                var b0 = Math.Clamp((int)Math.Floor(b), 0, FftSize - 1);
-                var b1 = Math.Min(FftSize - 1, b0 + 1);
-                var frac = (float)(b - b0);
-                max = _spectrum[b0] + (_spectrum[b1] - _spectrum[b0]) * frac;
-                peakMax = _peak[b0] + (_peak[b1] - _peak[b0]) * frac;
-            }
-            else
-            {
-                var binStart = (int)Math.Floor(visibleStart + x / (double)pointCount * binsVisible);
-                var binEnd = (int)Math.Ceiling(visibleStart + (x + 1) / (double)pointCount * binsVisible);
-                if (binEnd <= binStart) binEnd = binStart + 1;
-                binStart = Math.Clamp(binStart, 0, FftSize - 1);
-                binEnd = Math.Clamp(binEnd, binStart + 1, FftSize);
-                max = -140f;
-                peakMax = -140f;
-                for (var b = binStart; b < binEnd; b++)
-                {
-                    if (_spectrum[b] > max) max = _spectrum[b];
-                    if (_peak[b] > peakMax) peakMax = _peak[b];
-                }
-            }
-
+            var max = SampleVisible(traceSource, x, pointCount, visibleStart, binsVisible, interpolate, _fftSize, true);
+            var peakMax = SampleVisible(peakSource, x, pointCount, visibleStart, binsVisible, interpolate, _fftSize, true);
             var px = _spectrumRect.Left + (x + 0.5) * _spectrumRect.Width / pointCount;
             points[x] = new Point(px, MapDbToY(max));
             peakPoints[x] = new Point(px, MapDbToY(peakMax));
+            if (minMaxMode)
+            {
+                var maxHold = SampleVisible(maxHoldSource, x, pointCount, visibleStart, binsVisible, interpolate, _fftSize, true);
+                var minHold = SampleVisible(minHoldSource, x, pointCount, visibleStart, binsVisible, interpolate, _fftSize, false);
+                maxHoldPoints[x] = new Point(px, MapDbToY(maxHold));
+                minHoldPoints[x] = new Point(px, MapDbToY(minHold));
+            }
         }
 
         var fill = new StreamGeometry();
@@ -533,31 +723,118 @@ public sealed class SdrDisplay : FrameworkElement
         fill.Freeze();
         dc.DrawGeometry(_spectrumFillBrush, null, fill);
 
-        var peakLine = new StreamGeometry();
-        using (var ctx = peakLine.Open())
+        if (minMaxMode)
         {
-            ctx.BeginFigure(peakPoints[0], false, false);
-            for (var x = 1; x < pointCount; x++)
-            {
-                ctx.LineTo(peakPoints[x], true, false);
-            }
+            DrawPolyline(dc, maxHoldPoints, _tracePen);
+            DrawPolyline(dc, minHoldPoints, _minHoldPen);
         }
+        else
+        {
+            DrawPolyline(dc, peakPoints, _peakPen);
+            DrawPolyline(dc, points, _tracePen);
+        }
+    }
 
-        peakLine.Freeze();
-        dc.DrawGeometry(null, _peakPen, peakLine);
-
-        var trace = new StreamGeometry();
-        using (var ctx = trace.Open())
+    private static void DrawPolyline(DrawingContext dc, Point[] points, Pen pen)
+    {
+        if (points.Length == 0) return;
+        var geometry = new StreamGeometry();
+        using (var ctx = geometry.Open())
         {
             ctx.BeginFigure(points[0], false, false);
-            for (var x = 1; x < pointCount; x++)
+            for (var x = 1; x < points.Length; x++)
             {
                 ctx.LineTo(points[x], true, false);
             }
         }
 
-        trace.Freeze();
-        dc.DrawGeometry(null, _tracePen, trace);
+        geometry.Freeze();
+        dc.DrawGeometry(null, pen, geometry);
+    }
+
+    private static float SampleVisible(
+        ReadOnlySpan<float> source,
+        int x,
+        int pointCount,
+        double visibleStart,
+        double binsVisible,
+        bool interpolate,
+        int fftSize,
+        bool takeMax)
+    {
+        if (interpolate)
+        {
+            var b = visibleStart + (x + 0.5) / pointCount * binsVisible;
+            var b0 = Math.Clamp((int)Math.Floor(b), 0, fftSize - 1);
+            var b1 = Math.Min(fftSize - 1, b0 + 1);
+            var frac = (float)(b - b0);
+            return source[b0] + (source[b1] - source[b0]) * frac;
+        }
+
+        var binStart = (int)Math.Floor(visibleStart + x / (double)pointCount * binsVisible);
+        var binEnd = (int)Math.Ceiling(visibleStart + (x + 1) / (double)pointCount * binsVisible);
+        if (binEnd <= binStart) binEnd = binStart + 1;
+        binStart = Math.Clamp(binStart, 0, fftSize - 1);
+        binEnd = Math.Clamp(binEnd, binStart + 1, fftSize);
+        var best = takeMax ? -140f : 140f;
+        for (var b = binStart; b < binEnd; b++)
+        {
+            if (takeMax)
+            {
+                if (source[b] > best) best = source[b];
+            }
+            else
+            {
+                if (source[b] < best) best = source[b];
+            }
+        }
+
+        return best;
+    }
+
+    private void DrawNoiseFloorLine(DrawingContext dc)
+    {
+        if (!_noiseFloorLineEnabled || !double.IsFinite(_noiseFloorLineDb)) return;
+        if (_noiseFloorLineDb < _spectrumFloorDb || _noiseFloorLineDb > MaxDb) return;
+        var y = MapDbToY(_noiseFloorLineDb);
+        dc.DrawLine(_noiseFloorLinePen, new Point(_spectrumRect.Left, y), new Point(_spectrumRect.Right, y));
+        var text = SpectrumDisplayPolicy.FormatNoiseFloorLineLabel(_noiseFloorLineDb);
+        if (_noiseFloorLabel == null || !string.Equals(text, _noiseFloorLabelText, StringComparison.Ordinal))
+        {
+            _noiseFloorLabelText = text;
+            _noiseFloorLabel = MakeText(text, 10, _tooltipTextBrush, MonoTypeface);
+        }
+
+        var label = _noiseFloorLabel;
+        var pillWidth = label.Width + 12;
+        var pillHeight = label.Height + 6;
+        var pillX = _spectrumRect.Right - pillWidth - 6;
+        var pillY = y - pillHeight - 6;
+        if (pillY < _spectrumRect.Top + 4) pillY = y + 6;
+        var rect = new Rect(pillX, pillY, pillWidth, pillHeight);
+        dc.DrawRoundedRectangle(_tooltipBrush, _tooltipBorderPen, rect, 4, 4);
+        dc.DrawText(label, new Point(pillX + 6, pillY + 3));
+    }
+
+    private void DrawCenterOffsetMarker(DrawingContext dc)
+    {
+        var centerX = XFromFrequency(_centerFrequency);
+        if (centerX < _spectrumRect.Left || centerX > _spectrumRect.Right) return;
+        var text = SpectrumDisplayPolicy.FormatCenterOffsetLabel(_vfoFrequency - _centerFrequency);
+        if (_centerOffsetLabel == null || !string.Equals(text, _centerOffsetLabelText, StringComparison.Ordinal))
+        {
+            _centerOffsetLabelText = text;
+            _centerOffsetLabel = MakeText(text, 10, _tooltipTextBrush, MonoTypeface);
+        }
+
+        var label = _centerOffsetLabel;
+        var pillWidth = label.Width + 12;
+        var pillHeight = label.Height + 6;
+        var pillX = Math.Clamp(centerX - pillWidth / 2.0, _spectrumRect.Left + 4, _spectrumRect.Right - pillWidth - 4);
+        var pillY = _spectrumRect.Bottom - pillHeight - 6;
+        var rect = new Rect(pillX, pillY, pillWidth, pillHeight);
+        dc.DrawRoundedRectangle(_tooltipBrush, _tooltipBorderPen, rect, 4, 4);
+        dc.DrawText(label, new Point(pillX + 6, pillY + 3));
     }
 
     private void DrawVfoMarker(DrawingContext dc)
@@ -621,15 +898,17 @@ public sealed class SdrDisplay : FrameworkElement
 
     private void DrawFrequencyAxis(DrawingContext dc)
     {
-        if (_frequencyLabels.Length != 7) return;
+        if (_frequencyLabels.Length == 0 || _frequencyLabels.Length != _frequencyLabelIndices.Length) return;
+        var divisions = SpectrumDisplayPolicy.VerticalDivisions(_gridDensity);
         var y = _plotRect.Bottom + 7;
-        for (var i = 0; i < 7; i++)
+        for (var i = 0; i < _frequencyLabels.Length; i++)
         {
             var label = _frequencyLabels[i];
-            var x = _spectrumRect.Left + _spectrumRect.Width * i / 6.0;
+            var index = _frequencyLabelIndices[i];
+            var x = _spectrumRect.Left + _spectrumRect.Width * index / divisions;
             double textX;
-            if (i == 0) textX = x;
-            else if (i == 6) textX = x - label.Width;
+            if (index == 0) textX = x;
+            else if (index == divisions) textX = x - label.Width;
             else textX = x - label.Width / 2.0;
             dc.DrawText(label, new Point(textX, y));
         }
@@ -646,15 +925,26 @@ public sealed class SdrDisplay : FrameworkElement
         dc.DrawText(_stoppedSubtitle, new Point(centerX - _stoppedSubtitle.Width / 2.0, centerY + 6));
     }
 
-    private void PushWaterfallRow()
+    private void PushWaterfallRow(long now)
     {
+        if (_lastWaterfallPushTicks != 0)
+        {
+            var minInterval = Stopwatch.Frequency / _waterfallRowsPerSecond;
+            if (now - _lastWaterfallPushTicks < minInterval) return;
+        }
+
+        _lastWaterfallPushTicks = now;
         var rowBytes = WaterfallWidth * 4;
-        Array.Copy(_waterfallDb, 0, _waterfallDb, WaterfallWidth, _waterfallDb.Length - WaterfallWidth);
-        Array.Copy(_waterfallHistory, 0, _waterfallHistory, rowBytes, _waterfallHistory.Length - rowBytes);
+        var activeSamples = WaterfallWidth * _waterfallHistoryRows;
+        if (activeSamples > WaterfallWidth)
+        {
+            Array.Copy(_waterfallDb, 0, _waterfallDb, WaterfallWidth, activeSamples - WaterfallWidth);
+            Array.Copy(_waterfallHistory, 0, _waterfallHistory, rowBytes, activeSamples * 4 - rowBytes);
+        }
 
         var viewLeft = _viewCenterFrequency - _viewSpanHz / 2.0;
-        var visibleStart = Math.Clamp((viewLeft - _centerFrequency) / _sampleRate * FftSize + FftSize / 2.0, 0.0, FftSize - 1.0);
-        var visibleEnd = Math.Clamp((viewLeft + _viewSpanHz - _centerFrequency) / _sampleRate * FftSize + FftSize / 2.0, 0.0, FftSize - 1.0);
+        var visibleStart = Math.Clamp((viewLeft - _centerFrequency) / _sampleRate * _fftSize + _fftSize / 2.0, 0.0, _fftSize - 1.0);
+        var visibleEnd = Math.Clamp((viewLeft + _viewSpanHz - _centerFrequency) / _sampleRate * _fftSize + _fftSize / 2.0, 0.0, _fftSize - 1.0);
         var binsVisible = Math.Max(1.0, visibleEnd - visibleStart);
 
         for (var col = 0; col < WaterfallWidth; col++)
@@ -662,8 +952,8 @@ public sealed class SdrDisplay : FrameworkElement
             var binStart = (int)Math.Floor(visibleStart + col / (double)WaterfallWidth * binsVisible);
             var binEnd = (int)Math.Ceiling(visibleStart + (col + 1) / (double)WaterfallWidth * binsVisible);
             if (binEnd <= binStart) binEnd = binStart + 1;
-            binStart = Math.Clamp(binStart, 0, FftSize - 1);
-            binEnd = Math.Clamp(binEnd, binStart + 1, FftSize);
+            binStart = Math.Clamp(binStart, 0, _fftSize - 1);
+            binEnd = Math.Clamp(binEnd, binStart + 1, _fftSize);
             var max = -140f;
             for (var b = binStart; b < binEnd; b++)
             {
@@ -714,6 +1004,7 @@ public sealed class SdrDisplay : FrameworkElement
         }
         var trace = ColorMath.HsvToRgb(hue, saturation, value);
         var peak = ColorMath.HsvToRgb(hue + 20.0, Math.Clamp(saturation * 0.65, 0.05, 1.0), Math.Clamp(value, 0.2, 1.0));
+        var minHold = ColorMath.HsvToRgb(hue + 180.0, Math.Clamp(saturation * 0.55, 0.1, 1.0), Math.Clamp(value, 0.3, 1.0));
         var fillTopAlpha = (byte)Math.Clamp(78.0 * contrast * (0.55 + 0.45 * value), 8.0, 200.0);
         var fillBottomAlpha = (byte)Math.Clamp(4.0 * contrast, 1.0, 24.0);
 
@@ -721,8 +1012,9 @@ public sealed class SdrDisplay : FrameworkElement
             Color.FromArgb(fillTopAlpha, trace.R, trace.G, trace.B),
             Color.FromArgb(fillBottomAlpha, trace.R, trace.G, trace.B),
             new Point(0, 0), new Point(0, 1)));
-        _tracePen = Freeze(new Pen(new SolidColorBrush(Color.FromRgb(trace.R, trace.G, trace.B)), 1.6) { LineJoin = PenLineJoin.Round });
+        _tracePen = Freeze(new Pen(new SolidColorBrush(Color.FromRgb(trace.R, trace.G, trace.B)), _traceThickness) { LineJoin = PenLineJoin.Round });
         _peakPen = Freeze(new Pen(new SolidColorBrush(Color.FromArgb(150, peak.R, peak.G, peak.B)), 1.0) { LineJoin = PenLineJoin.Round });
+        _minHoldPen = Freeze(new Pen(new SolidColorBrush(Color.FromArgb(190, minHold.R, minHold.G, minHold.B)), _traceThickness) { LineJoin = PenLineJoin.Round });
         InvalidateVisual();
     }
 
@@ -731,7 +1023,7 @@ public sealed class SdrDisplay : FrameworkElement
         try
         {
             _waterfallBitmap.WritePixels(
-                new Int32Rect(0, 0, WaterfallWidth, WaterfallHeight),
+                new Int32Rect(0, 0, WaterfallWidth, _waterfallHistoryRows),
                 _waterfallHistory,
                 WaterfallWidth * 4,
                 0);
@@ -742,6 +1034,11 @@ public sealed class SdrDisplay : FrameworkElement
         }
     }
 
+    private void UpdateWaterfallBrushViewbox()
+    {
+        _waterfallBrush.Viewbox = new Rect(0, 0, 1, _waterfallHistoryRows / (double)MaxWaterfallRows);
+    }
+
     private double MapDbToY(double db)
     {
         var normalized = (db - _spectrumFloorDb) / (MaxDb - _spectrumFloorDb);
@@ -750,15 +1047,15 @@ public sealed class SdrDisplay : FrameworkElement
 
     private void RebuildDbLabels()
     {
-        var labels = new FormattedText[6];
-        var values = new double[6];
-        for (var i = 0; i < 6; i++)
+        var divisions = SpectrumDisplayPolicy.HorizontalDivisions(_gridDensity);
+        var count = divisions + 1;
+        var labels = new FormattedText[count];
+        var values = new double[count];
+        for (var i = 0; i < count; i++)
         {
-            var db = _spectrumFloorDb + (MaxDb - _spectrumFloorDb) * i / 5.0;
+            var db = _spectrumFloorDb + (MaxDb - _spectrumFloorDb) * i / divisions;
             values[i] = db;
-            var text = _sPointsScale
-                ? SignalScale.FormatSPoints(db)
-                : i == 5 ? "0 dBFS" : $"{db:0}";
+            var text = SpectrumDisplayPolicy.FormatDbAxisLabel(db, _sPointsScale, i == count - 1, _labelFormat);
             labels[i] = MakeText(text, 10, _mutedBrush, UiTypeface);
         }
 
@@ -768,16 +1065,25 @@ public sealed class SdrDisplay : FrameworkElement
 
     private void RebuildFrequencyLabels()
     {
-        var labels = new FormattedText[7];
-        var decimals = _viewSpanHz < 200_000 ? 4 : 3;
-        for (var i = 0; i < 7; i++)
+        var divisions = SpectrumDisplayPolicy.VerticalDivisions(_gridDensity);
+        var step = SpectrumDisplayPolicy.FrequencyLabelStep(_gridDensity);
+        var labels = new List<FormattedText>();
+        var indices = new List<int>();
+        for (var i = 0; i <= divisions; i += step)
         {
-            var offset = (i / 6.0 - 0.5) * _viewSpanHz;
-            var frequencyMHz = (_viewCenterFrequency + offset) / 1e6;
-            labels[i] = MakeText(frequencyMHz.ToString($"F{decimals}", CultureInfo.InvariantCulture), 10.5, _axisBrush, UiTypeface);
+            var offset = (i / (double)divisions - 0.5) * _viewSpanHz;
+            var frequencyHz = _viewCenterFrequency + offset;
+            var text = SpectrumDisplayPolicy.FormatFrequencyLabel(
+                frequencyHz,
+                _viewSpanHz,
+                _frequencyUnit,
+                _labelFormat);
+            labels.Add(MakeText(text, 10.5, _axisBrush, UiTypeface));
+            indices.Add(i);
         }
 
-        _frequencyLabels = labels;
+        _frequencyLabels = labels.ToArray();
+        _frequencyLabelIndices = indices.ToArray();
     }
 
     private void RebuildVfoLabel()
@@ -790,6 +1096,10 @@ public sealed class SdrDisplay : FrameworkElement
         _stoppedTitle = null;
         _stoppedSubtitle = null;
         _hoverLabel = null;
+        _noiseFloorLabel = null;
+        _noiseFloorLabelText = string.Empty;
+        _centerOffsetLabel = null;
+        _centerOffsetLabelText = string.Empty;
         RebuildDbLabels();
         RebuildFrequencyLabels();
         RebuildVfoLabel();
@@ -827,8 +1137,8 @@ public sealed class SdrDisplay : FrameworkElement
     {
         var normalized = Math.Clamp((x - _spectrumRect.Left) / _spectrumRect.Width, 0.0, 0.999999);
         var frequency = _viewCenterFrequency + (normalized - 0.5) * _viewSpanHz;
-        var bin = (int)Math.Round((frequency - _centerFrequency) / _sampleRate * FftSize + FftSize / 2.0);
-        bin = Math.Clamp(bin, 0, FftSize - 1);
+        var bin = (int)Math.Round((frequency - _centerFrequency) / _sampleRate * _fftSize + _fftSize / 2.0);
+        bin = Math.Clamp(bin, 0, _fftSize - 1);
         return _spectrum[bin];
     }
 

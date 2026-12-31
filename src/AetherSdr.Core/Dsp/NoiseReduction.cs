@@ -253,6 +253,8 @@ public sealed class NoiseReductionChain
     private readonly Biquad _notchL = Biquad.Notch(1000.0, Demodulator.AudioSampleRate, 8.0);
     private readonly Biquad _notchR = Biquad.Notch(1000.0, Demodulator.AudioSampleRate, 8.0);
     private readonly AutoNotch _autoNotch = new(Demodulator.AudioSampleRate);
+    private readonly SpectralNoiseReducer _spectralNr = new();
+    private readonly AdaptiveNoiseFilter _adaptiveFilter = new();
     private bool _nbEnabled;
     private double _nbLevel = 50.0;
     private bool _anlEnabled;
@@ -261,6 +263,12 @@ public sealed class NoiseReductionChain
     private double _notchFrequencyHz = 1000.0;
     private bool _autoNotchEnabled;
     private double _autoNotchLevel = 50.0;
+    private bool _spectralNrEnabled;
+    private SpectralNoiseReductionMode _spectralNrMode = SpectralNoiseReductionMode.Wiener;
+    private double _spectralNrStrength = SpectralNoiseReductionPolicy.DefaultStrength;
+    private bool _adaptiveFilterEnabled;
+    private AdaptiveFilterMode _adaptiveFilterMode = AdaptiveFilterMode.Lms;
+    private double _adaptiveFilterStrength = AdaptiveFilterPolicy.DefaultStrength;
 
     public void Configure(
         bool nbEnabled,
@@ -270,7 +278,13 @@ public sealed class NoiseReductionChain
         bool notchEnabled,
         double notchFrequencyHz,
         bool autoNotchEnabled,
-        double autoNotchLevel)
+        double autoNotchLevel,
+        bool spectralNrEnabled = false,
+        SpectralNoiseReductionMode spectralNrMode = SpectralNoiseReductionMode.Wiener,
+        double spectralNrStrength = SpectralNoiseReductionPolicy.DefaultStrength,
+        bool adaptiveFilterEnabled = false,
+        AdaptiveFilterMode adaptiveFilterMode = AdaptiveFilterMode.Lms,
+        double adaptiveFilterStrength = AdaptiveFilterPolicy.DefaultStrength)
     {
         _nbEnabled = nbEnabled;
         _nbLevel = nbLevel;
@@ -287,6 +301,14 @@ public sealed class NoiseReductionChain
 
         _autoNotchEnabled = autoNotchEnabled;
         _autoNotchLevel = autoNotchLevel;
+        _spectralNrEnabled = spectralNrEnabled;
+        _spectralNrMode = SpectralNoiseReductionPolicy.NormalizeMode(spectralNrMode);
+        _spectralNrStrength = SpectralNoiseReductionPolicy.NormalizeStrength(spectralNrStrength);
+        _spectralNr.Configure(_spectralNrEnabled, _spectralNrMode, _spectralNrStrength);
+        _adaptiveFilterEnabled = adaptiveFilterEnabled;
+        _adaptiveFilterMode = AdaptiveFilterPolicy.NormalizeMode(adaptiveFilterMode);
+        _adaptiveFilterStrength = AdaptiveFilterPolicy.NormalizeStrength(adaptiveFilterStrength);
+        _adaptiveFilter.Configure(_adaptiveFilterEnabled, _adaptiveFilterMode, _adaptiveFilterStrength);
     }
 
     public void Process(Span<float> left, Span<float> right, int frames)
@@ -303,6 +325,8 @@ public sealed class NoiseReductionChain
         }
 
         if (_autoNotchEnabled) _autoNotch.Process(left, right, frames, _autoNotchLevel);
+        if (_adaptiveFilterEnabled) _adaptiveFilter.Process(left, right, frames);
+        if (_spectralNrEnabled) _spectralNr.Process(left, right, frames);
     }
 
     public void Reset()
@@ -312,5 +336,7 @@ public sealed class NoiseReductionChain
         _notchL.Reset();
         _notchR.Reset();
         _autoNotch.Reset();
+        _adaptiveFilter.Reset();
+        _spectralNr.Reset();
     }
 }

@@ -1,4 +1,5 @@
 using AetherSdr.Core.Dsp;
+using AetherSdr.Core.Engine;
 using AetherSdr.Core.Receivers;
 
 namespace AetherSdr.Core.Settings;
@@ -98,16 +99,36 @@ public sealed class AppSettings
     public double SquelchDb { get; set; } = -100;
     public double Volume { get; set; } = 0.7;
     public bool Muted { get; set; }
+    public bool AudioExclusiveMode { get; set; }
+    public int AudioLatencyMs { get; set; } = AudioOutputPolicy.SharedLatencyMs;
+    public int AudioJitterBufferMs { get; set; } = AudioOutputPolicy.SharedBufferMs;
+    public int AudioOutputSampleRate { get; set; } = AudioOutputPolicy.DefaultSampleRateHz;
+    public AudioChannelMode AudioChannelMode { get; set; } = AudioChannelMode.Stereo;
+    public AudioChannelMapping AudioChannelMapping { get; set; } = AudioChannelMapping.Stereo;
+    public RecordingFormat RecordFormat { get; set; } = RecordingFormat.Wav;
+    public bool RecordScheduleEnabled { get; set; }
+    public string RecordScheduleStart { get; set; } = RecordSchedulePolicy.DefaultStartText;
+    public string RecordScheduleStop { get; set; } = RecordSchedulePolicy.DefaultStopText;
+    public RecordingSplitMode RecordSplitMode { get; set; } = RecordingSplitMode.None;
+    public int RecordSplitDurationSeconds { get; set; } = RecordingSplitPolicy.DefaultDurationSeconds;
+    public int RecordSplitSizeMb { get; set; } = RecordingSplitPolicy.DefaultSizeMb;
     public int Ppm { get; set; }
+    public int PpmHfOffset { get; set; }
+    public int PpmVhfOffset { get; set; }
+    public int PpmUhfOffset { get; set; }
     public bool GainAuto { get; set; } = true;
     public int GainTenthDb { get; set; } = 300;
     public string GainStageTable { get; set; } = string.Empty;
+    public string RtlGainDistribution { get; set; } = string.Empty;
+    public string RtlGainTable { get; set; } = string.Empty;
     public bool RtlAgc { get; set; }
     public int RtlAgcThreshold { get; set; } = RtlAgcTuningPolicy.DefaultThreshold;
     public int RtlAgcAttack { get; set; } = RtlAgcTuningPolicy.DefaultAttack;
     public int RtlAgcDecay { get; set; } = RtlAgcTuningPolicy.DefaultDecay;
     public int RtlUsbBufferCount { get; set; } = RtlUsbBufferPolicy.DefaultBufferCount;
     public int RtlUsbBufferSizeKb { get; set; } = RtlUsbBufferPolicy.DefaultBufferSizeKb;
+    public string SoapyStreamArgs { get; set; } = string.Empty;
+    public string SoapyModuleSearchPaths { get; set; } = string.Empty;
     public TunerFilterBandwidthMode TunerFilterBandwidth { get; set; } = TunerFilterBandwidthMode.Auto;
     public DirectSamplingMode DirectSampling { get; set; } = DirectSamplingMode.Off;
     public int DeviceOpenRetries { get; set; } = DeviceOpenPolicy.DefaultRetries;
@@ -168,6 +189,14 @@ public sealed class AppSettings
     public double NotchFrequencyHz { get; set; } = 1000.0;
     public bool AutoNotchEnabled { get; set; }
     public double AutoNotchLevel { get; set; } = 50.0;
+    public bool SpectralNrEnabled { get; set; }
+    public SpectralNoiseReductionMode SpectralNrMode { get; set; } = SpectralNoiseReductionMode.Wiener;
+    public double SpectralNrStrength { get; set; } = SpectralNoiseReductionPolicy.DefaultStrength;
+    public bool AdaptiveFilterEnabled { get; set; }
+    public AdaptiveFilterMode AdaptiveFilterMode { get; set; } = AdaptiveFilterMode.Lms;
+    public double AdaptiveFilterStrength { get; set; } = AdaptiveFilterPolicy.DefaultStrength;
+    public bool EqualizerEnabled { get; set; }
+    public string EqualizerGains { get; set; } = AudioEqualizerPolicy.DefaultGainsText;
     public int BandIndex { get; set; }
     public double StepHz { get; set; } = 100_000.0;
     public string BandPlan { get; set; } = string.Empty;
@@ -190,7 +219,24 @@ public sealed class AppSettings
     public double WaterfallContrast { get; set; } = 1.0;
     public double WaterfallBrightness { get; set; }
     public double WaterfallSensitivity { get; set; } = -100.0;
+    public WaterfallPalettePreset WaterfallPalette { get; set; } = WaterfallPalettePreset.Magma;
+    public double WaterfallGamma { get; set; } = SpectrumDisplayPolicy.DefaultGamma;
+    public double WaterfallRowsPerSecond { get; set; } = SpectrumDisplayPolicy.DefaultRowsPerSecond;
+    public int WaterfallHistoryRows { get; set; } = SpectrumDisplayPolicy.DefaultHistoryRows;
+    public SpectrumTraceMode TraceMode { get; set; } = SpectrumTraceMode.Live;
+    public double PeakHoldDecayDbPerSecond { get; set; } = SpectrumDisplayPolicy.DefaultPeakDecayDbPerSecond;
+    public double SpectrumSmoothing { get; set; } = SpectrumDisplayPolicy.DefaultSmoothing;
+    public double SpectrumTraceThickness { get; set; } = SpectrumDisplayPolicy.DefaultTraceThickness;
+    public bool NoiseFloorLineEnabled { get; set; } = true;
+    public string PanadapterZoomPresets { get; set; } = string.Empty;
+    public SpectrumGridDensity GridDensity { get; set; } = SpectrumGridDensity.Standard;
+    public SpectrumFrequencyUnit FrequencyAxisUnits { get; set; } = SpectrumFrequencyUnit.Auto;
+    public SpectrumLabelFormat FrequencyLabelFormat { get; set; } = SpectrumLabelFormat.Standard;
     public bool AutoNoiseFloorEnabled { get; set; }
+    public int FftSize { get; set; } = FftPolicy.DefaultSize;
+    public FftWindow FftWindow { get; set; } = FftWindow.Hann;
+    public int FftAveraging { get; set; } = FftPolicy.DefaultAveraging;
+    public int FftOverlapPercent { get; set; } = FftPolicy.DefaultOverlapPercent;
     public double WindowWidth { get; set; } = 1480.0;
     public double WindowHeight { get; set; } = 980.0;
     public bool WindowMaximized { get; set; }

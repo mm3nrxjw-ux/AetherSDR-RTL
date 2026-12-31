@@ -1,0 +1,46 @@
+<Window x:Class="AetherSdr.App.Dialogs.GainTableDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Manual gain table"
+        Width="540"
+        Height="600"
+        MinWidth="440"
+        MinHeight="460"
+        WindowStartupLocation="CenterOwner"
+        ResizeMode="CanResizeWithGrip"
+        ShowInTaskbar="False"
+        Background="{DynamicResource PanelBrush}"
+        Foreground="{DynamicResource TextBrush}"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Display"
+        TextOptions.TextRenderingMode="ClearType"
+        AutomationProperties.AutomationId="GainTableDialog">
+    <Border Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" Padding="20">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <StackPanel Grid.Row="0" Margin="0,0,0,10">
+                <TextBlock x:Name="TitleText" Text="Manual gain table" FontSize="18" FontWeight="Bold" Foreground="{DynamicResource TextBrush}" AutomationProperties.AutomationId="GainTableTitle"/>
+                <TextBlock Text="Define custom tuner gain steps in dB, one per line or separated by commas or semicolons. Use -100 to +100 dB with up to 0.1 dB precision; steps are sorted ascending and duplicates removed. Leave the list empty to use the tuner's built-in gain steps." FontSize="11.5" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,5,0,0" AutomationProperties.AutomationId="GainTableSubtitle"/>
+            </StackPanel>
+            <TextBlock x:Name="BuiltInText" Grid.Row="1" Text="Built-in tuner steps will be used when this list is empty." FontSize="11.5" Foreground="{DynamicResource AccentBrush}" TextWrapping="Wrap" Margin="0,0,0,8" AutomationProperties.AutomationId="GainTableBuiltInSummary"/>
+            <TextBox x:Name="StepsBox" Grid.Row="2" FontSize="12" Padding="9,6" AcceptsReturn="True" AcceptsTab="False" TextWrapping="NoWrap" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" MinHeight="180" Foreground="{DynamicResource TextBrush}" Background="{DynamicResource InputBrush}" BorderBrush="{DynamicResource InputBorderBrush}" BorderThickness="1" CaretBrush="{DynamicResource AccentBrush}" SelectionBrush="{DynamicResource TextBoxSelectionBrush}" AutomationProperties.Name="Custom gain steps in dB" AutomationProperties.HelpText="One gain step in dB per line or separated by commas, from -100 to +100 dB. Leave empty for built-in steps." AutomationProperties.AutomationId="GainTableStepsBox"/>
+            <TextBlock x:Name="StatusText" Grid.Row="3" Text="Enter custom gain steps, or use the built-in steps." FontSize="11.5" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,10,0,12" MinHeight="18" AutomationProperties.AutomationId="GainTableStatus"/>
+            <Grid Grid.Row="4">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Left">
+                    <Button x:Name="UseBuiltInButton" Content="Use built-in" Style="{StaticResource SecondaryButton}" MinWidth="108" Click="UseBuiltInButton_Click" AutomationProperties.AutomationId="GainTableUseBuiltInButton" AutomationProperties.HelpText="Clear custom gain steps and use the tuner's built-in steps."/>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <Button x:Name="CancelButton" Content="Cancel" Style="{StaticResource SecondaryButton}" Width="96" Margin="0,0,8,0" Click="CancelButton_Click" IsCancel="True" AutomationProperties.AutomationId="GainTableCancelButton"/>
+                    <Button x:Name="ApplyButton" Content="Apply" Style="{StaticResource PrimaryButton}" Width="96" Click="ApplyButton_Click" AutomationProperties.AutomationId="GainTableApplyButton"/>
+                </StackPanel>
+            </Grid>
+        </Grid>
+    </Border>
+</Window>
