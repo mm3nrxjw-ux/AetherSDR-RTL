@@ -19,11 +19,22 @@ public sealed record SdrStartOptions
     public bool GainAuto { get; init; } = true;
     public int GainTenthDb { get; init; } = 300;
     public bool RtlAgc { get; init; }
+    public int RtlAgcThreshold { get; init; } = RtlAgcTuningPolicy.DefaultThreshold;
+    public int RtlAgcAttack { get; init; } = RtlAgcTuningPolicy.DefaultAttack;
+    public int RtlAgcDecay { get; init; } = RtlAgcTuningPolicy.DefaultDecay;
     public bool BiasTee { get; init; }
     public DirectSamplingMode DirectSampling { get; init; } = DirectSamplingMode.Off;
     public int DeviceOpenRetries { get; init; } = DeviceOpenPolicy.DefaultRetries;
     public int DeviceOpenTimeoutMs { get; init; } = DeviceOpenPolicy.DefaultTimeoutMs;
     public string? ClockSource { get; init; }
+    public string? TimeSource { get; init; }
+    public IReadOnlyDictionary<string, int>? GainStages { get; init; }
+    public int UsbBufferCount { get; init; } = RtlUsbBufferPolicy.DefaultBufferCount;
+    public int UsbBufferSizeKb { get; init; } = RtlUsbBufferPolicy.DefaultBufferSizeKb;
+    public TunerFilterBandwidthMode TunerFilterBandwidth { get; init; } = TunerFilterBandwidthMode.Auto;
+    public bool UpconverterEnabled { get; init; }
+    public double UpconverterLoHz { get; init; } = UpconverterPolicy.DefaultLoHz;
+    public UpconverterMode UpconverterMode { get; init; } = UpconverterMode.Sum;
     public AgcMode AgcMode { get; init; } = AgcMode.Medium;
     public double AgcTargetLevelPercent { get; init; } = AgcPolicy.DefaultTargetPercent;
     public double AgcAttackMs { get; init; } = 25.0;
@@ -40,6 +51,9 @@ public sealed record SdrStartOptions
     public DcOffsetMode DcOffsetMode { get; init; } = DcOffsetMode.Off;
     public double DcOffsetManualI { get; init; }
     public double DcOffsetManualQ { get; init; }
+    public bool IqImbalanceEnabled { get; init; }
+    public double IqImbalanceAmplitudeDb { get; init; }
+    public double IqImbalancePhaseDeg { get; init; }
     public bool FmStereoEnabled { get; init; } = true;
     public FmDeEmphasisMode FmDeEmphasis { get; init; } = FmDeEmphasisMode.Us50;
     public double FmPilotLockThresholdPercent { get; init; } = FmStereoPolicy.DefaultPilotLockThresholdPercent;
@@ -88,6 +102,10 @@ public sealed record EngineStatus(
     int GainTenthDb,
     int Ppm,
     bool RtlAgc,
+    bool RtlAgcTuningSupported,
+    int RtlAgcThreshold,
+    int RtlAgcAttack,
+    int RtlAgcDecay,
     bool SwapIq,
     bool FmStereoEnabled,
     double SsbOffsetHz,
@@ -117,6 +135,9 @@ public sealed record EngineStatus(
     bool ClockSourceSupported,
     string[] ClockSources,
     string ClockSource,
+    bool TimeSourceSupported,
+    string[] TimeSources,
+    string TimeSource,
     AgcMode AgcMode,
     bool CompressorEnabled,
     double CompressorThresholdDb,
@@ -141,4 +162,21 @@ public sealed record EngineStatus(
     CwDecoderState CwState,
     double SsbLowCutHz,
     double SsbHighCutHz,
-    double FmNoiseReductionPercent);
+    double FmNoiseReductionPercent,
+    bool GainStagesSupported,
+    GainStage[] GainStages,
+    bool UsbTransferSupported,
+    int UsbBufferCount,
+    int UsbBufferSizeKb,
+    bool TunerFilterBandwidthSupported,
+    TunerFilterBandwidthMode TunerFilterBandwidth,
+    bool UpconverterSupported,
+    bool UpconverterEnabled,
+    double UpconverterLoHz,
+    double HardwareCenterFrequency,
+    bool IqImbalanceEnabled,
+    double IqImbalanceAmplitudeDb,
+    double IqImbalancePhaseDeg,
+    UpconverterMode UpconverterMode,
+    bool SensorsSupported,
+    SdrSensor[] Sensors);

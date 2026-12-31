@@ -1,3 +1,5 @@
+using AetherSdr.Core.Dsp;
+
 namespace AetherSdr.Core.Receivers;
 
 public enum DirectSamplingMode
@@ -23,7 +25,18 @@ public sealed record SdrReceiverOpenOptions(
     DirectSamplingMode DirectSampling = DirectSamplingMode.Off,
     int DeviceOpenRetries = DeviceOpenPolicy.DefaultRetries,
     int DeviceOpenTimeoutMs = DeviceOpenPolicy.DefaultTimeoutMs,
-    string? ClockSource = null);
+    string? ClockSource = null,
+    int RtlAgcThreshold = RtlAgcTuningPolicy.DefaultThreshold,
+    int RtlAgcAttack = RtlAgcTuningPolicy.DefaultAttack,
+    int RtlAgcDecay = RtlAgcTuningPolicy.DefaultDecay,
+    string? TimeSource = null,
+    IReadOnlyDictionary<string, int>? GainStages = null,
+    int UsbBufferCount = RtlUsbBufferPolicy.DefaultBufferCount,
+    int UsbBufferSizeKb = RtlUsbBufferPolicy.DefaultBufferSizeKb,
+    TunerFilterBandwidthMode TunerFilterBandwidth = TunerFilterBandwidthMode.Auto,
+    bool UpconverterEnabled = false,
+    double UpconverterLoHz = UpconverterPolicy.DefaultLoHz,
+    UpconverterMode UpconverterMode = UpconverterMode.Sum);
 
 public interface ISdrReceiver : IDisposable
 {
@@ -33,9 +46,33 @@ public interface ISdrReceiver : IDisposable
 
     int[] TunerGainsTenthDb { get; }
 
+    bool GainStagesSupported { get; }
+
+    IReadOnlyList<GainStage> GainStages { get; }
+
+    bool UsbTransferSupported { get; }
+
+    int UsbBufferCount { get; }
+
+    int UsbBufferSizeKb { get; }
+
+    bool TunerFilterBandwidthSupported { get; }
+
+    TunerFilterBandwidthMode TunerFilterBandwidth { get; }
+
+    bool UpconverterSupported { get; }
+
+    bool UpconverterEnabled { get; }
+
+    double UpconverterLoHz { get; }
+
+    UpconverterMode UpconverterMode { get; }
+
     bool BiasTeeSupported { get; }
 
     bool RtlAgcSupported { get; }
+
+    bool RtlAgcTuningSupported { get; }
 
     bool DirectSamplingSupported { get; }
 
@@ -45,11 +82,21 @@ public interface ISdrReceiver : IDisposable
 
     string ClockSource { get; }
 
+    bool TimeSourceSupported { get; }
+
+    IReadOnlyList<string> TimeSources { get; }
+
+    string TimeSource { get; }
+
+    IReadOnlyList<SdrSensor> ReadSensors();
+
     uint ActualSampleRate { get; }
 
     bool SampleRateFallback { get; }
 
     uint ActualCenterFrequency { get; }
+
+    uint ActualHardwareCenterFrequency { get; }
 
     int ActualGainTenthDb { get; }
 
@@ -65,13 +112,23 @@ public interface ISdrReceiver : IDisposable
 
     void SetGain(bool auto, int gainTenthDb);
 
+    bool SetGainStage(string name, int tenthDb);
+
+    bool SetTunerFilterBandwidth(TunerFilterBandwidthMode mode);
+
+    bool SetUpconverter(bool enabled, double loHz, UpconverterMode mode = UpconverterMode.Sum);
+
     void SetPpm(int ppm);
 
     void SetRtlAgc(bool enabled);
+
+    void SetRtlAgcTuning(int threshold, int attack, int decay);
 
     bool SetBiasTee(bool enabled);
 
     bool SetDirectSampling(DirectSamplingMode mode);
 
     bool SetClockSource(string source);
+
+    bool SetTimeSource(string source);
 }

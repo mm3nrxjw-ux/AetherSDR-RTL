@@ -64,6 +64,18 @@ public static class SoapySdrNative
     public static extern SoapySDRRange SoapySDRDevice_getGainRange(IntPtr device, int direction, nuint channel);
 
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr SoapySDRDevice_listGains(IntPtr device, int direction, nuint channel, out nuint length);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+    private static extern int SoapySDRDevice_setGainElement(IntPtr device, int direction, nuint channel, string name, double value);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+    private static extern double SoapySDRDevice_getGainElement(IntPtr device, int direction, nuint channel, string name);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+    private static extern SoapySDRRange SoapySDRDevice_getGainElementRange(IntPtr device, int direction, nuint channel, string name);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
     public static extern int SoapySDRDevice_setFrequencyCorrection(IntPtr device, int direction, nuint channel, double ppm);
 
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
@@ -108,6 +120,27 @@ public static class SoapySdrNative
 
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
     private static extern IntPtr SoapySDRDevice_getClockSource(IntPtr device);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr SoapySDRDevice_listTimeSources(IntPtr device, out nuint length);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+    private static extern int SoapySDRDevice_setTimeSource(IntPtr device, string source);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr SoapySDRDevice_getTimeSource(IntPtr device);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr SoapySDRDevice_listSensors(IntPtr device, out nuint length);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+    private static extern IntPtr SoapySDRDevice_readSensor(IntPtr device, string key);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr SoapySDRDevice_listChannelSensors(IntPtr device, int direction, nuint channel, out nuint length);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+    private static extern IntPtr SoapySDRDevice_readChannelSensor(IntPtr device, int direction, nuint channel, string key);
 
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
     private static extern void SoapySDRStrings_clear(ref IntPtr elems, nuint length);
@@ -214,44 +247,179 @@ public static class SoapySdrNative
         }
     }
 
+    public static IReadOnlyList<string> GetGainNames(IntPtr device, int direction, nuint channel)
+    {
+        if (device == IntPtr.Zero) return Array.Empty<string>();
+        try
+        {
+            var list = SoapySDRDevice_listGains(device, direction, channel, out var length);
+            return ReadStringList(ref list, length);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return Array.Empty<string>();
+        }
+    }
+
+    public static double GetGainElement(IntPtr device, int direction, nuint channel, string name)
+    {
+        if (device == IntPtr.Zero || string.IsNullOrWhiteSpace(name)) return double.NaN;
+        try
+        {
+            return SoapySDRDevice_getGainElement(device, direction, channel, name);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return double.NaN;
+        }
+    }
+
+    public static int SetGainElement(IntPtr device, int direction, nuint channel, string name, double value)
+    {
+        if (device == IntPtr.Zero || string.IsNullOrWhiteSpace(name)) return -1;
+        try
+        {
+            return SoapySDRDevice_setGainElement(device, direction, channel, name, value);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return -1;
+        }
+    }
+
+    public static SoapySDRRange GetGainElementRange(IntPtr device, int direction, nuint channel, string name)
+    {
+        var invalid = new SoapySDRRange { minimum = double.NaN, maximum = double.NaN, step = 0.0 };
+        if (device == IntPtr.Zero || string.IsNullOrWhiteSpace(name)) return invalid;
+        try
+        {
+            return SoapySDRDevice_getGainElementRange(device, direction, channel, name);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return invalid;
+        }
+    }
+
     public static IReadOnlyList<string> GetClockSources(IntPtr device)
     {
         if (device == IntPtr.Zero) return Array.Empty<string>();
         try
         {
             var list = SoapySDRDevice_listClockSources(device, out var length);
-            if (list == IntPtr.Zero || length == 0) return Array.Empty<string>();
-            var result = new List<string>((int)length);
-            try
-            {
-                for (nuint i = 0; i < length; i++)
-                {
-                    var ptr = Marshal.ReadIntPtr(list, (int)i * IntPtr.Size);
-                    var source = Marshal.PtrToStringAnsi(ptr);
-                    if (!string.IsNullOrWhiteSpace(source))
-                    {
-                        result.Add(source);
-                    }
-                }
-            }
-            finally
-            {
-                try
-                {
-                    SoapySDRStrings_clear(ref list, length);
-                }
-                catch (EntryPointNotFoundException)
-                {
-                    // Older SoapySDR builds may not export SoapySDRStrings_clear.
-                }
-            }
-
-            return result;
+            return ReadStringList(ref list, length);
         }
         catch (EntryPointNotFoundException)
         {
             return Array.Empty<string>();
         }
+    }
+
+    public static IReadOnlyList<string> GetTimeSources(IntPtr device)
+    {
+        if (device == IntPtr.Zero) return Array.Empty<string>();
+        try
+        {
+            var list = SoapySDRDevice_listTimeSources(device, out var length);
+            return ReadStringList(ref list, length);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return Array.Empty<string>();
+        }
+    }
+
+    public static IReadOnlyList<string> GetSensorNames(IntPtr device)
+    {
+        if (device == IntPtr.Zero) return Array.Empty<string>();
+        try
+        {
+            var list = SoapySDRDevice_listSensors(device, out var length);
+            return ReadStringList(ref list, length);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return Array.Empty<string>();
+        }
+    }
+
+    public static IReadOnlyList<string> GetChannelSensorNames(IntPtr device, int direction, nuint channel)
+    {
+        if (device == IntPtr.Zero) return Array.Empty<string>();
+        try
+        {
+            var list = SoapySDRDevice_listChannelSensors(device, direction, channel, out var length);
+            return ReadStringList(ref list, length);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return Array.Empty<string>();
+        }
+    }
+
+    public static string ReadSensor(IntPtr device, string key)
+    {
+        if (device == IntPtr.Zero || string.IsNullOrWhiteSpace(key)) return string.Empty;
+        try
+        {
+            var ptr = SoapySDRDevice_readSensor(device, key);
+            if (ptr == IntPtr.Zero) return string.Empty;
+            var value = Marshal.PtrToStringAnsi(ptr) ?? string.Empty;
+            FreeString(ptr);
+            return value;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return string.Empty;
+        }
+    }
+
+    public static string ReadChannelSensor(IntPtr device, int direction, nuint channel, string key)
+    {
+        if (device == IntPtr.Zero || string.IsNullOrWhiteSpace(key)) return string.Empty;
+        try
+        {
+            var ptr = SoapySDRDevice_readChannelSensor(device, direction, channel, key);
+            if (ptr == IntPtr.Zero) return string.Empty;
+            var value = Marshal.PtrToStringAnsi(ptr) ?? string.Empty;
+            FreeString(ptr);
+            return value;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return string.Empty;
+        }
+    }
+
+    private static IReadOnlyList<string> ReadStringList(ref IntPtr list, nuint length)
+    {
+        if (list == IntPtr.Zero || length == 0) return Array.Empty<string>();
+        var result = new List<string>((int)length);
+        try
+        {
+            for (nuint i = 0; i < length; i++)
+            {
+                var ptr = Marshal.ReadIntPtr(list, (int)i * IntPtr.Size);
+                var value = Marshal.PtrToStringAnsi(ptr);
+                if (!string.IsNullOrWhiteSpace(value))
+                {
+                    result.Add(value);
+                }
+            }
+        }
+        finally
+        {
+            try
+            {
+                SoapySDRStrings_clear(ref list, length);
+            }
+            catch (EntryPointNotFoundException)
+            {
+                // Older SoapySDR builds may not export SoapySDRStrings_clear.
+            }
+        }
+
+        return result;
     }
 
     public static string GetClockSource(IntPtr device)
@@ -277,6 +445,36 @@ public static class SoapySdrNative
         try
         {
             return SoapySDRDevice_setClockSource(device, source);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return -1;
+        }
+    }
+
+    public static string GetTimeSource(IntPtr device)
+    {
+        if (device == IntPtr.Zero) return string.Empty;
+        try
+        {
+            var ptr = SoapySDRDevice_getTimeSource(device);
+            if (ptr == IntPtr.Zero) return string.Empty;
+            var source = Marshal.PtrToStringAnsi(ptr) ?? string.Empty;
+            FreeString(ptr);
+            return source;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return string.Empty;
+        }
+    }
+
+    public static int SetTimeSource(IntPtr device, string source)
+    {
+        if (device == IntPtr.Zero) return -1;
+        try
+        {
+            return SoapySDRDevice_setTimeSource(device, source);
         }
         catch (EntryPointNotFoundException)
         {

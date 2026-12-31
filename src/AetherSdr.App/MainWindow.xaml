@@ -802,6 +802,29 @@
                                 </StackPanel>
                             </Grid>
 
+                            <Grid Margin="0,6,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="10"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0">
+                                    <Grid>
+                                        <TextBlock Text="USB BUFFERS" Style="{StaticResource FieldLabel}" Margin="0"/>
+                                        <TextBlock x:Name="UsbBufferCountValue" Text="15" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right"/>
+                                    </Grid>
+                                    <Slider x:Name="UsbBufferCountSlider" AutomationProperties.Name="USB transfer buffer count" AutomationProperties.HelpText="Number of librtlsdr USB transfer buffers, from 1 to 64." Style="{StaticResource DarkSlider}" Minimum="1" Maximum="64" Value="15" IsSnapToTickEnabled="True" TickFrequency="1" SmallChange="1" LargeChange="1" Margin="0,2,0,0" ValueChanged="UsbBufferSlider_ValueChanged" ToolTip="Number of librtlsdr USB transfer buffers (1-64); applied on next Start Receiver"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="2">
+                                    <Grid>
+                                        <TextBlock Text="USB BUFFER SIZE" Style="{StaticResource FieldLabel}" Margin="0"/>
+                                        <TextBlock x:Name="UsbBufferSizeValue" Text="256 KB" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right"/>
+                                    </Grid>
+                                    <Slider x:Name="UsbBufferSizeSlider" AutomationProperties.Name="USB transfer buffer size" AutomationProperties.HelpText="Size of each librtlsdr USB transfer buffer, from 8 to 1024 KB." Style="{StaticResource DarkSlider}" Minimum="8" Maximum="1024" Value="256" IsSnapToTickEnabled="True" TickFrequency="8" SmallChange="8" LargeChange="32" Margin="0,2,0,0" ValueChanged="UsbBufferSlider_ValueChanged" ToolTip="Size of each librtlsdr USB transfer buffer (8-1024 KB); applied on next Start Receiver"/>
+                                </StackPanel>
+                            </Grid>
+                            <TextBlock x:Name="UsbBufferHint" Text="15 x 256 KB (3840 KB total) · applied on next Start Receiver" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+
                             <Grid Margin="0,4,0,0">
                                 <TextBlock Text="DIRECT SAMPLING" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
                                 <ComboBox x:Name="DirectSamplingCombo" AutomationProperties.Name="Direct sampling" AutomationProperties.HelpText="RTL-SDR direct sampling: Off, I, Q, or Auto." Style="{StaticResource DarkComboBox}" Width="112" HorizontalAlignment="Right" SelectedIndex="0" SelectionChanged="DirectSamplingCombo_SelectionChanged" ToolTip="RTL-SDR direct sampling: Off, I, Q, or Auto (Q branch below 24 MHz)">
@@ -812,9 +835,47 @@
                                 </ComboBox>
                             </Grid>
 
+                            <Grid Margin="0,6,0,0">
+                                <TextBlock Text="UPCONVERTER" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
+                                <CheckBox x:Name="UpconverterSwitch" AutomationProperties.Name="Virtual upconverter" AutomationProperties.HelpText="Enable the virtual variable-frequency upconverter so an RTL-SDR can tune below 24 MHz through its tuner." Style="{StaticResource ToggleSwitch}" HorizontalAlignment="Right" Checked="UpconverterSwitch_Changed" Unchecked="UpconverterSwitch_Changed" ToolTip="Virtual upconverter: tune the hardware to target + LO"/>
+                            </Grid>
+                            <Grid Margin="0,4,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBox x:Name="UpconverterLoBox" AutomationProperties.Name="Upconverter LO frequency" AutomationProperties.HelpText="Upconverter local oscillator frequency in MHz, from 10.000 to 1500.000, then press Enter or Apply." Grid.Column="0" Style="{StaticResource DarkTextBox}" Tag="LO MHz, e.g. 125.000" KeyDown="UpconverterLoBox_KeyDown"/>
+                                <Button x:Name="UpconverterLoButton" AutomationProperties.Name="Apply upconverter LO" AutomationProperties.HelpText="Apply the upconverter local oscillator frequency in MHz." Grid.Column="1" Content="Apply" Style="{StaticResource SecondaryButton}" Margin="8,0,0,0" Click="UpconverterLoButton_Click" ToolTip="Apply upconverter LO (10.000-1500.000 MHz)"/>
+                            </Grid>
+                            <Grid Margin="0,4,0,0">
+                                <TextBlock Text="LO MIXING" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
+                                <ComboBox x:Name="UpconverterModeCombo" AutomationProperties.Name="Upconverter LO mixing mode" AutomationProperties.HelpText="Choose LO + RF (sum) or LO - RF (difference, spectrum inverted) for the external upconverter." Style="{StaticResource DarkComboBox}" Width="172" HorizontalAlignment="Right" SelectedIndex="0" SelectionChanged="UpconverterModeCombo_SelectionChanged" ToolTip="Upconverter mixing: LO + RF (sum) or LO - RF (difference, spectrum inverted)">
+                                    <ComboBoxItem x:Name="UpconverterModeSumItem" Content="LO + RF (sum)" Tag="sum"/>
+                                    <ComboBoxItem x:Name="UpconverterModeDifferenceItem" Content="LO - RF (difference)" Tag="difference"/>
+                                </ComboBox>
+                            </Grid>
+                            <TextBlock x:Name="UpconverterHint" Text="Off - LO 125.000 MHz" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+
+                            <Grid Margin="0,4,0,0">
+                                <TextBlock Text="TUNER IF FILTER" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
+                                <ComboBox x:Name="TunerFilterBandwidthCombo" AutomationProperties.Name="Tuner IF filter bandwidth" AutomationProperties.HelpText="Choose Auto, Narrow (2 MHz), Medium (4 MHz), or Wide (8 MHz) tuner IF filter on supported RTL-SDR tuners." Style="{StaticResource DarkComboBox}" Width="132" HorizontalAlignment="Right" SelectedIndex="0" IsEnabled="False" SelectionChanged="TunerFilterBandwidthCombo_SelectionChanged" ToolTip="Tuner IF filter bandwidth; Auto follows the sample rate">
+                                    <ComboBoxItem Content="Auto (sample rate)" Tag="auto"/>
+                                    <ComboBoxItem Content="Narrow (2 MHz)" Tag="narrow"/>
+                                    <ComboBoxItem Content="Medium (4 MHz)" Tag="medium"/>
+                                    <ComboBoxItem Content="Wide (8 MHz)" Tag="wide"/>
+                                </ComboBox>
+                            </Grid>
+
                             <Grid Margin="0,4,0,0">
                                 <TextBlock Text="CLOCK SOURCE" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
                                 <ComboBox x:Name="ClockSourceCombo" AutomationProperties.Name="Clock source" AutomationProperties.HelpText="Reference clock source reported by the receiver." Style="{StaticResource DarkComboBox}" Width="112" HorizontalAlignment="Right" SelectedIndex="0" IsEnabled="False" SelectionChanged="ClockSourceCombo_SelectionChanged" ToolTip="Reference clock source reported by the receiver">
+                                    <ComboBoxItem Content="Internal" Tag="Internal"/>
+                                </ComboBox>
+                            </Grid>
+
+                            <Grid Margin="0,4,0,0">
+                                <TextBlock Text="PPS / TIME SOURCE" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
+                                <ComboBox x:Name="TimeSourceCombo" AutomationProperties.Name="PPS / time source" AutomationProperties.HelpText="PPS or reference time source reported by the receiver." Style="{StaticResource DarkComboBox}" Width="112" HorizontalAlignment="Right" SelectedIndex="0" IsEnabled="False" SelectionChanged="TimeSourceCombo_SelectionChanged" ToolTip="PPS/time source reported by the receiver">
                                     <ComboBoxItem Content="Internal" Tag="Internal"/>
                                 </ComboBox>
                             </Grid>
@@ -846,6 +907,11 @@
                                 <CheckBox x:Name="AutoGainSwitch" AutomationProperties.Name="Auto gain" AutomationProperties.HelpText="Automatically control tuner gain." Style="{StaticResource ToggleSwitch}" HorizontalAlignment="Right" IsChecked="True" Checked="AutoGainSwitch_Changed" Unchecked="AutoGainSwitch_Changed"/>
                             </Grid>
                             <Slider x:Name="GainSlider" AutomationProperties.Name="Tuner gain" AutomationProperties.HelpText="Manual tuner gain from 0 to 28." Style="{StaticResource DarkSlider}" Minimum="0" Maximum="28" Value="14" IsSnapToTickEnabled="True" TickFrequency="1" IsEnabled="False" Margin="0,4,0,0" ValueChanged="GainSlider_ValueChanged"/>
+                            <StackPanel x:Name="GainStagesPanel" Margin="0,6,0,0">
+                                <TextBlock Text="FRONTEND GAIN STAGES" Style="{StaticResource FieldLabel}" Margin="0,0,0,2"/>
+                                <TextBlock x:Name="GainStagesHint" Text="Frontend gain stages are not available for this receiver; use tuner gain." Style="{StaticResource MutedText}" TextWrapping="Wrap"/>
+                                <StackPanel x:Name="GainStagesList" Margin="0,2,0,0"/>
+                            </StackPanel>
                             <Button x:Name="GainCalibrationButton" Content="Gain calibration..." Style="{StaticResource SecondaryButton}" HorizontalAlignment="Stretch" Margin="0,6,0,0" Click="GainCalibrationButton_Click" AutomationProperties.Name="Gain calibration table" AutomationProperties.HelpText="Open the per-band signal gain correction table."/>
                             <TextBlock x:Name="GainCalibrationSummary" Text="Calibration: +0 dB on FM Broadcast" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,4,0,0"/>
 
@@ -854,6 +920,7 @@
                                 <TextBlock x:Name="PpmValue" Text="0 ppm" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right"/>
                             </Grid>
                             <Slider x:Name="PpmSlider" AutomationProperties.Name="PPM correction" AutomationProperties.HelpText="Frequency correction from -100 to +100 parts per million." Style="{StaticResource DarkSlider}" Minimum="-100" Maximum="100" Value="0" IsSnapToTickEnabled="True" TickFrequency="1" SmallChange="1" LargeChange="5" ValueChanged="PpmSlider_ValueChanged"/>
+                            <Button x:Name="PpmCalibrationButton" Content="PPM wizard..." Style="{StaticResource SecondaryButton}" HorizontalAlignment="Stretch" Margin="0,6,0,0" Click="PpmCalibrationButton_Click" AutomationProperties.Name="PPM calibration wizard" AutomationProperties.HelpText="Measure a known carrier and write the PPM frequency correction." ToolTip="Measure a known carrier and write the PPM frequency correction"/>
 
                             <Grid Margin="0,2,0,0">
                                 <Grid.RowDefinitions>
@@ -872,6 +939,25 @@
                                 <TextBlock Grid.Row="2" Grid.Column="0" Text="Swap I/Q" FontSize="12" Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center"/>
                                 <CheckBox x:Name="SwapIqSwitch" AutomationProperties.Name="Swap I/Q" AutomationProperties.HelpText="Swap I and Q to correct a mirrored spectrum." Grid.Row="2" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Checked="SwapIqSwitch_Changed" Unchecked="SwapIqSwitch_Changed" ToolTip="Swap I and Q to correct a mirrored spectrum (conjugate)"/>
                             </Grid>
+
+                            <StackPanel x:Name="RtlAgcTuningPanel" Margin="0,6,0,0">
+                                <TextBlock x:Name="RtlAgcTuningHint" Text="Enable RTL AGC to adjust threshold, attack, and decay" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,4"/>
+                                <Grid>
+                                    <TextBlock Text="RTL AGC THRESHOLD" Style="{StaticResource FieldLabel}" Margin="0"/>
+                                    <TextBlock x:Name="RtlAgcThresholdValue" Text="16" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right"/>
+                                </Grid>
+                                <Slider x:Name="RtlAgcThresholdSlider" AutomationProperties.Name="RTL AGC threshold" AutomationProperties.HelpText="RTL2832U RF AGC take-over point from 0 to 63; 0 keeps RF gain at maximum and 63 disables RF delay." Style="{StaticResource DarkSlider}" Minimum="0" Maximum="63" Value="16" IsSnapToTickEnabled="True" TickFrequency="1" SmallChange="1" LargeChange="4" IsEnabled="False" ValueChanged="RtlAgcTuningSlider_ValueChanged" ToolTip="RTL2832U RF AGC take-over point (0-63)"/>
+                                <Grid Margin="0,4,0,0">
+                                    <TextBlock Text="RTL AGC ATTACK" Style="{StaticResource FieldLabel}" Margin="0"/>
+                                    <TextBlock x:Name="RtlAgcAttackValue" Text="20" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right"/>
+                                </Grid>
+                                <Slider x:Name="RtlAgcAttackSlider" AutomationProperties.Name="RTL AGC attack" AutomationProperties.HelpText="RTL2832U AGC lock loop gain from 0 to 26; higher values slow the lock for more stable gain." Style="{StaticResource DarkSlider}" Minimum="0" Maximum="26" Value="20" IsSnapToTickEnabled="True" TickFrequency="1" SmallChange="1" LargeChange="2" IsEnabled="False" ValueChanged="RtlAgcTuningSlider_ValueChanged" ToolTip="RTL2832U AGC lock loop gain (0-26); higher is slower and more stable"/>
+                                <Grid Margin="0,4,0,0">
+                                    <TextBlock Text="RTL AGC DECAY" Style="{StaticResource FieldLabel}" Margin="0"/>
+                                    <TextBlock x:Name="RtlAgcDecayValue" Text="12" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right"/>
+                                </Grid>
+                                <Slider x:Name="RtlAgcDecaySlider" AutomationProperties.Name="RTL AGC decay" AutomationProperties.HelpText="RTL2832U AGC unlock loop gain from 0 to 31." Style="{StaticResource DarkSlider}" Minimum="0" Maximum="31" Value="12" IsSnapToTickEnabled="True" TickFrequency="1" SmallChange="1" LargeChange="2" IsEnabled="False" ValueChanged="RtlAgcTuningSlider_ValueChanged" ToolTip="RTL2832U AGC unlock loop gain (0-31)"/>
+                            </StackPanel>
 
                             <Grid Margin="0,8,0,0">
                                 <TextBlock Text="DC OFFSET" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
@@ -895,6 +981,28 @@
                                 <Slider x:Name="DcOffsetQSlider" AutomationProperties.Name="Manual Q DC offset" AutomationProperties.HelpText="Manual Q DC offset in ADC codes, from -50 to +50." Style="{StaticResource DarkSlider}" Minimum="-50" Maximum="50" Value="0" IsSnapToTickEnabled="True" TickFrequency="0.1" SmallChange="0.1" LargeChange="1" Margin="0,2,0,0" ValueChanged="DcOffsetManualSlider_ValueChanged" ToolTip="Manual Q DC offset in ADC codes (-50 to +50)"/>
                             </StackPanel>
 
+                            <Grid Margin="0,10,0,0">
+                                <TextBlock Text="I/Q IMBALANCE" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
+                                <CheckBox x:Name="IqImbalanceSwitch" AutomationProperties.Name="I/Q imbalance correction" AutomationProperties.HelpText="Enable manual amplitude and phase correction for image rejection." Style="{StaticResource ToggleSwitch}" HorizontalAlignment="Right" Checked="IqImbalanceSwitch_Changed" Unchecked="IqImbalanceSwitch_Changed" ToolTip="Manual amplitude/phase correction for I/Q image rejection"/>
+                            </Grid>
+                            <TextBlock x:Name="IqImbalanceHint" Text="I/Q imbalance: off" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                            <StackPanel x:Name="IqImbalancePanel" Margin="0,4,0,0" IsEnabled="False">
+                                <Grid>
+                                    <TextBlock Text="AMPLITUDE (Q vs I)" Style="{StaticResource FieldLabel}" Margin="0"/>
+                                    <TextBlock x:Name="IqImbalanceAmplitudeValue" Text="0.0 dB" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right"/>
+                                </Grid>
+                                <Slider x:Name="IqImbalanceAmplitudeSlider" AutomationProperties.Name="I/Q amplitude correction" AutomationProperties.HelpText="Q-branch amplitude relative to I, from -3.0 to +3.0 dB." Style="{StaticResource DarkSlider}" Minimum="-3" Maximum="3" Value="0" IsSnapToTickEnabled="True" TickFrequency="0.1" SmallChange="0.1" LargeChange="0.5" Margin="0,2,0,0" ValueChanged="IqImbalanceSlider_ValueChanged" ToolTip="Q-branch amplitude relative to I (-3.0 to +3.0 dB)"/>
+                                <Grid Margin="0,4,0,0">
+                                    <TextBlock Text="PHASE (Q vs I)" Style="{StaticResource FieldLabel}" Margin="0"/>
+                                    <TextBlock x:Name="IqImbalancePhaseValue" Text="0.0 deg" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right"/>
+                                </Grid>
+                                <Slider x:Name="IqImbalancePhaseSlider" AutomationProperties.Name="I/Q phase correction" AutomationProperties.HelpText="Q-branch phase correction relative to I, from -20 to +20 degrees." Style="{StaticResource DarkSlider}" Minimum="-20" Maximum="20" Value="0" IsSnapToTickEnabled="True" TickFrequency="0.5" SmallChange="0.5" LargeChange="2" Margin="0,2,0,0" ValueChanged="IqImbalanceSlider_ValueChanged" ToolTip="Q-branch phase correction relative to I (-20 to +20 degrees)"/>
+                            </StackPanel>
+
+                            <Grid Margin="0,10,0,0">
+                                <TextBlock Text="SENSORS" Style="{StaticResource FieldLabel}" Margin="0"/>
+                            </Grid>
+                            <TextBlock x:Name="SensorInfoText" Text="Sensors: available on SoapySDR receivers." Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,3,0,0"/>
                             <TextBlock x:Name="TunerInfoText" Text="Tuner: Rafael Micro R820T · 29 gain steps" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,2,0,0"/>
                         </StackPanel>
                     </Border>

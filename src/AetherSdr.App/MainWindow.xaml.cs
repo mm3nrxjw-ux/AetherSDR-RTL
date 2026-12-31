@@ -32,8 +32,13 @@ public partial class MainWindow : Window
 {
     private const double TunerMinFrequency = 24_000_000;
     private const double DirectSamplingMinFrequency = 500_000;
-    private const double MaxFrequency = 1_766_000_000;
-    private double MinFrequency => _directSamplingMode == DirectSamplingMode.Off ? TunerMinFrequency : DirectSamplingMinFrequency;
+    private const double MaxReceiverFrequency = 1_766_000_000;
+    private double MinFrequency => _upconverterEnabled
+        ? UpconverterPolicy.MinTargetFrequencyHzFor(_upconverterLoHz, _upconverterMode)
+        : _directSamplingMode == DirectSamplingMode.Off ? TunerMinFrequency : DirectSamplingMinFrequency;
+    private double MaxFrequency => _upconverterEnabled
+        ? UpconverterPolicy.MaxTargetFrequencyHzFor(_upconverterLoHz, _upconverterMode)
+        : MaxReceiverFrequency;
     private const double DefaultFrequency = 99_500_000;
 
     private readonly SdrEngine _engine = new();
@@ -46,6 +51,13 @@ public partial class MainWindow : Window
 
     private bool _initializing = true;
     private bool _updatingGainSlider;
+    private readonly Dictionary<string, int> _gainStageTenthDb = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Slider> _gainStageSliders = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, TextBlock> _gainStageValueLabels = new(StringComparer.OrdinalIgnoreCase);
+    private bool _gainStagesSupported;
+    private GainStage[] _gainStages = Array.Empty<GainStage>();
+    private string _gainStagesSignature = string.Empty;
+    private bool _updatingGainStages;
     private bool _updatingBandwidthSlider;
     private bool _updatingSsbPassband;
     private bool _updatingFmIfBandwidth;
@@ -110,15 +122,41 @@ public partial class MainWindow : Window
     private int _gainTenthDb = 300;
     private bool _rtlAgc;
     private bool _rtlAgcSupported = true;
+    private bool _rtlAgcTuningSupported;
+    private int _rtlAgcThreshold = RtlAgcTuningPolicy.DefaultThreshold;
+    private int _rtlAgcAttack = RtlAgcTuningPolicy.DefaultAttack;
+    private int _rtlAgcDecay = RtlAgcTuningPolicy.DefaultDecay;
     private DirectSamplingMode _directSamplingMode = DirectSamplingMode.Off;
     private int _deviceOpenRetries = DeviceOpenPolicy.DefaultRetries;
     private int _deviceOpenTimeoutMs = DeviceOpenPolicy.DefaultTimeoutMs;
+    private int _usbBufferCount = RtlUsbBufferPolicy.DefaultBufferCount;
+    private int _usbBufferSizeKb = RtlUsbBufferPolicy.DefaultBufferSizeKb;
+    private bool _usbTransferSupported = true;
+    private int _activeUsbBufferCount = RtlUsbBufferPolicy.DefaultBufferCount;
+    private int _activeUsbBufferSizeKb = RtlUsbBufferPolicy.DefaultBufferSizeKb;
+    private TunerFilterBandwidthMode _tunerFilterBandwidth = TunerFilterBandwidthMode.Auto;
+    private bool _tunerFilterBandwidthSupported;
+    private readonly Dictionary<string, bool> _swapIqProfiles = new(StringComparer.OrdinalIgnoreCase);
+    private string _activeReceiverProfileKey = string.Empty;
     private bool _clockSourceSupported;
     private string[] _clockSources = Array.Empty<string>();
     private string _clockSource = "Internal";
+    private bool _timeSourceSupported;
+    private string[] _timeSources = Array.Empty<string>();
+    private string _timeSource = "Internal";
     private bool _offsetTuningEnabled;
     private double _offsetTuningHz = 500_000.0;
+    private bool _upconverterEnabled;
+    private double _upconverterLoHz = UpconverterPolicy.DefaultLoHz;
+    private UpconverterMode _upconverterMode = UpconverterMode.Sum;
+    private bool _upconverterSupported = true;
+    private double _hardwareCenterFrequency;
+    private bool _sensorsSupported;
+    private SdrSensor[] _sensors = Array.Empty<SdrSensor>();
     private DcOffsetMode _dcOffsetMode = DcOffsetMode.Off;
+    private bool _iqImbalanceEnabled;
+    private double _iqImbalanceAmplitudeDb = IqImbalancePolicy.DefaultAmplitudeDb;
+    private double _iqImbalancePhaseDeg = IqImbalancePolicy.DefaultPhaseDeg;
     private double _dcOffsetManualI;
     private double _dcOffsetManualQ;
     private double _dcOffsetAppliedI;
@@ -308,18 +346,54 @@ public partial class MainWindow : Window
         RtlAgcSwitch.IsChecked = false;
         RtlAgcSwitch.IsEnabled = true;
         _rtlAgcSupported = true;
+        _rtlAgcTuningSupported = false;
+        _rtlAgcThreshold = RtlAgcTuningPolicy.DefaultThreshold;
+        _rtlAgcAttack = RtlAgcTuningPolicy.DefaultAttack;
+        _rtlAgcDecay = RtlAgcTuningPolicy.DefaultDecay;
+        RtlAgcThresholdSlider.Value = _rtlAgcThreshold;
+        RtlAgcAttackSlider.Value = _rtlAgcAttack;
+        RtlAgcDecaySlider.Value = _rtlAgcDecay;
+        UpdateRtlAgcTuningUi();
         _directSamplingMode = DirectSamplingMode.Off;
         DirectSamplingCombo.SelectedIndex = 0;
         DirectSamplingCombo.IsEnabled = true;
+        _upconverterEnabled = false;
+        _upconverterLoHz = UpconverterPolicy.DefaultLoHz;
+        _upconverterMode = UpconverterMode.Sum;
+        _upconverterSupported = true;
+        _hardwareCenterFrequency = 0;
+        _sensorsSupported = false;
+        _sensors = Array.Empty<SdrSensor>();
+        UpconverterSwitch.IsChecked = false;
+        UpconverterLoBox.Text = UpconverterPolicy.FormatLoMhz(_upconverterLoHz);
+        UpconverterModeCombo.SelectedIndex = 0;
+        UpdateUpconverterUi();
+        UpdateSensorsUi();
         _deviceOpenRetries = DeviceOpenPolicy.DefaultRetries;
         _deviceOpenTimeoutMs = DeviceOpenPolicy.DefaultTimeoutMs;
         OpenRetriesSlider.Value = _deviceOpenRetries;
         OpenTimeoutSlider.Value = _deviceOpenTimeoutMs / 1000.0;
         UpdateDeviceOpenUi();
+        _usbBufferCount = RtlUsbBufferPolicy.DefaultBufferCount;
+        _usbBufferSizeKb = RtlUsbBufferPolicy.DefaultBufferSizeKb;
+        _usbTransferSupported = true;
+        _activeUsbBufferCount = _usbBufferCount;
+        _activeUsbBufferSizeKb = _usbBufferSizeKb;
+        UsbBufferCountSlider.Value = _usbBufferCount;
+        UsbBufferSizeSlider.Value = _usbBufferSizeKb;
+        UpdateUsbBufferUi();
+        _tunerFilterBandwidth = TunerFilterBandwidthMode.Auto;
+        _tunerFilterBandwidthSupported = true;
+        TunerFilterBandwidthCombo.SelectedIndex = 0;
+        UpdateTunerFilterBandwidthUi();
         _clockSourceSupported = false;
         _clockSources = Array.Empty<string>();
         _clockSource = "Internal";
         PopulateClockSourceCombo(_clockSources, _clockSource, _clockSourceSupported);
+        _timeSourceSupported = false;
+        _timeSources = Array.Empty<string>();
+        _timeSource = "Internal";
+        PopulateTimeSourceCombo(_timeSources, _timeSource, _timeSourceSupported);
         Display.MinFrequencyHz = MinFrequency;
         _offsetTuningEnabled = false;
         _offsetTuningHz = 500_000.0;
@@ -333,6 +407,13 @@ public partial class MainWindow : Window
         DcOffsetModeCombo.SelectedIndex = 0;
         DcOffsetISlider.Value = 0;
         DcOffsetQSlider.Value = 0;
+        _iqImbalanceEnabled = false;
+        _iqImbalanceAmplitudeDb = IqImbalancePolicy.DefaultAmplitudeDb;
+        _iqImbalancePhaseDeg = IqImbalancePolicy.DefaultPhaseDeg;
+        IqImbalanceSwitch.IsChecked = false;
+        IqImbalanceAmplitudeSlider.Value = _iqImbalanceAmplitudeDb;
+        IqImbalancePhaseSlider.Value = _iqImbalancePhaseDeg;
+        UpdateIqImbalanceUi();
         BiasTeeSwitch.IsChecked = false;
         BiasTeeSwitch.IsEnabled = false;
         SwapIqSwitch.IsChecked = false;
@@ -466,6 +547,7 @@ public partial class MainWindow : Window
         UpdateVolumeLabel();
         UpdatePpmLabel();
         UpdateGainUi();
+        UpdateGainStageUi();
         UpdateScanInfo();
         UpdateFrequencyReadouts(_currentCenter, _currentVfo);
         UpdateSpectrumInfo();
@@ -537,6 +619,7 @@ public partial class MainWindow : Window
         LoadSettings();
         RefreshAudioDevices();
         RefreshDevices(showToast: true);
+        InitializeReceiverProfileSwap();
         if (_devices.Count > 0 && _selectedDeviceIndex >= 0)
         {
             StartReceiver();
@@ -2418,9 +2501,13 @@ public partial class MainWindow : Window
         sb.AppendLine($"Bandwidth: {_currentBandwidth:0} Hz");
         sb.AppendLine($"Sample rate requested: {GetRequestedSampleRate()} Hz, actual: {_actualSampleRate} Hz");
         sb.AppendLine($"Direct sampling: {_directSamplingMode}");
+        sb.AppendLine($"Sensors: supported={_sensorsSupported}, count={_sensors.Length}, readings={SensorPolicy.FormatSummary(_sensors)}");
+        sb.AppendLine($"Upconverter: enabled={_upconverterEnabled}, LO={UpconverterPolicy.FormatLoMhz(_upconverterLoHz)} MHz, mode={UpconverterPolicy.Label(_upconverterMode)}, spectrum inverted={UpconverterPolicy.InvertsSpectrum(_upconverterMode)}, target range={UpconverterPolicy.FormatRangeMHz(_upconverterLoHz, _upconverterMode)}, hardware center={_hardwareCenterFrequency / 1e6:F6} MHz, supported={_upconverterSupported}");
         sb.AppendLine($"Offset tuning: {_offsetTuningEnabled} ({_offsetTuningHz:0} Hz)");
         sb.AppendLine($"DC offset: {_dcOffsetMode}, applied I={FormatSignedDcOffset(_dcOffsetAppliedI)} Q={FormatSignedDcOffset(_dcOffsetAppliedQ)} codes, manual I={FormatSignedDcOffset(_dcOffsetManualI)} Q={FormatSignedDcOffset(_dcOffsetManualQ)}");
+        sb.AppendLine($"I/Q imbalance: enabled={_iqImbalanceEnabled}, amplitude={IqImbalancePolicy.FormatAmplitudeDb(_iqImbalanceAmplitudeDb)}, phase={IqImbalancePolicy.FormatPhaseDeg(_iqImbalancePhaseDeg)}");
         sb.AppendLine($"Clock source: {_clockSource}");
+        sb.AppendLine($"Time source: {_timeSource} (supported={_timeSourceSupported}, available={string.Join(", ", _timeSources)})");
         sb.AppendLine($"AGC: {_agcMode}");
         sb.AppendLine($"AGC settings: target={_agcTargetLevelPercent.ToString("0.#", CultureInfo.InvariantCulture)}% attack={_agcAttackMs.ToString("0.#", CultureInfo.InvariantCulture)} ms release={_agcReleaseMs.ToString("0.#", CultureInfo.InvariantCulture)} ms decay={_agcDecayMs.ToString("0.#", CultureInfo.InvariantCulture)} ms");
         sb.AppendLine($"Compressor: {_compressorEnabled} threshold={_compressorThresholdDb:0.0} dB ratio={_compressorRatio:0.0}:1 attack={_compressorAttackMs:0.0} ms release={_compressorReleaseMs:0} ms");
@@ -2430,7 +2517,14 @@ public partial class MainWindow : Window
         sb.AppendLine($"Squelch: {_squelch:0.0} dBFS");
         sb.AppendLine($"PPM: {_ppm}");
         sb.AppendLine($"Gain: auto={_gainAuto}, tenthDb={_gainTenthDb}");
-        sb.AppendLine($"RTL AGC: {_rtlAgc}, Bias-T: {_biasTee}, Swap I/Q: {_swapIq}");
+        var gainStageText = _gainStages.Length == 0
+            ? "none"
+            : string.Join(", ", _gainStages.Select(s => $"{s.Label}={GainStagePolicy.FormatDb(s.TenthDb)} [{s.MinTenthDb / 10.0:0.0}-{s.MaxTenthDb / 10.0:0.0} dB step {s.StepTenthDb / 10.0:0.0}]"));
+        sb.AppendLine($"Frontend gain stages: supported={_gainStagesSupported}, {gainStageText}");
+        sb.AppendLine($"RTL AGC: {_rtlAgc}, tuning supported={_rtlAgcTuningSupported}, threshold={_rtlAgcThreshold}, attack={_rtlAgcAttack}, decay={_rtlAgcDecay}, Bias-T: {_biasTee}, Swap I/Q: {_swapIq}");
+        sb.AppendLine($"Receiver profile: {_activeReceiverProfileKey}, I/Q swap profiles: {SwapIqProfileStore.Serialize(_swapIqProfiles)}");
+        sb.AppendLine($"USB transfer buffers: configured={_usbBufferCount} x {_usbBufferSizeKb} KB, active={_activeUsbBufferCount} x {_activeUsbBufferSizeKb} KB, supported={_usbTransferSupported}");
+        sb.AppendLine($"Tuner IF filter: {TunerFilterBandwidthPolicy.Label(_tunerFilterBandwidth)} ({TunerFilterBandwidthPolicy.FormatHz(TunerFilterBandwidthPolicy.ResolveHz(_tunerFilterBandwidth))}), supported={_tunerFilterBandwidthSupported}");
         sb.AppendLine($"FM stereo: {_fmStereoEnabled}, pilot threshold={_fmPilotLockThresholdPercent.ToString("0.0#", CultureInfo.InvariantCulture)}%, blend={_fmStereoBlendPercent.ToString("0", CultureInfo.InvariantCulture)}%, SSB offset: {_ssbOffsetHz:0} Hz");
         var cwWindowText = _cwDecoderWindow?.IsVisible == true ? "visible" : "hidden";
         sb.AppendLine($"CW: pitch={_cwPitchHz.ToString("0", CultureInfo.InvariantCulture)} Hz, bandwidth={_cwBandwidthHz.ToString("0", CultureInfo.InvariantCulture)} Hz, decoder={(_cwDecoderEnabled ? "on" : "off")}, WPM={_cwWpm.ToString("0", CultureInfo.InvariantCulture)}, threshold={_cwThresholdPercent.ToString("0", CultureInfo.InvariantCulture)}%, window={cwWindowText}");
@@ -2482,10 +2576,19 @@ public partial class MainWindow : Window
         var status = _engine.GetStatus();
         sb.AppendLine($"  Tuner: {status.TunerName}");
         sb.AppendLine($"  Gain steps: {string.Join(", ", status.TunerGainsTenthDb.Select(g => (g / 10.0).ToString("0.0", CultureInfo.InvariantCulture)))}");
-        sb.AppendLine($"  RTL AGC supported: {status.RtlAgcSupported}");
+        sb.AppendLine($"  Frontend gain stages supported: {status.GainStagesSupported} ({string.Join(", ", status.GainStages.Select(s => $"{s.Name} {s.MinTenthDb / 10.0:0.0}-{s.MaxTenthDb / 10.0:0.0} dB step {s.StepTenthDb / 10.0:0.0}"))})");
+        sb.AppendLine($"  USB transfer buffers supported: {status.UsbTransferSupported}, active={status.UsbBufferCount} x {status.UsbBufferSizeKb} KB");
+        sb.AppendLine($"  Tuner IF filter supported: {status.TunerFilterBandwidthSupported}, mode={TunerFilterBandwidthPolicy.Label(status.TunerFilterBandwidth)}");
+        sb.AppendLine($"  Sensors supported: {status.SensorsSupported}, count: {status.Sensors.Length}");
+        if (status.Sensors.Length == 0) sb.AppendLine("    (none)");
+        foreach (var sensor in status.Sensors) sb.AppendLine($"    {SensorPolicy.FormatLine(sensor)}");
+        sb.AppendLine($"  Upconverter supported: {status.UpconverterSupported}, enabled: {status.UpconverterEnabled}, LO: {UpconverterPolicy.FormatLoMhz(status.UpconverterLoHz)} MHz, mode: {UpconverterPolicy.Label(status.UpconverterMode)}, spectrum inverted: {UpconverterPolicy.InvertsSpectrum(status.UpconverterMode)}, hardware center: {status.HardwareCenterFrequency / 1e6:F6} MHz");
+        sb.AppendLine($"  I/Q imbalance correction: enabled={status.IqImbalanceEnabled}, amplitude={IqImbalancePolicy.FormatAmplitudeDb(status.IqImbalanceAmplitudeDb)}, phase={IqImbalancePolicy.FormatPhaseDeg(status.IqImbalancePhaseDeg)}");
+        sb.AppendLine($"  RTL AGC supported: {status.RtlAgcSupported}, tuning supported: {status.RtlAgcTuningSupported}");
         sb.AppendLine($"  Bias-T supported: {status.BiasTeeSupported}");
         sb.AppendLine($"  Direct sampling supported: {status.DirectSamplingSupported}");
         sb.AppendLine($"  Clock source supported: {status.ClockSourceSupported} ({string.Join(", ", status.ClockSources)})");
+        sb.AppendLine($"  Time source supported: {status.TimeSourceSupported} ({string.Join(", ", status.TimeSources)})");
         return sb.ToString();
     }
 
@@ -2591,7 +2694,10 @@ public partial class MainWindow : Window
             UpdateDeviceSerialPinUi();
             _selectedAudioDeviceId = settings.SelectedAudioDeviceId;
 
-            _directSamplingMode = settings.DirectSampling;
+            _upconverterEnabled = settings.UpconverterEnabled && model.Backend == SdrBackendKind.RtlSdr;
+            _upconverterLoHz = UpconverterPolicy.NormalizeLoHz(settings.UpconverterLoHz);
+            _upconverterMode = UpconverterPolicy.NormalizeModeForLo(_upconverterLoHz, settings.UpconverterMode);
+            _directSamplingMode = _upconverterEnabled ? DirectSamplingMode.Off : settings.DirectSampling;
             DirectSamplingCombo.SelectedIndex = _directSamplingMode switch
             {
                 DirectSamplingMode.I => 1,
@@ -2687,15 +2793,31 @@ public partial class MainWindow : Window
             _gainAuto = settings.GainAuto;
             _gainTenthDb = settings.GainTenthDb;
             AutoGainSwitch.IsChecked = _gainAuto;
+            _gainStageTenthDb.Clear();
+            foreach (var pair in GainStageStore.Parse(settings.GainStageTable))
+            {
+                _gainStageTenthDb[pair.Key] = pair.Value;
+            }
             UpdateGainUi();
 
             _rtlAgc = settings.RtlAgc;
             RtlAgcSwitch.IsChecked = _rtlAgc;
+            _rtlAgcThreshold = RtlAgcTuningPolicy.NormalizeThreshold(settings.RtlAgcThreshold);
+            _rtlAgcAttack = RtlAgcTuningPolicy.NormalizeAttack(settings.RtlAgcAttack);
+            _rtlAgcDecay = RtlAgcTuningPolicy.NormalizeDecay(settings.RtlAgcDecay);
+            RtlAgcThresholdSlider.Value = _rtlAgcThreshold;
+            RtlAgcAttackSlider.Value = _rtlAgcAttack;
+            RtlAgcDecaySlider.Value = _rtlAgcDecay;
 
             _biasTee = settings.BiasTee;
             BiasTeeSwitch.IsChecked = _biasTee;
 
             _swapIq = settings.SwapIq;
+            _swapIqProfiles.Clear();
+            foreach (var pair in SwapIqProfileStore.Parse(settings.SwapIqProfiles))
+            {
+                _swapIqProfiles[pair.Key] = pair.Value;
+            }
             SwapIqSwitch.IsChecked = _swapIq;
 
             _fmStereoEnabled = settings.FmStereoEnabled;
@@ -2787,6 +2909,10 @@ public partial class MainWindow : Window
             OffsetTuningSwitch.IsChecked = _offsetTuningEnabled;
             OffsetTuningSlider.Value = _offsetTuningHz / 1000.0;
             UpdateOffsetTuningLabel();
+            UpconverterSwitch.IsChecked = _upconverterEnabled;
+            UpconverterLoBox.Text = UpconverterPolicy.FormatLoMhz(_upconverterLoHz);
+            UpconverterModeCombo.SelectedIndex = _upconverterMode == UpconverterMode.Difference ? 1 : 0;
+            UpdateUpconverterUi();
 
             _dcOffsetMode = settings.DcOffsetMode;
             _dcOffsetManualI = DcOffsetPolicy.NormalizeManualOffset(settings.DcOffsetManualI);
@@ -2803,13 +2929,36 @@ public partial class MainWindow : Window
             DcOffsetQSlider.Value = _dcOffsetManualQ;
             UpdateDcOffsetUi();
 
+            _iqImbalanceEnabled = settings.IqImbalanceEnabled;
+            _iqImbalanceAmplitudeDb = IqImbalancePolicy.NormalizeAmplitudeDb(settings.IqImbalanceAmplitudeDb);
+            _iqImbalancePhaseDeg = IqImbalancePolicy.NormalizePhaseDeg(settings.IqImbalancePhaseDeg);
+            IqImbalanceSwitch.IsChecked = _iqImbalanceEnabled;
+            IqImbalanceAmplitudeSlider.Value = _iqImbalanceAmplitudeDb;
+            IqImbalancePhaseSlider.Value = _iqImbalancePhaseDeg;
+            UpdateIqImbalanceUi();
+
             _deviceOpenRetries = DeviceOpenPolicy.NormalizeRetries(settings.DeviceOpenRetries);
             _deviceOpenTimeoutMs = DeviceOpenPolicy.NormalizeTimeoutMs(settings.DeviceOpenTimeoutMs);
             OpenRetriesSlider.Value = _deviceOpenRetries;
             OpenTimeoutSlider.Value = _deviceOpenTimeoutMs / 1000.0;
             UpdateDeviceOpenUi();
+            _usbBufferCount = RtlUsbBufferPolicy.NormalizeBufferCount(settings.RtlUsbBufferCount);
+            _usbBufferSizeKb = RtlUsbBufferPolicy.NormalizeBufferSizeKb(settings.RtlUsbBufferSizeKb);
+            UsbBufferCountSlider.Value = _usbBufferCount;
+            UsbBufferSizeSlider.Value = _usbBufferSizeKb;
+            UpdateUsbBufferUi();
+            _tunerFilterBandwidth = TunerFilterBandwidthPolicy.Normalize(settings.TunerFilterBandwidth);
+            TunerFilterBandwidthCombo.SelectedIndex = _tunerFilterBandwidth switch
+            {
+                TunerFilterBandwidthMode.Narrow => 1,
+                TunerFilterBandwidthMode.Medium => 2,
+                TunerFilterBandwidthMode.Wide => 3,
+                _ => 0,
+            };
+            UpdateTunerFilterBandwidthUi();
 
             _clockSource = string.IsNullOrWhiteSpace(settings.ClockSource) ? "Internal" : settings.ClockSource;
+            _timeSource = string.IsNullOrWhiteSpace(settings.TimeSource) ? "Internal" : settings.TimeSource;
 
             _customSampleRateHz = SampleRatePolicy.IsValidCustomRate(settings.CustomSampleRateHz)
                 ? settings.CustomSampleRateHz
@@ -2931,6 +3080,7 @@ public partial class MainWindow : Window
             height = _preFullScreenBounds.Height;
         }
 
+        StoreActiveSwapIqProfile();
         var settings = new AppSettings
         {
                 Theme = _theme,
@@ -2968,20 +3118,35 @@ public partial class MainWindow : Window
                 Ppm = _ppm,
                 GainAuto = _gainAuto,
                 GainTenthDb = _gainTenthDb,
+                GainStageTable = GainStageStore.Serialize(_gainStageTenthDb),
                 RtlAgc = _rtlAgc,
+                RtlAgcThreshold = _rtlAgcThreshold,
+                RtlAgcAttack = _rtlAgcAttack,
+                RtlAgcDecay = _rtlAgcDecay,
+                RtlUsbBufferCount = _usbBufferCount,
+                RtlUsbBufferSizeKb = _usbBufferSizeKb,
+                TunerFilterBandwidth = _tunerFilterBandwidth,
                 DirectSampling = _directSamplingMode,
                 DeviceOpenRetries = _deviceOpenRetries,
                 DeviceOpenTimeoutMs = _deviceOpenTimeoutMs,
                 ClockSource = _clockSource,
+                TimeSource = _timeSource,
                 OffsetTuningEnabled = _offsetTuningEnabled,
                 OffsetTuningHz = _offsetTuningHz,
+                UpconverterEnabled = _upconverterEnabled,
+                UpconverterLoHz = _upconverterLoHz,
+                UpconverterMode = _upconverterMode,
                 DcOffsetMode = _dcOffsetMode,
                 DcOffsetManualI = _dcOffsetManualI,
                 DcOffsetManualQ = _dcOffsetManualQ,
+                IqImbalanceEnabled = _iqImbalanceEnabled,
+                IqImbalanceAmplitudeDb = _iqImbalanceAmplitudeDb,
+                IqImbalancePhaseDeg = _iqImbalancePhaseDeg,
                 BiasTee = _biasTee,
                 SelectedManufacturer = _selectedManufacturer,
                 SelectedModelId = _selectedModelId,
                 SwapIq = _swapIq,
+                SwapIqProfiles = SwapIqProfileStore.Serialize(_swapIqProfiles),
                 FmStereoEnabled = _fmStereoEnabled,
                 FmDeEmphasis = _fmDeEmphasis,
                 FmPilotLockThresholdPercent = _fmPilotLockThresholdPercent,
@@ -3206,12 +3371,20 @@ public partial class MainWindow : Window
             Ppm = _ppm,
             GainAuto = _gainAuto,
             GainTenthDb = _gainTenthDb,
+            GainStages = new Dictionary<string, int>(_gainStageTenthDb, StringComparer.OrdinalIgnoreCase),
             RtlAgc = _rtlAgc,
+            RtlAgcThreshold = _rtlAgcThreshold,
+            RtlAgcAttack = _rtlAgcAttack,
+            RtlAgcDecay = _rtlAgcDecay,
+            UsbBufferCount = _usbBufferCount,
+            UsbBufferSizeKb = _usbBufferSizeKb,
+            TunerFilterBandwidth = _tunerFilterBandwidth,
             BiasTee = _biasTee,
             DirectSampling = _directSamplingMode,
             DeviceOpenRetries = _deviceOpenRetries,
             DeviceOpenTimeoutMs = _deviceOpenTimeoutMs,
             ClockSource = _clockSource,
+            TimeSource = _timeSource,
             CompressorEnabled = _compressorEnabled,
             CompressorThresholdDb = _compressorThresholdDb,
             CompressorRatio = _compressorRatio,
@@ -3219,10 +3392,16 @@ public partial class MainWindow : Window
             CompressorReleaseMs = _compressorReleaseMs,
             OffsetTuningEnabled = _offsetTuningEnabled,
             OffsetTuningHz = _offsetTuningHz,
+            UpconverterEnabled = _upconverterEnabled,
+            UpconverterLoHz = _upconverterLoHz,
+            UpconverterMode = _upconverterMode,
             SwapIq = _swapIq,
             DcOffsetMode = _dcOffsetMode,
             DcOffsetManualI = _dcOffsetManualI,
             DcOffsetManualQ = _dcOffsetManualQ,
+            IqImbalanceEnabled = _iqImbalanceEnabled,
+            IqImbalanceAmplitudeDb = _iqImbalanceAmplitudeDb,
+            IqImbalancePhaseDeg = _iqImbalancePhaseDeg,
             FmStereoEnabled = _fmStereoEnabled,
             FmDeEmphasis = _fmDeEmphasis,
             FmPilotLockThresholdPercent = _fmPilotLockThresholdPercent,
@@ -3285,8 +3464,18 @@ public partial class MainWindow : Window
         _tunerGains = status.TunerGainsTenthDb;
         _gainAuto = status.GainAuto;
         _gainTenthDb = status.GainTenthDb;
+        _gainStagesSupported = status.GainStagesSupported;
+        _gainStages = status.GainStages;
         _biasTee = status.BiasTeeOn;
+        _usbTransferSupported = status.UsbTransferSupported;
+        _activeUsbBufferCount = status.UsbBufferCount;
+        _activeUsbBufferSizeKb = status.UsbBufferSizeKb;
+        _tunerFilterBandwidthSupported = status.TunerFilterBandwidthSupported;
+        _tunerFilterBandwidth = TunerFilterBandwidthPolicy.Normalize(status.TunerFilterBandwidth);
         _swapIq = status.SwapIq;
+        _iqImbalanceEnabled = status.IqImbalanceEnabled;
+        _iqImbalanceAmplitudeDb = IqImbalancePolicy.NormalizeAmplitudeDb(status.IqImbalanceAmplitudeDb);
+        _iqImbalancePhaseDeg = IqImbalancePolicy.NormalizePhaseDeg(status.IqImbalancePhaseDeg);
         _fmStereoEnabled = status.FmStereoEnabled;
         _fmDeEmphasis = status.FmDeEmphasis;
         _fmPilotLockThresholdPercent = status.FmPilotLockThresholdPercent;
@@ -3301,10 +3490,18 @@ public partial class MainWindow : Window
         _cwThresholdPercent = status.CwDecoderThresholdPercent;
         _autoModeEnabled = status.AutoModeEnabled;
         _rtlAgcSupported = status.RtlAgcSupported;
+        _rtlAgc = status.RtlAgc;
+        _rtlAgcTuningSupported = status.RtlAgcTuningSupported;
+        _rtlAgcThreshold = RtlAgcTuningPolicy.NormalizeThreshold(status.RtlAgcThreshold);
+        _rtlAgcAttack = RtlAgcTuningPolicy.NormalizeAttack(status.RtlAgcAttack);
+        _rtlAgcDecay = RtlAgcTuningPolicy.NormalizeDecay(status.RtlAgcDecay);
         _directSamplingMode = status.DirectSampling;
         _clockSourceSupported = status.ClockSourceSupported;
         _clockSources = status.ClockSources;
         _clockSource = string.IsNullOrWhiteSpace(status.ClockSource) ? "Internal" : status.ClockSource;
+        _timeSourceSupported = status.TimeSourceSupported;
+        _timeSources = status.TimeSources;
+        _timeSource = string.IsNullOrWhiteSpace(status.TimeSource) ? "Internal" : status.TimeSource;
         _agcMode = status.AgcMode;
         _agcTargetLevelPercent = status.AgcTargetLevelPercent;
         _agcAttackMs = status.AgcAttackMs;
@@ -3318,6 +3515,13 @@ public partial class MainWindow : Window
         _compressorReleaseMs = status.CompressorReleaseMs;
         _offsetTuningEnabled = status.OffsetTuningEnabled;
         _offsetTuningHz = status.OffsetTuningHz;
+        _upconverterSupported = status.UpconverterSupported;
+        _upconverterEnabled = status.UpconverterEnabled;
+        _upconverterLoHz = UpconverterPolicy.NormalizeLoHz(status.UpconverterLoHz);
+        _upconverterMode = UpconverterPolicy.NormalizeModeForLo(_upconverterLoHz, status.UpconverterMode);
+        _hardwareCenterFrequency = status.HardwareCenterFrequency;
+        _sensorsSupported = status.SensorsSupported;
+        _sensors = status.Sensors;
         Display.MinFrequencyHz = MinFrequency;
 
         _initializing = true;
@@ -3327,12 +3531,22 @@ public partial class MainWindow : Window
         BiasTeeSwitch.IsChecked = status.BiasTeeOn;
         RtlAgcSwitch.IsEnabled = _rtlAgcSupported;
         RtlAgcSwitch.IsChecked = _rtlAgc;
-        DirectSamplingCombo.IsEnabled = status.DirectSamplingSupported;
+        RtlAgcThresholdSlider.Value = Math.Clamp(_rtlAgcThreshold, RtlAgcThresholdSlider.Minimum, RtlAgcThresholdSlider.Maximum);
+        RtlAgcAttackSlider.Value = Math.Clamp(_rtlAgcAttack, RtlAgcAttackSlider.Minimum, RtlAgcAttackSlider.Maximum);
+        RtlAgcDecaySlider.Value = Math.Clamp(_rtlAgcDecay, RtlAgcDecaySlider.Minimum, RtlAgcDecaySlider.Maximum);
+        DirectSamplingCombo.IsEnabled = status.DirectSamplingSupported && !_upconverterEnabled;
         DirectSamplingCombo.SelectedIndex = _directSamplingMode switch
         {
             DirectSamplingMode.I => 1,
             DirectSamplingMode.Q => 2,
             DirectSamplingMode.Auto => 3,
+            _ => 0,
+        };
+        TunerFilterBandwidthCombo.SelectedIndex = _tunerFilterBandwidth switch
+        {
+            TunerFilterBandwidthMode.Narrow => 1,
+            TunerFilterBandwidthMode.Medium => 2,
+            TunerFilterBandwidthMode.Wide => 3,
             _ => 0,
         };
         if (status.SampleRateFallback)
@@ -3345,6 +3559,7 @@ public partial class MainWindow : Window
         }
 
         PopulateClockSourceCombo(_clockSources, _clockSource, _clockSourceSupported);
+        PopulateTimeSourceCombo(_timeSources, _timeSource, _timeSourceSupported);
         AgcCombo.SelectedIndex = _agcMode switch
         {
             AgcMode.Off => 0,
@@ -3361,6 +3576,9 @@ public partial class MainWindow : Window
         OffsetTuningSwitch.IsChecked = _offsetTuningEnabled;
         OffsetTuningSlider.Value = Math.Clamp(_offsetTuningHz / 1000.0, OffsetTuningSlider.Minimum, OffsetTuningSlider.Maximum);
         SwapIqSwitch.IsChecked = _swapIq;
+        IqImbalanceSwitch.IsChecked = _iqImbalanceEnabled;
+        IqImbalanceAmplitudeSlider.Value = _iqImbalanceAmplitudeDb;
+        IqImbalancePhaseSlider.Value = _iqImbalancePhaseDeg;
         _updatingSsbPassband = true;
         SsbLowCutSlider.Value = _ssbLowCutHz;
         SsbHighCutSlider.Value = _ssbHighCutHz;
@@ -3388,10 +3606,18 @@ public partial class MainWindow : Window
         RtlAgcSwitch.ToolTip = _rtlAgcSupported
             ? "Enable the RTL2832U digital AGC"
             : "RTL AGC is only available on RTL-SDR receivers";
-        DirectSamplingCombo.ToolTip = status.DirectSamplingSupported
-            ? "RTL-SDR direct sampling: Off, I, Q, or Auto (Q branch below 24 MHz)"
-            : "Direct sampling is not supported by this receiver or librtlsdr build";
+        DirectSamplingCombo.ToolTip = _upconverterEnabled
+            ? "Direct sampling is bypassed while the virtual upconverter is enabled"
+            : status.DirectSamplingSupported
+                ? "RTL-SDR direct sampling: Off, I, Q, or Auto (Q branch below 24 MHz)"
+                : "Direct sampling is not supported by this receiver or librtlsdr build";
         _initializing = false;
+        UpdateRtlAgcTuningUi();
+        UpdateUsbBufferUi();
+        UpdateTunerFilterBandwidthUi();
+        UpdateUpconverterUi();
+        UpdateIqImbalanceUi();
+        UpdateSensorsUi();
         UpdateOffsetTuningLabel();
         _dcOffsetAppliedI = status.DcOffsetI;
         _dcOffsetAppliedQ = status.DcOffsetQ;
@@ -3401,6 +3627,7 @@ public partial class MainWindow : Window
         TunerBadgeText.Text = ShortTunerName(status.TunerName);
         TunerInfoText.Text = $"Tuner: {status.TunerName} · {status.TunerGainsTenthDb.Length} gain steps";
         UpdateGainUi();
+        UpdateGainStageUi();
         UpdateSsbPassbandUi();
         UpdateCwUi();
         UpdateFmStereoUi();
@@ -3491,6 +3718,7 @@ public partial class MainWindow : Window
         RecordToggle.IsEnabled = _running;
         AutoTuneButton.IsEnabled = _running;
         UpdateAutoModeUi();
+        UpdateSensorsUi();
 
         if (!_running)
         {
@@ -3628,6 +3856,20 @@ public partial class MainWindow : Window
         _lastAudioAvailable = status.AudioAvailable;
         _lastDroppedBytes = status.DroppedBytes;
         Display.SampleRate = _actualSampleRate;
+
+        var hardwareCenterChanged = Math.Abs(status.HardwareCenterFrequency - _hardwareCenterFrequency) > 1.0;
+        if (hardwareCenterChanged)
+        {
+            _hardwareCenterFrequency = status.HardwareCenterFrequency;
+            UpdateUpconverterUi();
+        }
+
+        if (status.SensorsSupported != _sensorsSupported || !SensorsEqual(_sensors, status.Sensors))
+        {
+            _sensorsSupported = status.SensorsSupported;
+            _sensors = status.Sensors;
+            UpdateSensorsUi();
+        }
 
         var centerChanged = Math.Abs(status.CenterFrequency - _currentCenter) > 1.0;
         var vfoChanged = Math.Abs(status.VfoFrequency - _currentVfo) > 1.0;
@@ -3915,9 +4157,11 @@ public partial class MainWindow : Window
 
         if (frequencyHz < MinFrequency || frequencyHz > MaxFrequency)
         {
-            var rangeText = _directSamplingMode == DirectSamplingMode.Off
-                ? "24 – 1766 MHz"
-                : "0.5 – 1766 MHz (direct sampling)";
+            var rangeText = _upconverterEnabled
+                ? $"{UpconverterPolicy.FormatRangeMHz(_upconverterLoHz, _upconverterMode)} (upconverter {UpconverterPolicy.FormatMode(_upconverterMode)})"
+                : _directSamplingMode == DirectSamplingMode.Off
+                    ? "24 – 1766 MHz"
+                    : "0.5 – 1766 MHz (direct sampling)";
             ShowToast($"Tuning range is {rangeText}; clamped to the nearest edge.", error: true);
         }
 
@@ -5127,6 +5371,7 @@ public partial class MainWindow : Window
     {
         if (_initializing) return;
         if (ManufacturerCombo.SelectedItem is not string manufacturer) return;
+        StoreActiveSwapIqProfile();
         _selectedManufacturer = manufacturer;
         _initializing = true;
         var models = SdrReceiverCatalog.ForManufacturer(manufacturer);
@@ -5143,6 +5388,7 @@ public partial class MainWindow : Window
     {
         if (_initializing) return;
         if (ModelCombo.SelectedItem is not SdrReceiverModel model) return;
+        StoreActiveSwapIqProfile();
         _selectedModelId = model.Id;
         OnReceiverModelChanged();
     }
@@ -5152,12 +5398,31 @@ public partial class MainWindow : Window
         var wasRunning = _running;
         if (wasRunning) StopReceiver(showToast: false);
         var model = SdrReceiverCatalog.Get(_selectedModelId);
+        var modelSupportsRtl = model.Backend == SdrBackendKind.RtlSdr;
+        _usbTransferSupported = modelSupportsRtl;
+        _tunerFilterBandwidthSupported = modelSupportsRtl;
+        _upconverterSupported = modelSupportsRtl;
+        if (!modelSupportsRtl && _upconverterEnabled)
+        {
+            _engine.SetUpconverter(false, _upconverterLoHz, _upconverterMode);
+            _upconverterEnabled = false;
+            _initializing = true;
+            UpconverterSwitch.IsChecked = false;
+            _initializing = false;
+        }
         TunerInfoText.Text = $"{model.Model} · {model.Notes}";
-        DirectSamplingCombo.IsEnabled = model.Backend == SdrBackendKind.RtlSdr;
-        DirectSamplingCombo.ToolTip = model.Backend == SdrBackendKind.RtlSdr
-            ? "RTL-SDR direct sampling: Off, I, Q, or Auto (Q branch below 24 MHz)"
-            : "Direct sampling is only available on RTL-SDR receivers";
+        DirectSamplingCombo.IsEnabled = modelSupportsRtl && !_upconverterEnabled;
+        DirectSamplingCombo.ToolTip = _upconverterEnabled
+            ? "Direct sampling is bypassed while the virtual upconverter is enabled"
+            : modelSupportsRtl
+                ? "RTL-SDR direct sampling: Off, I, Q, or Auto (Q branch below 24 MHz)"
+                : "Direct sampling is only available on RTL-SDR receivers";
         RefreshDevices(showToast: true);
+        SwitchReceiverProfileSwap();
+        UpdateUsbBufferUi();
+        UpdateTunerFilterBandwidthUi();
+        UpdateUpconverterUi();
+        UpdateSensorsUi();
         if (wasRunning && _devices.Count > 0 && _selectedDeviceIndex >= 0)
         {
             StartReceiver();
@@ -5171,6 +5436,16 @@ public partial class MainWindow : Window
     private void DirectSamplingCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_initializing) return;
+        if (_upconverterEnabled)
+        {
+            _directSamplingMode = DirectSamplingMode.Off;
+            _initializing = true;
+            DirectSamplingCombo.SelectedIndex = 0;
+            _initializing = false;
+            ShowToast("Direct sampling is bypassed while the virtual upconverter is enabled.", error: true);
+            return;
+        }
+
         if (DirectSamplingCombo.SelectedItem is not ComboBoxItem { Tag: string tag }) return;
         _directSamplingMode = tag switch
         {
@@ -5280,6 +5555,98 @@ public partial class MainWindow : Window
         }
     }
 
+    private void IqImbalanceSwitch_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        _iqImbalanceEnabled = IqImbalanceSwitch.IsChecked == true;
+        UpdateIqImbalanceUi();
+        if (_running)
+        {
+            _engine.SetIqImbalance(_iqImbalanceEnabled, _iqImbalanceAmplitudeDb, _iqImbalancePhaseDeg);
+            ClearSpectrumHistory();
+        }
+        ShowToast(_iqImbalanceEnabled ? "I/Q imbalance correction on" : "I/Q imbalance correction off");
+    }
+
+    private void IqImbalanceSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_initializing) return;
+        _iqImbalanceAmplitudeDb = IqImbalancePolicy.NormalizeAmplitudeDb(IqImbalanceAmplitudeSlider.Value);
+        _iqImbalancePhaseDeg = IqImbalancePolicy.NormalizePhaseDeg(IqImbalancePhaseSlider.Value);
+        UpdateIqImbalanceUi();
+        if (_running)
+        {
+            _engine.SetIqImbalance(_iqImbalanceEnabled, _iqImbalanceAmplitudeDb, _iqImbalancePhaseDeg);
+        }
+    }
+
+    private void UpdateIqImbalanceUi()
+    {
+        if (IqImbalancePanel == null || IqImbalanceSwitch == null) return;
+        IqImbalancePanel.IsEnabled = _iqImbalanceEnabled;
+        if (IqImbalanceAmplitudeValue != null) IqImbalanceAmplitudeValue.Text = IqImbalancePolicy.FormatAmplitudeDb(_iqImbalanceAmplitudeDb);
+        if (IqImbalancePhaseValue != null) IqImbalancePhaseValue.Text = IqImbalancePolicy.FormatPhaseDeg(_iqImbalancePhaseDeg);
+        if (IqImbalanceHint == null) return;
+        var text = _iqImbalanceEnabled
+            ? $"I/Q imbalance: on · amplitude {IqImbalancePolicy.FormatAmplitudeDb(_iqImbalanceAmplitudeDb)}, phase {IqImbalancePolicy.FormatPhaseDeg(_iqImbalancePhaseDeg)} (Q corrected against I)"
+            : "I/Q imbalance: off";
+        if (!string.Equals(IqImbalanceHint.Text, text, StringComparison.Ordinal))
+        {
+            IqImbalanceHint.Text = text;
+        }
+    }
+
+    private void UpdateSensorsUi()
+    {
+        if (SensorInfoText == null) return;
+        var model = SdrReceiverCatalog.Get(_selectedModelId);
+        if (model.Backend != SdrBackendKind.SoapySdr)
+        {
+            SetSensorInfoText("Sensors: available on SoapySDR receivers.");
+            return;
+        }
+        if (!_running)
+        {
+            SetSensorInfoText("Sensors: start receiver to read SoapySDR sensors.");
+            return;
+        }
+        if (!_sensorsSupported)
+        {
+            SetSensorInfoText("Sensors: not supported by this receiver.");
+            return;
+        }
+        if (_sensors.Length == 0)
+        {
+            SetSensorInfoText("Sensors: none reported by this receiver.");
+            return;
+        }
+        SetSensorInfoText("Sensors:" + Environment.NewLine + string.Join(Environment.NewLine, _sensors.Select(SensorPolicy.FormatLine)));
+    }
+
+    private void SetSensorInfoText(string text)
+    {
+        if (!string.Equals(SensorInfoText.Text, text, StringComparison.Ordinal))
+        {
+            SensorInfoText.Text = text;
+        }
+    }
+
+    private static bool SensorsEqual(SdrSensor[] left, SdrSensor[] right)
+    {
+        if (ReferenceEquals(left, right)) return true;
+        if (left.Length != right.Length) return false;
+        for (var i = 0; i < left.Length; i++)
+        {
+            if (!string.Equals(left[i].Name, right[i].Name, StringComparison.Ordinal) ||
+                !string.Equals(left[i].Value, right[i].Value, StringComparison.Ordinal) ||
+                left[i].Channel != right[i].Channel)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private static string FormatSignedDcOffset(double value) =>
         Math.Abs(value) < 0.05 ? "0.0" : value.ToString("+0.0;-0.0;0.0", CultureInfo.InvariantCulture);
 
@@ -5365,10 +5732,319 @@ public partial class MainWindow : Window
         ShowToast($"Could not set clock source to {source}", error: true);
     }
 
+    private void PopulateTimeSourceCombo(IReadOnlyList<string> sources, string current, bool supported)
+    {
+        TimeSourceCombo.Items.Clear();
+        if (sources.Count == 0)
+        {
+            TimeSourceCombo.Items.Add(new ComboBoxItem { Content = "Internal", Tag = "Internal" });
+            TimeSourceCombo.SelectedIndex = 0;
+            TimeSourceCombo.IsEnabled = false;
+            TimeSourceCombo.ToolTip = "PPS / time source selection is not available for this receiver";
+            return;
+        }
+
+        var selectedIndex = 0;
+        for (var i = 0; i < sources.Count; i++)
+        {
+            TimeSourceCombo.Items.Add(new ComboBoxItem { Content = sources[i], Tag = sources[i] });
+            if (sources[i].Equals(current, StringComparison.OrdinalIgnoreCase))
+            {
+                selectedIndex = i;
+            }
+        }
+
+        TimeSourceCombo.SelectedIndex = selectedIndex;
+        TimeSourceCombo.IsEnabled = supported;
+        TimeSourceCombo.ToolTip = "PPS / reference time source reported by the receiver";
+    }
+
+    private void TimeSourceCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing) return;
+        if (TimeSourceCombo.SelectedItem is not ComboBoxItem { Tag: string source }) return;
+        if (source.Equals(_timeSource, StringComparison.OrdinalIgnoreCase)) return;
+        if (!_running)
+        {
+            _timeSource = source;
+            return;
+        }
+
+        if (_engine.SetTimeSource(source))
+        {
+            _timeSource = source;
+            ShowToast($"Time source: {source}");
+            return;
+        }
+
+        _initializing = true;
+        PopulateTimeSourceCombo(_timeSources, _timeSource, _timeSourceSupported);
+        _initializing = false;
+        ShowToast($"Could not set time source to {source}", error: true);
+    }
+
     private void UpdateDeviceOpenUi()
     {
         OpenRetriesValue.Text = _deviceOpenRetries.ToString(CultureInfo.InvariantCulture);
         OpenTimeoutValue.Text = $"{_deviceOpenTimeoutMs / 1000.0:0.0} s";
+    }
+
+    private void UsbBufferSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_initializing) return;
+        _usbBufferCount = RtlUsbBufferPolicy.NormalizeBufferCount((int)Math.Round(UsbBufferCountSlider.Value));
+        _usbBufferSizeKb = RtlUsbBufferPolicy.NormalizeBufferSizeKb((int)Math.Round(UsbBufferSizeSlider.Value));
+        UpdateUsbBufferUi();
+    }
+
+    private void UpdateUsbBufferUi()
+    {
+        UsbBufferCountValue.Text = _usbBufferCount.ToString(CultureInfo.InvariantCulture);
+        UsbBufferSizeValue.Text = $"{_usbBufferSizeKb} KB";
+        var modelSupports = SdrReceiverCatalog.Get(_selectedModelId).Backend == SdrBackendKind.RtlSdr;
+        var enabled = modelSupports && _usbTransferSupported;
+        UsbBufferCountSlider.IsEnabled = enabled;
+        UsbBufferSizeSlider.IsEnabled = enabled;
+        if (!enabled)
+        {
+            UsbBufferHint.Text = "USB transfer buffers are only available on RTL-SDR receivers.";
+            return;
+        }
+
+        var summary = RtlUsbBufferPolicy.FormatSummary(_usbBufferCount, _usbBufferSizeKb);
+        var pending = _running && (_usbBufferCount != _activeUsbBufferCount || _usbBufferSizeKb != _activeUsbBufferSizeKb);
+        UsbBufferHint.Text = pending
+            ? $"{summary} · restart the receiver to apply"
+            : $"{summary} · applied on next Start Receiver";
+    }
+
+    private void TunerFilterBandwidthCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing) return;
+        if (TunerFilterBandwidthCombo.SelectedItem is not ComboBoxItem { Tag: string tag }) return;
+        var mode = tag switch
+        {
+            "narrow" => TunerFilterBandwidthMode.Narrow,
+            "medium" => TunerFilterBandwidthMode.Medium,
+            "wide" => TunerFilterBandwidthMode.Wide,
+            _ => TunerFilterBandwidthMode.Auto,
+        };
+        if (mode == _tunerFilterBandwidth) return;
+        if (!_running)
+        {
+            _tunerFilterBandwidth = mode;
+            UpdateTunerFilterBandwidthUi();
+            return;
+        }
+
+        if (_engine.SetTunerFilterBandwidth(mode))
+        {
+            _tunerFilterBandwidth = mode;
+            ShowToast($"Tuner IF filter: {TunerFilterBandwidthPolicy.Label(mode)}");
+            return;
+        }
+
+        _initializing = true;
+        TunerFilterBandwidthCombo.SelectedIndex = _tunerFilterBandwidth switch
+        {
+            TunerFilterBandwidthMode.Narrow => 1,
+            TunerFilterBandwidthMode.Medium => 2,
+            TunerFilterBandwidthMode.Wide => 3,
+            _ => 0,
+        };
+        _initializing = false;
+        UpdateTunerFilterBandwidthUi();
+        ShowToast("Could not set the tuner IF filter; this receiver or tuner does not support it.", error: true);
+    }
+
+    private void UpdateTunerFilterBandwidthUi()
+    {
+        if (TunerFilterBandwidthCombo == null) return;
+        var wasInitializing = _initializing;
+        _initializing = true;
+        TunerFilterBandwidthCombo.SelectedIndex = _tunerFilterBandwidth switch
+        {
+            TunerFilterBandwidthMode.Narrow => 1,
+            TunerFilterBandwidthMode.Medium => 2,
+            TunerFilterBandwidthMode.Wide => 3,
+            _ => 0,
+        };
+        _initializing = wasInitializing;
+        var modelSupports = SdrReceiverCatalog.Get(_selectedModelId).Backend == SdrBackendKind.RtlSdr;
+        var enabled = modelSupports && _tunerFilterBandwidthSupported;
+        TunerFilterBandwidthCombo.IsEnabled = enabled;
+        TunerFilterBandwidthCombo.ToolTip = enabled
+            ? "Tuner IF filter bandwidth; Auto follows the sample rate"
+            : "Tuner IF filter selection is only available on supported RTL-SDR tuners (R820T, R828D, E4000)";
+    }
+
+
+    private void UpconverterSwitch_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        var enabled = UpconverterSwitch.IsChecked == true;
+        if (enabled && _upconverterMode == UpconverterMode.Difference && !UpconverterPolicy.SupportsDifferenceMode(_upconverterLoHz))
+        {
+            RevertUpconverterSwitch();
+            ShowToast("LO must be at least 24.500 MHz for LO - RF (difference) mode.", error: true);
+            return;
+        }
+
+        if (!_engine.SetUpconverter(enabled, _upconverterLoHz, _upconverterMode))
+        {
+            RevertUpconverterSwitch();
+            ShowToast(enabled && _upconverterMode == UpconverterMode.Difference && !UpconverterPolicy.SupportsDifferenceMode(_upconverterLoHz)
+                ? "LO must be at least 24.500 MHz for LO - RF (difference) mode."
+                : "The virtual upconverter is only available on RTL-SDR receivers.", error: true);
+            return;
+        }
+
+        _upconverterEnabled = enabled;
+        if (enabled)
+        {
+            _directSamplingMode = DirectSamplingMode.Off;
+            _initializing = true;
+            DirectSamplingCombo.SelectedIndex = 0;
+            DirectSamplingCombo.IsEnabled = false;
+            _initializing = false;
+        }
+
+        UpdateUpconverterUi();
+        ShowToast(enabled
+            ? $"Virtual upconverter on: {UpconverterPolicy.Label(_upconverterMode)}, LO {UpconverterPolicy.FormatLoMhz(_upconverterLoHz)} MHz (external upconverter required for HF)"
+            : "Virtual upconverter off");
+    }
+
+    private void RevertUpconverterSwitch()
+    {
+        _initializing = true;
+        UpconverterSwitch.IsChecked = _upconverterEnabled;
+        _initializing = false;
+        UpdateUpconverterUi();
+    }
+
+    private void UpconverterModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing) return;
+        if (UpconverterModeCombo.SelectedItem is not ComboBoxItem { Tag: string tag }) return;
+        var mode = tag == "difference" ? UpconverterMode.Difference : UpconverterMode.Sum;
+        if (mode == _upconverterMode) return;
+        if (mode == UpconverterMode.Difference && !UpconverterPolicy.SupportsDifferenceMode(_upconverterLoHz))
+        {
+            var wasInitializing = _initializing;
+            _initializing = true;
+            UpconverterModeCombo.SelectedIndex = _upconverterMode == UpconverterMode.Difference ? 1 : 0;
+            _initializing = wasInitializing;
+            UpdateUpconverterUi();
+            ShowToast("LO must be at least 24.500 MHz for LO - RF (difference) mode.", error: true);
+            return;
+        }
+
+        if (!_engine.SetUpconverter(_upconverterEnabled, _upconverterLoHz, mode))
+        {
+            var wasInitializing = _initializing;
+            _initializing = true;
+            UpconverterModeCombo.SelectedIndex = _upconverterMode == UpconverterMode.Difference ? 1 : 0;
+            _initializing = wasInitializing;
+            UpdateUpconverterUi();
+            ShowToast("The virtual upconverter is only available on RTL-SDR receivers.", error: true);
+            return;
+        }
+
+        _upconverterMode = mode;
+        if (_running) ClearSpectrumHistory();
+        UpdateUpconverterUi();
+        ShowToast($"Upconverter mixing: {UpconverterPolicy.Label(_upconverterMode)}");
+    }
+
+    private void UpconverterLoBox_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            ApplyUpconverterLo();
+            e.Handled = true;
+        }
+    }
+
+    private void UpconverterLoButton_Click(object sender, RoutedEventArgs e) => ApplyUpconverterLo();
+
+    private void ApplyUpconverterLo()
+    {
+        if (!UpconverterPolicy.TryParseLoMhz(UpconverterLoBox.Text, out var loHz))
+        {
+            UpconverterLoBox.Text = UpconverterPolicy.FormatLoMhz(_upconverterLoHz);
+            ShowToast("Upconverter LO must be between 10.000 and 1500.000 MHz.", error: true);
+            return;
+        }
+
+        if (_upconverterMode == UpconverterMode.Difference && !UpconverterPolicy.SupportsDifferenceMode(loHz))
+        {
+            UpconverterLoBox.Text = UpconverterPolicy.FormatLoMhz(_upconverterLoHz);
+            ShowToast("LO must be at least 24.500 MHz for LO - RF (difference) mode.", error: true);
+            return;
+        }
+
+        if (!_engine.SetUpconverter(_upconverterEnabled, loHz, _upconverterMode))
+        {
+            UpconverterLoBox.Text = UpconverterPolicy.FormatLoMhz(_upconverterLoHz);
+            ShowToast("The virtual upconverter is only available on RTL-SDR receivers.", error: true);
+            return;
+        }
+
+        _upconverterLoHz = loHz;
+        UpconverterLoBox.Text = UpconverterPolicy.FormatLoMhz(_upconverterLoHz);
+        UpdateUpconverterUi();
+        ShowToast(_upconverterEnabled
+            ? $"Upconverter LO: {UpconverterPolicy.FormatLoMhz(_upconverterLoHz)} MHz ({UpconverterPolicy.FormatMode(_upconverterMode)})"
+            : $"Upconverter LO saved: {UpconverterPolicy.FormatLoMhz(_upconverterLoHz)} MHz ({UpconverterPolicy.FormatMode(_upconverterMode)})");
+    }
+
+    private void UpdateUpconverterUi()
+    {
+        if (UpconverterSwitch == null || UpconverterLoBox == null || UpconverterLoButton == null || UpconverterHint == null || UpconverterModeCombo == null) return;
+        var modelSupports = SdrReceiverCatalog.Get(_selectedModelId).Backend == SdrBackendKind.RtlSdr;
+        var supported = modelSupports && _upconverterSupported;
+        UpconverterSwitch.IsEnabled = supported;
+        UpconverterLoBox.IsEnabled = supported;
+        UpconverterLoButton.IsEnabled = supported;
+        UpconverterModeCombo.IsEnabled = supported;
+        var modeIndex = _upconverterMode == UpconverterMode.Difference ? 1 : 0;
+        if (UpconverterModeCombo.SelectedIndex != modeIndex)
+        {
+            var wasInitializing = _initializing;
+            _initializing = true;
+            UpconverterModeCombo.SelectedIndex = modeIndex;
+            _initializing = wasInitializing;
+        }
+        if (!supported)
+        {
+            UpconverterHint.Text = "Virtual upconverter is only available on RTL-SDR receivers.";
+            UpconverterSwitch.ToolTip = "Virtual upconverter is only available on RTL-SDR receivers";
+            return;
+        }
+
+        DirectSamplingCombo.IsEnabled = modelSupports && !_upconverterEnabled;
+        DirectSamplingCombo.ToolTip = _upconverterEnabled
+            ? "Direct sampling is bypassed while the virtual upconverter is enabled"
+            : "RTL-SDR direct sampling: Off, I, Q, or Auto (Q branch below 24 MHz)";
+        Display.MinFrequencyHz = MinFrequency;
+        var loText = UpconverterPolicy.FormatLoMhz(_upconverterLoHz);
+        var modeText = UpconverterPolicy.FormatMode(_upconverterMode);
+        var invertedText = UpconverterPolicy.InvertsSpectrum(_upconverterMode) ? ", spectrum inverted" : string.Empty;
+        var rangeText = UpconverterPolicy.FormatRangeMHz(_upconverterLoHz, _upconverterMode);
+        var hardwareText = _running && _hardwareCenterFrequency > 0
+            ? $" - hardware {_hardwareCenterFrequency / 1_000_000.0:0.000} MHz"
+            : string.Empty;
+        UpconverterHint.Text = _upconverterEnabled
+            ? $"On - {modeText}{invertedText} - LO {loText} MHz{hardwareText} - tunes {rangeText} - external upconverter required for HF"
+            : $"Off - {modeText}{invertedText} - LO {loText} MHz - with upconverter tunes {rangeText} - external upconverter required for HF";
+        UpconverterSwitch.ToolTip = _upconverterEnabled
+            ? $"Virtual upconverter on: hardware tunes {modeText}{invertedText}"
+            : $"Virtual upconverter: tune the hardware to {modeText}{invertedText}";
+        if (!UpconverterLoBox.IsKeyboardFocused)
+        {
+            UpconverterLoBox.Text = loText;
+        }
     }
 
     private void OpenRetriesSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -5389,6 +6065,7 @@ public partial class MainWindow : Window
     {
         if (_initializing) return;
         if (DeviceCombo.SelectedIndex < 0 || DeviceCombo.SelectedIndex >= _devices.Count) return;
+        StoreActiveSwapIqProfile();
         var selected = _devices[DeviceCombo.SelectedIndex];
         var selectedSerial = DeviceSerialPinPolicy.NormalizeSerial(selected.Serial);
         if (_pinnedDeviceSerial.Length > 0 &&
@@ -5415,6 +6092,7 @@ public partial class MainWindow : Window
 
         _selectedDeviceIndex = DeviceCombo.SelectedIndex;
         DevicePillText.Text = _devices[_selectedDeviceIndex].DisplayName;
+        SwitchReceiverProfileSwap();
         if (_running)
         {
             RestartReceiver();
@@ -5442,17 +6120,21 @@ public partial class MainWindow : Window
                 return;
             }
 
+            StoreActiveSwapIqProfile();
             _pinnedDeviceSerial = serial;
             UpdateDeviceSerialPinUi();
             SaveSettings();
+            SwitchReceiverProfileSwap();
             ShowToast($"Device pinned to serial {serial}");
         }
         else
         {
+            StoreActiveSwapIqProfile();
             _pinnedDeviceSerial = string.Empty;
             UpdateDeviceSerialPinUi();
             RefreshDevices(showToast: false);
             SaveSettings();
+            SwitchReceiverProfileSwap();
             ShowToast("Device serial pin cleared");
         }
     }
@@ -5656,6 +6338,164 @@ public partial class MainWindow : Window
     {
         GainValue.Text = _gainAuto ? "Auto" : $"{_gainTenthDb / 10.0:0.0} dB";
         GainSlider.IsEnabled = !_gainAuto;
+        UpdateGainStageEnableState();
+    }
+
+    private void UpdateGainStageUi()
+    {
+        var signature = BuildGainStageSignature();
+        if (!signature.Equals(_gainStagesSignature, StringComparison.Ordinal))
+        {
+            _gainStagesSignature = signature;
+            BuildGainStageControls();
+        }
+        else
+        {
+            UpdateGainStageValues();
+        }
+
+        UpdateGainStageEnableState();
+    }
+
+    private string BuildGainStageSignature()
+    {
+        if (!_gainStagesSupported || _gainStages.Length == 0) return "none";
+        return string.Join("|", _gainStages.Select(s => $"{s.Name}:{s.MinTenthDb}:{s.MaxTenthDb}:{s.StepTenthDb}"));
+    }
+
+    private void BuildGainStageControls()
+    {
+        _updatingGainStages = true;
+        GainStagesList.Children.Clear();
+        _gainStageSliders.Clear();
+        _gainStageValueLabels.Clear();
+        if (_gainStagesSupported)
+        {
+            foreach (var stage in _gainStages)
+            {
+                var container = new StackPanel { Margin = new Thickness(0, 4, 0, 0) };
+                var header = new Grid();
+                header.ColumnDefinitions.Add(new ColumnDefinition());
+                header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                var label = new TextBlock
+                {
+                    Text = stage.Label,
+                    FontSize = 12,
+                    Foreground = (Brush)FindResource("TextBrush"),
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                var value = new TextBlock
+                {
+                    Text = GainStagePolicy.FormatDb(stage.TenthDb),
+                    Style = (Style)FindResource("ValueLabel"),
+                    HorizontalAlignment = HorizontalAlignment.Right,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                Grid.SetColumn(value, 1);
+                header.Children.Add(label);
+                header.Children.Add(value);
+                var step = Math.Max(0.1, stage.StepTenthDb / 10.0);
+                var slider = new Slider
+                {
+                    Style = (Style)FindResource("DarkSlider"),
+                    Minimum = stage.MinTenthDb / 10.0,
+                    Maximum = stage.MaxTenthDb / 10.0,
+                    TickFrequency = step,
+                    SmallChange = step,
+                    LargeChange = step * 2.0,
+                    IsSnapToTickEnabled = true,
+                    Value = GainStagePolicy.ClampTenthDb(stage.TenthDb, stage.MinTenthDb, stage.MaxTenthDb) / 10.0,
+                    Tag = stage.Name,
+                    Margin = new Thickness(0, 2, 0, 0),
+                    IsEnabled = !_gainAuto,
+                };
+                System.Windows.Automation.AutomationProperties.SetAutomationId(slider, $"GainStageSlider_{SanitizeAutomationId(stage.Name)}");
+                System.Windows.Automation.AutomationProperties.SetName(slider, $"{stage.Label} gain");
+                System.Windows.Automation.AutomationProperties.SetHelpText(slider, $"Adjust the {stage.Label} gain stage from {stage.MinTenthDb / 10.0:0.0} to {stage.MaxTenthDb / 10.0:0.0} dB.");
+                slider.ValueChanged += GainStageSlider_ValueChanged;
+                container.Children.Add(header);
+                container.Children.Add(slider);
+                GainStagesList.Children.Add(container);
+                _gainStageSliders[stage.Name] = slider;
+                _gainStageValueLabels[stage.Name] = value;
+            }
+        }
+
+        _updatingGainStages = false;
+        UpdateGainStageValues();
+    }
+
+    private static string SanitizeAutomationId(string name)
+    {
+        var chars = name.Select(c => char.IsLetterOrDigit(c) ? c : '_').ToArray();
+        return new string(chars);
+    }
+
+    private void UpdateGainStageValues()
+    {
+        if (!_gainStagesSupported || _gainStages.Length == 0) return;
+        _updatingGainStages = true;
+        foreach (var stage in _gainStages)
+        {
+            if (_gainStageSliders.TryGetValue(stage.Name, out var slider) && !slider.IsMouseCaptured)
+            {
+                var value = GainStagePolicy.ClampTenthDb(stage.TenthDb, stage.MinTenthDb, stage.MaxTenthDb) / 10.0;
+                if (Math.Abs(slider.Value - value) > 1e-6) slider.Value = value;
+            }
+
+            if (_gainStageValueLabels.TryGetValue(stage.Name, out var label))
+            {
+                label.Text = GainStagePolicy.FormatDb(stage.TenthDb);
+            }
+        }
+
+        _updatingGainStages = false;
+    }
+
+    private void UpdateGainStageEnableState()
+    {
+        var hasStages = _gainStagesSupported && _gainStages.Length > 0;
+        var enabled = hasStages && !_gainAuto;
+        foreach (var slider in _gainStageSliders.Values)
+        {
+            slider.IsEnabled = enabled;
+        }
+
+        if (!hasStages)
+        {
+            GainStagesHint.Text = "Frontend gain stages are not available for this receiver; use tuner gain.";
+            return;
+        }
+
+        if (_gainAuto)
+        {
+            GainStagesHint.Text = "Turn off Auto gain to adjust the receiver's frontend gain stages.";
+            return;
+        }
+
+        var names = string.Join(", ", _gainStages.Select(s => s.Label));
+        GainStagesHint.Text = $"Adjust frontend gain stages: {names}.";
+    }
+
+    private void GainStageSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_initializing || _updatingGainStages || _gainAuto) return;
+        if (sender is not Slider { Tag: string name } slider) return;
+        var stage = _gainStages.FirstOrDefault(s => s.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        if (stage == null) return;
+        var tenthDb = GainStagePolicy.QuantizeTenthDb((int)Math.Round(slider.Value * 10.0), stage.MinTenthDb, stage.MaxTenthDb, stage.StepTenthDb);
+        if (_gainStageValueLabels.TryGetValue(stage.Name, out var label))
+        {
+            label.Text = GainStagePolicy.FormatDb(tenthDb);
+        }
+
+        _gainStageTenthDb[stage.Name] = tenthDb;
+        if (_running && !_engine.SetGainStage(stage.Name, tenthDb))
+        {
+            _gainStageTenthDb.Remove(stage.Name);
+            ShowToast($"Could not set {stage.Label} gain to {GainStagePolicy.FormatDb(tenthDb)}", error: true);
+            UpdateGainStageValues();
+        }
     }
 
     private void PpmSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -5678,11 +6518,101 @@ public partial class MainWindow : Window
         if (_running) _engine.SetPpm(_ppm);
     }
 
+    private void PpmCalibrationButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_running)
+        {
+            ShowToast("Start the receiver before running PPM calibration.", error: true);
+            return;
+        }
+
+        var result = PpmCalibrationDialog.Show(
+            this,
+            _currentVfo,
+            _ppm,
+            known => _engine.TryMeasurePpmCorrection(known, out var measurement) ? measurement : null);
+        if (result is not int ppm) return;
+
+        ApplyPpmCorrection(ppm);
+        ShowToast($"PPM correction set to {(ppm > 0 ? $"+{ppm}" : ppm.ToString(CultureInfo.InvariantCulture))} ppm");
+    }
+
+    private void ApplyPpmCorrection(int ppm)
+    {
+        ppm = Math.Clamp(ppm, -100, 100);
+        _ppmTimer.Stop();
+        _ppm = ppm;
+        _initializing = true;
+        PpmSlider.Value = ppm;
+        _initializing = false;
+        UpdatePpmLabel();
+        if (_running) _engine.SetPpm(ppm);
+    }
+
     private void RtlAgcSwitch_Changed(object sender, RoutedEventArgs e)
     {
         if (_initializing) return;
         _rtlAgc = RtlAgcSwitch.IsChecked == true;
         if (_running) _engine.SetRtlAgc(_rtlAgc);
+        UpdateRtlAgcTuningUi();
+    }
+
+    private void RtlAgcTuningSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_initializing) return;
+        _rtlAgcThreshold = RtlAgcTuningPolicy.NormalizeThreshold((int)Math.Round(RtlAgcThresholdSlider.Value));
+        _rtlAgcAttack = RtlAgcTuningPolicy.NormalizeAttack((int)Math.Round(RtlAgcAttackSlider.Value));
+        _rtlAgcDecay = RtlAgcTuningPolicy.NormalizeDecay((int)Math.Round(RtlAgcDecaySlider.Value));
+        UpdateRtlAgcTuningLabels();
+        if (_running) _engine.SetRtlAgcTuning(_rtlAgcThreshold, _rtlAgcAttack, _rtlAgcDecay);
+    }
+
+    private void UpdateRtlAgcTuningLabels()
+    {
+        RtlAgcThresholdValue.Text = _rtlAgcThreshold.ToString(CultureInfo.InvariantCulture);
+        RtlAgcAttackValue.Text = _rtlAgcAttack.ToString(CultureInfo.InvariantCulture);
+        RtlAgcDecayValue.Text = _rtlAgcDecay.ToString(CultureInfo.InvariantCulture);
+    }
+
+    private void UpdateRtlAgcTuningUi()
+    {
+        UpdateRtlAgcTuningLabels();
+        var enabled = _rtlAgcSupported && _rtlAgcTuningSupported && _rtlAgc;
+        RtlAgcThresholdSlider.IsEnabled = enabled;
+        RtlAgcAttackSlider.IsEnabled = enabled;
+        RtlAgcDecaySlider.IsEnabled = enabled;
+
+        if (!_rtlAgcSupported)
+        {
+            RtlAgcTuningHint.Text = "RTL AGC tuning is only available on RTL-SDR receivers";
+            var tip = "RTL AGC tuning is only available on RTL-SDR receivers";
+            RtlAgcThresholdSlider.ToolTip = tip;
+            RtlAgcAttackSlider.ToolTip = tip;
+            RtlAgcDecaySlider.ToolTip = tip;
+        }
+        else if (!_rtlAgcTuningSupported)
+        {
+            RtlAgcTuningHint.Text = "AGC tuning registers are not available in this librtlsdr build";
+            var tip = "AGC tuning registers are not available in this librtlsdr build";
+            RtlAgcThresholdSlider.ToolTip = tip;
+            RtlAgcAttackSlider.ToolTip = tip;
+            RtlAgcDecaySlider.ToolTip = tip;
+        }
+        else if (!_rtlAgc)
+        {
+            RtlAgcTuningHint.Text = "Enable RTL AGC to adjust threshold, attack, and decay";
+            var tip = "Enable RTL AGC to adjust threshold, attack, and decay";
+            RtlAgcThresholdSlider.ToolTip = tip;
+            RtlAgcAttackSlider.ToolTip = tip;
+            RtlAgcDecaySlider.ToolTip = tip;
+        }
+        else
+        {
+            RtlAgcTuningHint.Text = "RTL2832U AGC loop: threshold is the RF take-over point, attack is lock gain, decay is unlock gain";
+            RtlAgcThresholdSlider.ToolTip = "RTL2832U RF AGC take-over point (0-63); 0 keeps RF gain at maximum and 63 disables RF delay";
+            RtlAgcAttackSlider.ToolTip = "RTL2832U AGC lock loop gain (0-26); higher is slower and more stable";
+            RtlAgcDecaySlider.ToolTip = "RTL2832U AGC unlock loop gain (0-31)";
+        }
     }
 
     private void BiasTeeSwitch_Changed(object sender, RoutedEventArgs e)
@@ -5714,6 +6644,7 @@ public partial class MainWindow : Window
     {
         if (_initializing) return;
         _swapIq = SwapIqSwitch.IsChecked == true;
+        StoreActiveSwapIqProfile();
         if (_running)
         {
             _engine.SetSwapIq(_swapIq);
@@ -5721,6 +6652,62 @@ public partial class MainWindow : Window
         }
 
         ShowToast(_swapIq ? "I/Q swapped — spectrum mirrored" : "I/Q normal");
+    }
+
+    private string GetReceiverProfileKey()
+    {
+        var serial = _pinnedDeviceSerial;
+        if (serial.Length == 0 && _selectedDeviceIndex >= 0 && _selectedDeviceIndex < _devices.Count)
+        {
+            serial = DeviceSerialPinPolicy.NormalizeSerial(_devices[_selectedDeviceIndex].Serial);
+        }
+
+        return ReceiverProfilePolicy.BuildKey(_selectedModelId, serial);
+    }
+
+    private void InitializeReceiverProfileSwap()
+    {
+        _activeReceiverProfileKey = GetReceiverProfileKey();
+        LoadSwapIqForActiveProfile(seedIfMissing: true);
+    }
+
+    private void StoreActiveSwapIqProfile()
+    {
+        if (_activeReceiverProfileKey.Length == 0)
+        {
+            _activeReceiverProfileKey = GetReceiverProfileKey();
+        }
+
+        SwapIqProfileStore.Set(_swapIqProfiles, _activeReceiverProfileKey, _swapIq);
+    }
+
+    private void SwitchReceiverProfileSwap()
+    {
+        _activeReceiverProfileKey = GetReceiverProfileKey();
+        LoadSwapIqForActiveProfile(seedIfMissing: true);
+    }
+
+    private void LoadSwapIqForActiveProfile(bool seedIfMissing)
+    {
+        if (_activeReceiverProfileKey.Length == 0) return;
+        if (SwapIqProfileStore.TryGet(_swapIqProfiles, _activeReceiverProfileKey, out var saved))
+        {
+            _swapIq = saved;
+        }
+        else if (seedIfMissing)
+        {
+            SwapIqProfileStore.Set(_swapIqProfiles, _activeReceiverProfileKey, _swapIq);
+        }
+
+        var wasInitializing = _initializing;
+        _initializing = true;
+        SwapIqSwitch.IsChecked = _swapIq;
+        _initializing = wasInitializing;
+        if (_running)
+        {
+            _engine.SetSwapIq(_swapIq);
+            ClearSpectrumHistory();
+        }
     }
 
     private void ScanToggle_Changed(object sender, RoutedEventArgs e)

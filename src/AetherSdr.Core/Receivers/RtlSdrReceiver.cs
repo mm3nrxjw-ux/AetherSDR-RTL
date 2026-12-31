@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using AetherSdr.Core.Dsp;
 using AetherSdr.Core.Native;
 
 namespace AetherSdr.Core.Receivers;
@@ -12,8 +13,20 @@ public sealed unsafe class RtlSdrReceiver : ISdrReceiver
     private Action<string>? _errorCallback;
     private readonly RtlSdrNative.ReadAsyncCallback _nativeCallback;
     private int _actualGainTenthDb;
+    private int _usbBufferCount = RtlUsbBufferPolicy.DefaultBufferCount;
+    private int _usbBufferSizeKb = RtlUsbBufferPolicy.DefaultBufferSizeKb;
+    private bool _tunerFilterBandwidthSupported;
+    private TunerFilterBandwidthMode _tunerFilterBandwidth = TunerFilterBandwidthMode.Auto;
+    private bool _upconverterEnabled;
+    private double _upconverterLoHz = UpconverterPolicy.DefaultLoHz;
+    private UpconverterMode _upconverterMode = UpconverterMode.Sum;
     private DirectSamplingMode _directSamplingMode = DirectSamplingMode.Off;
     private const uint DirectSamplingThresholdHz = 24_000_000;
+    private bool _rtlAgcEnabled;
+    private bool _rtlAgcTuningSupported;
+    private int _rtlAgcThreshold = RtlAgcTuningPolicy.DefaultThreshold;
+    private int _rtlAgcAttack = RtlAgcTuningPolicy.DefaultAttack;
+    private int _rtlAgcDecay = RtlAgcTuningPolicy.DefaultDecay;
 
     public RtlSdrReceiver()
     {
@@ -26,9 +39,33 @@ public sealed unsafe class RtlSdrReceiver : ISdrReceiver
 
     public int[] TunerGainsTenthDb { get; private set; } = Array.Empty<int>();
 
+    public bool GainStagesSupported => false;
+
+    public IReadOnlyList<GainStage> GainStages => Array.Empty<GainStage>();
+
+    public bool UsbTransferSupported => true;
+
+    public int UsbBufferCount => _usbBufferCount;
+
+    public int UsbBufferSizeKb => _usbBufferSizeKb;
+
+    public bool TunerFilterBandwidthSupported => _tunerFilterBandwidthSupported;
+
+    public TunerFilterBandwidthMode TunerFilterBandwidth => _tunerFilterBandwidth;
+
+    public bool UpconverterSupported => true;
+
+    public bool UpconverterEnabled => _upconverterEnabled;
+
+    public double UpconverterLoHz => _upconverterLoHz;
+
+    public UpconverterMode UpconverterMode => _upconverterMode;
+
     public bool BiasTeeSupported { get; private set; }
 
     public bool RtlAgcSupported => true;
+
+    public bool RtlAgcTuningSupported => _rtlAgcTuningSupported;
 
     public bool DirectSamplingSupported { get; private set; }
 
@@ -38,11 +75,21 @@ public sealed unsafe class RtlSdrReceiver : ISdrReceiver
 
     public string ClockSource => "Internal";
 
+    public bool TimeSourceSupported => false;
+
+    public IReadOnlyList<string> TimeSources => Array.Empty<string>();
+
+    public string TimeSource => "Internal";
+
+    public IReadOnlyList<SdrSensor> ReadSensors() => Array.Empty<SdrSensor>();
+
     public uint ActualSampleRate { get; private set; }
 
     public bool SampleRateFallback { get; private set; }
 
     public uint ActualCenterFrequency { get; private set; }
+
+    public uint ActualHardwareCenterFrequency { get; private set; }
 
     public int ActualGainTenthDb => _actualGainTenthDb;
 
@@ -104,20 +151,25 @@ public sealed unsafe class RtlSdrReceiver : ISdrReceiver
 
             RtlSdrNative.rtlsdr_set_freq_correction(device, options.Ppm);
 
-            _directSamplingMode = options.DirectSampling;
+            _upconverterEnabled = options.UpconverterEnabled;
+            _upconverterLoHz = UpconverterPolicy.NormalizeLoHz(options.UpconverterLoHz);
+            _upconverterMode = UpconverterPolicy.NormalizeModeForLo(_upconverterLoHz, options.UpconverterMode);
+            _directSamplingMode = _upconverterEnabled ? DirectSamplingMode.Off : options.DirectSampling;
+            var hardwareCenter = ResolveHardwareFrequency(options.CenterFrequency);
             DirectSamplingSupported = RtlSdrNative.TrySetDirectSampling(
                 device,
-                ResolveDirectSamplingMode(_directSamplingMode, options.CenterFrequency));
+                ResolveDirectSamplingMode(_directSamplingMode, hardwareCenter));
 
-            rc = RtlSdrNative.rtlsdr_set_center_freq(device, options.CenterFrequency);
+            rc = RtlSdrNative.rtlsdr_set_center_freq(device, hardwareCenter);
             if (rc != 0)
             {
                 throw new InvalidOperationException(
-                    $"The tuner could not tune to {options.CenterFrequency / 1e6:F3} MHz (error {rc}).");
+                    $"The tuner could not tune to {hardwareCenter / 1e6:F3} MHz (error {rc}).");
             }
 
             var actualCenter = RtlSdrNative.rtlsdr_get_center_freq(device);
-            ActualCenterFrequency = actualCenter != 0 ? actualCenter : options.CenterFrequency;
+            ActualHardwareCenterFrequency = actualCenter != 0 ? actualCenter : hardwareCenter;
+            ActualCenterFrequency = ResolveVirtualFrequency(ActualHardwareCenterFrequency);
 
             var requestedGain = options.GainTenthDb;
             if (!options.GainAuto && gains.Length > 0)
@@ -140,8 +192,21 @@ public sealed unsafe class RtlSdrReceiver : ISdrReceiver
                 ? requestedGain
                 : RtlSdrNative.rtlsdr_get_tuner_gain(device);
 
+            _rtlAgcEnabled = options.RtlAgc;
+            _rtlAgcThreshold = RtlAgcTuningPolicy.NormalizeThreshold(options.RtlAgcThreshold);
+            _rtlAgcAttack = RtlAgcTuningPolicy.NormalizeAttack(options.RtlAgcAttack);
+            _rtlAgcDecay = RtlAgcTuningPolicy.NormalizeDecay(options.RtlAgcDecay);
             RtlSdrNative.rtlsdr_set_agc_mode(device, options.RtlAgc ? 1 : 0);
+            _rtlAgcTuningSupported = ApplyRtlAgcTuning();
             BiasTeeSupported = RtlSdrNative.TrySetBiasTee(device, options.BiasTee);
+            _usbBufferCount = RtlUsbBufferPolicy.NormalizeBufferCount(options.UsbBufferCount);
+            _usbBufferSizeKb = RtlUsbBufferPolicy.NormalizeBufferSizeKb(options.UsbBufferSizeKb);
+            _tunerFilterBandwidth = TunerFilterBandwidthPolicy.Normalize(options.TunerFilterBandwidth);
+            _tunerFilterBandwidthSupported = TunerFilterBandwidthPolicy.SupportsTunerFilterBandwidth(tunerType);
+            if (_tunerFilterBandwidthSupported && !ApplyTunerFilterBandwidth())
+            {
+                _tunerFilterBandwidthSupported = false;
+            }
             RtlSdrNative.rtlsdr_reset_buffer(device);
         }
         catch
@@ -189,21 +254,37 @@ public sealed unsafe class RtlSdrReceiver : ISdrReceiver
     public void SetCenterFrequency(uint frequencyHz)
     {
         if (_device == IntPtr.Zero) return;
-        var rc = RtlSdrNative.rtlsdr_set_center_freq(_device, frequencyHz);
+        var hardware = ResolveHardwareFrequency(frequencyHz);
+        var rc = RtlSdrNative.rtlsdr_set_center_freq(_device, hardware);
         if (rc == 0)
         {
             var readBack = RtlSdrNative.rtlsdr_get_center_freq(_device);
-            ActualCenterFrequency = readBack != 0 ? readBack : frequencyHz;
+            ActualHardwareCenterFrequency = readBack != 0 ? readBack : hardware;
+            ActualCenterFrequency = ResolveVirtualFrequency(ActualHardwareCenterFrequency);
             if (_directSamplingMode == DirectSamplingMode.Auto)
             {
-                var nativeMode = ResolveDirectSamplingMode(_directSamplingMode, ActualCenterFrequency);
+                var nativeMode = ResolveDirectSamplingMode(_directSamplingMode, ActualHardwareCenterFrequency);
                 if (RtlSdrNative.TrySetDirectSampling(_device, nativeMode))
                 {
                     DirectSamplingSupported = true;
-                    RtlSdrNative.rtlsdr_set_center_freq(_device, ActualCenterFrequency);
+                    RtlSdrNative.rtlsdr_set_center_freq(_device, ActualHardwareCenterFrequency);
                 }
             }
         }
+    }
+
+    private uint ResolveHardwareFrequency(uint virtualFrequencyHz)
+    {
+        if (!_upconverterEnabled) return virtualFrequencyHz;
+        return UpconverterPolicy.ClampHardwareFrequencyHz(
+            UpconverterPolicy.ToHardwareFrequencyHz(virtualFrequencyHz, _upconverterLoHz, _upconverterMode));
+    }
+
+    private uint ResolveVirtualFrequency(uint hardwareFrequencyHz)
+    {
+        if (!_upconverterEnabled) return hardwareFrequencyHz;
+        var virtualHz = UpconverterPolicy.FromHardwareFrequencyHz(hardwareFrequencyHz, _upconverterLoHz, _upconverterMode);
+        return (uint)Math.Round(Math.Max(0.0, virtualHz));
     }
 
     public void SetSampleRate(uint rate)
@@ -232,18 +313,111 @@ public sealed unsafe class RtlSdrReceiver : ISdrReceiver
         }
     }
 
+    public bool SetGainStage(string name, int tenthDb) => false;
+
+    public bool SetTunerFilterBandwidth(TunerFilterBandwidthMode mode)
+    {
+        if (_device == IntPtr.Zero || !_tunerFilterBandwidthSupported) return false;
+        var normalized = TunerFilterBandwidthPolicy.Normalize(mode);
+        var previous = _tunerFilterBandwidth;
+        _tunerFilterBandwidth = normalized;
+        if (ApplyTunerFilterBandwidth()) return true;
+        _tunerFilterBandwidth = previous;
+        return false;
+    }
+
+    private bool ApplyTunerFilterBandwidth()
+    {
+        if (_device == IntPtr.Zero) return false;
+        try
+        {
+            return RtlSdrNative.rtlsdr_set_tuner_bandwidth(
+                _device,
+                TunerFilterBandwidthPolicy.ResolveHz(_tunerFilterBandwidth)) == 0;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            _tunerFilterBandwidthSupported = false;
+            return false;
+        }
+    }
+
+    public bool SetUpconverter(bool enabled, double loHz, UpconverterMode mode = UpconverterMode.Sum)
+    {
+        _upconverterEnabled = enabled;
+        _upconverterLoHz = UpconverterPolicy.NormalizeLoHz(loHz);
+        _upconverterMode = UpconverterPolicy.NormalizeModeForLo(_upconverterLoHz, mode);
+        if (!enabled) return true;
+
+        _directSamplingMode = DirectSamplingMode.Off;
+        if (_device != IntPtr.Zero)
+        {
+            DirectSamplingSupported = RtlSdrNative.TrySetDirectSampling(_device, 0);
+        }
+
+        return true;
+    }
+
     public void SetPpm(int ppm)
     {
         if (_device == IntPtr.Zero) return;
         RtlSdrNative.rtlsdr_set_freq_correction(_device, ppm);
-        RtlSdrNative.rtlsdr_set_center_freq(_device, ActualCenterFrequency);
+        var hardware = ActualHardwareCenterFrequency != 0 ? ActualHardwareCenterFrequency : ResolveHardwareFrequency(ActualCenterFrequency);
+        RtlSdrNative.rtlsdr_set_center_freq(_device, hardware);
+        var readBack = RtlSdrNative.rtlsdr_get_center_freq(_device);
+        if (readBack != 0)
+        {
+            ActualHardwareCenterFrequency = readBack;
+            ActualCenterFrequency = ResolveVirtualFrequency(readBack);
+        }
     }
 
     public void SetRtlAgc(bool enabled)
     {
+        if (_device == IntPtr.Zero) return;
+        _rtlAgcEnabled = enabled;
+        RtlSdrNative.rtlsdr_set_agc_mode(_device, enabled ? 1 : 0);
+        ApplyRtlAgcTuning();
+    }
+
+    public void SetRtlAgcTuning(int threshold, int attack, int decay)
+    {
+        _rtlAgcThreshold = RtlAgcTuningPolicy.NormalizeThreshold(threshold);
+        _rtlAgcAttack = RtlAgcTuningPolicy.NormalizeAttack(attack);
+        _rtlAgcDecay = RtlAgcTuningPolicy.NormalizeDecay(decay);
         if (_device != IntPtr.Zero)
         {
-            RtlSdrNative.rtlsdr_set_agc_mode(_device, enabled ? 1 : 0);
+            ApplyRtlAgcTuning();
+        }
+    }
+
+    public bool SetTimeSource(string source) => false;
+
+    private bool ApplyRtlAgcTuning()
+    {
+        if (_device == IntPtr.Zero) return false;
+        try
+        {
+            var control = RtlAgcTuningPolicy.EncodeAgcControl(_rtlAgcAttack, _rtlAgcEnabled);
+            if (RtlSdrNative.rtlsdr_demod_write_reg(_device, 1, 0x04, control, 1) != 0) return false;
+            if (!_rtlAgcEnabled) return true;
+
+            var reg05 = RtlSdrNative.rtlsdr_demod_read_reg(_device, 1, 0x05, 1);
+            var merged05 = RtlAgcTuningPolicy.MergeHighBit((byte)reg05, _rtlAgcAttack);
+            if (RtlSdrNative.rtlsdr_demod_write_reg(_device, 1, 0x05, merged05, 1) != 0) return false;
+
+            var reg06 = RtlSdrNative.rtlsdr_demod_read_reg(_device, 1, 0x06, 1);
+            var merged06 = RtlAgcTuningPolicy.MergeVtop1((byte)reg06, _rtlAgcThreshold);
+            if (RtlSdrNative.rtlsdr_demod_write_reg(_device, 1, 0x06, merged06, 1) != 0) return false;
+
+            var regC7 = RtlSdrNative.rtlsdr_demod_read_reg(_device, 1, 0xC7, 1);
+            var mergedC7 = RtlAgcTuningPolicy.MergeLoopGain1((byte)regC7, _rtlAgcDecay);
+            if (RtlSdrNative.rtlsdr_demod_write_reg(_device, 1, 0xC7, mergedC7, 1) != 0) return false;
+            return true;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return false;
         }
     }
 
@@ -257,14 +431,15 @@ public sealed unsafe class RtlSdrReceiver : ISdrReceiver
 
     public bool SetDirectSampling(DirectSamplingMode mode)
     {
-        if (_device == IntPtr.Zero) return false;
+        if (_device == IntPtr.Zero || _upconverterEnabled) return false;
         _directSamplingMode = mode;
-        var nativeMode = ResolveDirectSamplingMode(mode, ActualCenterFrequency);
+        var hardware = ActualHardwareCenterFrequency != 0 ? ActualHardwareCenterFrequency : ResolveHardwareFrequency(ActualCenterFrequency);
+        var nativeMode = ResolveDirectSamplingMode(mode, hardware);
         var ok = RtlSdrNative.TrySetDirectSampling(_device, nativeMode);
         DirectSamplingSupported = ok;
         if (ok)
         {
-            RtlSdrNative.rtlsdr_set_center_freq(_device, ActualCenterFrequency);
+            RtlSdrNative.rtlsdr_set_center_freq(_device, hardware);
         }
 
         return ok;
@@ -301,7 +476,12 @@ public sealed unsafe class RtlSdrReceiver : ISdrReceiver
         try
         {
             if (!_running) return;
-            var rc = RtlSdrNative.rtlsdr_read_async(_device, _nativeCallback, IntPtr.Zero, 0, 0);
+            var rc = RtlSdrNative.rtlsdr_read_async(
+                _device,
+                _nativeCallback,
+                IntPtr.Zero,
+                (uint)_usbBufferCount,
+                RtlUsbBufferPolicy.ToBufferLengthBytes(_usbBufferSizeKb));
             if (_running)
             {
                 _errorCallback?.Invoke(rc != 0

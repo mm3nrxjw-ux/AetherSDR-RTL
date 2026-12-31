@@ -53,6 +53,9 @@ public static class RtlSdrNative
     public static extern int rtlsdr_set_center_freq(IntPtr dev, uint freq);
 
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int rtlsdr_set_tuner_bandwidth(IntPtr dev, uint bw);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
     public static extern uint rtlsdr_get_center_freq(IntPtr dev);
 
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
@@ -72,6 +75,12 @@ public static class RtlSdrNative
 
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
     public static extern int rtlsdr_set_agc_mode(IntPtr dev, int on);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern ushort rtlsdr_demod_read_reg(IntPtr dev, byte page, ushort addr, byte len);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int rtlsdr_demod_write_reg(IntPtr dev, byte page, ushort addr, ushort val, byte len);
 
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
     public static extern int rtlsdr_set_freq_correction(IntPtr dev, int ppm);

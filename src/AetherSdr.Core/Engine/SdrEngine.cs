@@ -78,6 +78,9 @@ public sealed class SdrEngine : IDisposable
     private double _volume = 0.7;
     private bool _muted;
     private bool _swapIq;
+    private bool _iqImbalanceEnabled;
+    private double _iqImbalanceAmplitudeDb = IqImbalancePolicy.DefaultAmplitudeDb;
+    private double _iqImbalancePhaseDeg = IqImbalancePolicy.DefaultPhaseDeg;
     private DcOffsetMode _dcOffsetMode = DcOffsetMode.Off;
     private double _dcOffsetManualI;
     private double _dcOffsetManualQ;
@@ -133,16 +136,36 @@ public sealed class SdrEngine : IDisposable
     private bool _biasTeeOn;
     private bool _gainAuto = true;
     private int _gainTenthDb = 300;
+    private bool _gainStagesSupported;
+    private GainStage[] _gainStages = Array.Empty<GainStage>();
+    private bool _usbTransferSupported;
+    private int _usbBufferCount = RtlUsbBufferPolicy.DefaultBufferCount;
+    private int _usbBufferSizeKb = RtlUsbBufferPolicy.DefaultBufferSizeKb;
+    private bool _tunerFilterBandwidthSupported;
+    private TunerFilterBandwidthMode _tunerFilterBandwidth = TunerFilterBandwidthMode.Auto;
     private int _ppm;
     private bool _rtlAgc;
     private bool _rtlAgcSupported = true;
+    private bool _rtlAgcTuningSupported;
+    private int _rtlAgcThreshold = RtlAgcTuningPolicy.DefaultThreshold;
+    private int _rtlAgcAttack = RtlAgcTuningPolicy.DefaultAttack;
+    private int _rtlAgcDecay = RtlAgcTuningPolicy.DefaultDecay;
     private DirectSamplingMode _directSamplingMode = DirectSamplingMode.Off;
     private bool _directSamplingSupported;
     private bool _clockSourceSupported;
     private string[] _clockSources = Array.Empty<string>();
     private string _clockSource = "Internal";
+    private bool _timeSourceSupported;
+    private string[] _timeSources = Array.Empty<string>();
+    private string _timeSource = "Internal";
     private bool _offsetTuningEnabled;
     private double _offsetTuningHz = 500_000.0;
+    private bool _upconverterSupported;
+    private bool _upconverterEnabled;
+    private double _upconverterLoHz = UpconverterPolicy.DefaultLoHz;
+    private UpconverterMode _upconverterMode = UpconverterMode.Sum;
+    private double _hardwareCenterFrequency;
+    private bool _sensorsSupported;
     private string _receiverModelId = SdrReceiverCatalog.Default.Id;
     private int[] _tunerGainsTenthDb = Array.Empty<int>();
 
@@ -200,7 +223,10 @@ public sealed class SdrEngine : IDisposable
             var receiver = SdrReceiverFactory.Create(model);
             try
             {
-                _directSamplingMode = options.DirectSampling;
+                _upconverterEnabled = model.Backend == SdrBackendKind.RtlSdr && options.UpconverterEnabled;
+                _upconverterLoHz = UpconverterPolicy.NormalizeLoHz(options.UpconverterLoHz);
+                _upconverterMode = UpconverterPolicy.NormalizeModeForLo(_upconverterLoHz, options.UpconverterMode);
+                _directSamplingMode = _upconverterEnabled ? DirectSamplingMode.Off : options.DirectSampling;
                 _offsetTuningEnabled = options.OffsetTuningEnabled;
                 _offsetTuningHz = Math.Clamp(options.OffsetTuningHz, 50_000.0, 1_000_000.0);
                 var requestedVfo = ClampFrequency(options.CenterFrequency);
@@ -217,10 +243,21 @@ public sealed class SdrEngine : IDisposable
                     options.GainTenthDb,
                     options.RtlAgc,
                     options.BiasTee,
-                    options.DirectSampling,
+                    _directSamplingMode,
                     options.DeviceOpenRetries,
                     options.DeviceOpenTimeoutMs,
-                    options.ClockSource));
+                    options.ClockSource,
+                    options.RtlAgcThreshold,
+                    options.RtlAgcAttack,
+                    options.RtlAgcDecay,
+                    options.TimeSource,
+                    options.GainStages,
+                    options.UsbBufferCount,
+                    options.UsbBufferSizeKb,
+                    options.TunerFilterBandwidth,
+                    _upconverterEnabled,
+                    _upconverterLoHz,
+                    _upconverterMode));
 
                 _receiver = receiver;
                 var tunerName = receiver.TunerName;
@@ -239,12 +276,28 @@ public sealed class SdrEngine : IDisposable
                 }
 
                 var actualGain = receiver.ActualGainTenthDb;
+                var gainStagesSupported = receiver.GainStagesSupported;
+                var gainStages = receiver.GainStages.ToArray();
+                var usbTransferSupported = receiver.UsbTransferSupported;
+                var usbBufferCount = receiver.UsbBufferCount;
+                var usbBufferSizeKb = receiver.UsbBufferSizeKb;
+                var tunerFilterBandwidthSupported = receiver.TunerFilterBandwidthSupported;
+                var tunerFilterBandwidth = receiver.TunerFilterBandwidth;
+                var upconverterSupported = receiver.UpconverterSupported;
+                var upconverterEnabled = receiver.UpconverterEnabled;
+                var upconverterLoHz = receiver.UpconverterLoHz;
+                var upconverterMode = receiver.UpconverterMode;
+                var hardwareCenter = receiver.ActualHardwareCenterFrequency;
                 var biasSupported = receiver.BiasTeeSupported;
                 var rtlAgcSupported = receiver.RtlAgcSupported;
+                var rtlAgcTuningSupported = receiver.RtlAgcTuningSupported;
                 var directSamplingSupported = receiver.DirectSamplingSupported;
                 var clockSourceSupported = receiver.ClockSourceSupported;
                 var clockSources = receiver.ClockSources.ToArray();
                 var clockSource = receiver.ClockSource;
+                var timeSourceSupported = receiver.TimeSourceSupported;
+                var timeSources = receiver.TimeSources.ToArray();
+                var timeSource = receiver.TimeSource;
 
                 lock (_tuneLock)
                 {
@@ -270,6 +323,9 @@ public sealed class SdrEngine : IDisposable
                     _volume = options.Volume;
                     _muted = options.Muted;
                     _swapIq = options.SwapIq;
+                    _iqImbalanceEnabled = options.IqImbalanceEnabled;
+                    _iqImbalanceAmplitudeDb = IqImbalancePolicy.NormalizeAmplitudeDb(options.IqImbalanceAmplitudeDb);
+                    _iqImbalancePhaseDeg = IqImbalancePolicy.NormalizePhaseDeg(options.IqImbalancePhaseDeg);
                     _dcOffsetMode = options.DcOffsetMode;
                     _dcOffsetManualI = DcOffsetPolicy.NormalizeManualOffset(options.DcOffsetManualI);
                     _dcOffsetManualQ = DcOffsetPolicy.NormalizeManualOffset(options.DcOffsetManualQ);
@@ -308,6 +364,9 @@ public sealed class SdrEngine : IDisposable
                     _autoNotchLevel = Math.Clamp(options.AutoNotchLevel, 0.0, 100.0);
                     _offsetTuningEnabled = options.OffsetTuningEnabled;
                     _offsetTuningHz = Math.Clamp(options.OffsetTuningHz, 50_000.0, 1_000_000.0);
+                    _upconverterEnabled = upconverterEnabled;
+                    _upconverterLoHz = upconverterLoHz;
+                    _upconverterMode = upconverterMode;
                     _configVersion++;
                 }
 
@@ -318,16 +377,36 @@ public sealed class SdrEngine : IDisposable
                     _tunerGainsTenthDb = gains;
                     _gainAuto = options.GainAuto;
                     _gainTenthDb = actualGain;
+                    _gainStagesSupported = gainStagesSupported;
+                    _gainStages = gainStages;
+                    _usbTransferSupported = usbTransferSupported;
+                    _usbBufferCount = usbBufferCount;
+                    _usbBufferSizeKb = usbBufferSizeKb;
+                    _tunerFilterBandwidthSupported = tunerFilterBandwidthSupported;
+                    _tunerFilterBandwidth = tunerFilterBandwidth;
                     _ppm = options.Ppm;
                     _rtlAgc = options.RtlAgc;
+                    _rtlAgcTuningSupported = rtlAgcTuningSupported;
+                    _rtlAgcThreshold = RtlAgcTuningPolicy.NormalizeThreshold(options.RtlAgcThreshold);
+                    _rtlAgcAttack = RtlAgcTuningPolicy.NormalizeAttack(options.RtlAgcAttack);
+                    _rtlAgcDecay = RtlAgcTuningPolicy.NormalizeDecay(options.RtlAgcDecay);
                     _biasTeeSupported = biasSupported;
                     _biasTeeOn = biasSupported && options.BiasTee;
                     _rtlAgcSupported = rtlAgcSupported;
                     _directSamplingSupported = directSamplingSupported;
-                    _directSamplingMode = options.DirectSampling;
+                    _directSamplingMode = _upconverterEnabled ? DirectSamplingMode.Off : options.DirectSampling;
+                    _upconverterSupported = upconverterSupported;
+                    _upconverterEnabled = upconverterEnabled;
+                    _upconverterLoHz = upconverterLoHz;
+                    _upconverterMode = upconverterMode;
+                    _hardwareCenterFrequency = hardwareCenter;
+                    _sensorsSupported = receiver.BackendName == "SoapySDR";
                     _clockSourceSupported = clockSourceSupported;
                     _clockSources = clockSources;
                     _clockSource = string.IsNullOrWhiteSpace(clockSource) ? "Internal" : clockSource;
+                    _timeSourceSupported = timeSourceSupported;
+                    _timeSources = timeSources;
+                    _timeSource = string.IsNullOrWhiteSpace(timeSource) ? "Internal" : timeSource;
                     _receiverModelId = model.Id;
                     _lastError = null;
                     _signalDbfs = -120;
@@ -442,6 +521,8 @@ public sealed class SdrEngine : IDisposable
             _stereoLocked = false;
             _cwState = CwDecoderState.Empty;
             _audioPeak = 0;
+            _hardwareCenterFrequency = 0;
+            _sensorsSupported = false;
         }
     }
 
@@ -450,6 +531,7 @@ public sealed class SdrEngine : IDisposable
         var requested = ClampFrequency(frequencyHz);
         var hardwareCenter = ComputeHardwareCenter(requested, _actualSampleRate);
         uint actual = hardwareCenter;
+        uint actualHardware = 0;
 
         lock (_controlLock)
         {
@@ -458,6 +540,7 @@ public sealed class SdrEngine : IDisposable
                 _receiver.SetCenterFrequency(hardwareCenter);
                 var readBack = _receiver.ActualCenterFrequency;
                 if (readBack != 0) actual = readBack;
+                actualHardware = _receiver.ActualHardwareCenterFrequency;
             }
         }
 
@@ -466,6 +549,11 @@ public sealed class SdrEngine : IDisposable
             _centerFrequency = actual;
             _vfoFrequency = requested;
             _vfoOffset = requested - actual;
+        }
+
+        lock (_statusLock)
+        {
+            _hardwareCenterFrequency = actualHardware;
         }
     }
 
@@ -497,12 +585,16 @@ public sealed class SdrEngine : IDisposable
     public void SetGain(bool auto, int gainTenthDb)
     {
         var actualGain = gainTenthDb;
+        GainStage[] stages = Array.Empty<GainStage>();
+        var stagesSupported = false;
         lock (_controlLock)
         {
             if (_receiver != null)
             {
                 _receiver.SetGain(auto, gainTenthDb);
                 actualGain = _receiver.ActualGainTenthDb;
+                stages = _receiver.GainStages.ToArray();
+                stagesSupported = _receiver.GainStagesSupported;
             }
         }
 
@@ -510,7 +602,75 @@ public sealed class SdrEngine : IDisposable
         {
             _gainAuto = auto;
             if (!auto) _gainTenthDb = actualGain;
+            _gainStages = stages;
+            _gainStagesSupported = stagesSupported;
         }
+    }
+
+    public bool SetTunerFilterBandwidth(TunerFilterBandwidthMode mode)
+    {
+        var normalized = TunerFilterBandwidthPolicy.Normalize(mode);
+        var applied = false;
+        var actual = normalized;
+        var supported = false;
+        lock (_controlLock)
+        {
+            if (_receiver != null)
+            {
+                applied = _receiver.SetTunerFilterBandwidth(normalized);
+                actual = _receiver.TunerFilterBandwidth;
+                supported = _receiver.TunerFilterBandwidthSupported;
+            }
+        }
+
+        lock (_statusLock)
+        {
+            _tunerFilterBandwidthSupported = supported;
+            if (applied) _tunerFilterBandwidth = actual;
+        }
+
+        return applied;
+    }
+
+    public bool SetGainStage(string name, int tenthDb)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return false;
+        bool auto;
+        lock (_statusLock)
+        {
+            auto = _gainAuto;
+        }
+
+        if (auto) return false;
+
+        var applied = false;
+        var actualGain = _gainTenthDb;
+        GainStage[] stages = Array.Empty<GainStage>();
+        var stagesSupported = false;
+        lock (_controlLock)
+        {
+            if (_receiver != null)
+            {
+                applied = _receiver.SetGainStage(name, tenthDb);
+                if (applied)
+                {
+                    actualGain = _receiver.ActualGainTenthDb;
+                    stages = _receiver.GainStages.ToArray();
+                    stagesSupported = _receiver.GainStagesSupported;
+                }
+            }
+        }
+
+        if (!applied) return false;
+
+        lock (_statusLock)
+        {
+            _gainTenthDb = actualGain;
+            _gainStages = stages;
+            _gainStagesSupported = stagesSupported;
+        }
+
+        return true;
     }
 
     public void SetPpm(int ppm)
@@ -537,6 +697,24 @@ public sealed class SdrEngine : IDisposable
         lock (_statusLock)
         {
             _rtlAgc = enabled;
+        }
+    }
+
+    public void SetRtlAgcTuning(int threshold, int attack, int decay)
+    {
+        var normalizedThreshold = RtlAgcTuningPolicy.NormalizeThreshold(threshold);
+        var normalizedAttack = RtlAgcTuningPolicy.NormalizeAttack(attack);
+        var normalizedDecay = RtlAgcTuningPolicy.NormalizeDecay(decay);
+        lock (_controlLock)
+        {
+            _receiver?.SetRtlAgcTuning(normalizedThreshold, normalizedAttack, normalizedDecay);
+        }
+
+        lock (_statusLock)
+        {
+            _rtlAgcThreshold = normalizedThreshold;
+            _rtlAgcAttack = normalizedAttack;
+            _rtlAgcDecay = normalizedDecay;
         }
     }
 
@@ -568,6 +746,11 @@ public sealed class SdrEngine : IDisposable
 
     public bool SetDirectSampling(DirectSamplingMode mode)
     {
+        lock (_configLock)
+        {
+            if (_upconverterEnabled) return false;
+        }
+
         var applied = true;
         ISdrReceiver? receiver;
         lock (_controlLock)
@@ -656,6 +839,78 @@ public sealed class SdrEngine : IDisposable
         lock (_statusLock)
         {
             _clockSource = string.IsNullOrWhiteSpace(receiver!.ClockSource) ? source : receiver.ClockSource;
+        }
+
+        return true;
+    }
+
+    public bool SetTimeSource(string source)
+    {
+        if (string.IsNullOrWhiteSpace(source)) return false;
+        ISdrReceiver? receiver;
+        bool applied;
+        lock (_controlLock)
+        {
+            receiver = _receiver;
+            applied = receiver != null && receiver.SetTimeSource(source);
+        }
+
+        if (!applied) return false;
+
+        lock (_statusLock)
+        {
+            _timeSource = string.IsNullOrWhiteSpace(receiver!.TimeSource) ? source : receiver.TimeSource;
+        }
+
+        return true;
+    }
+
+    public bool SetUpconverter(bool enabled, double loHz, UpconverterMode mode = UpconverterMode.Sum)
+    {
+        var normalized = UpconverterPolicy.NormalizeLoHz(loHz);
+        var normalizedMode = UpconverterPolicy.NormalizeModeForLo(normalized, mode);
+        if (enabled && UpconverterPolicy.NormalizeMode(mode) == UpconverterMode.Difference && normalizedMode != UpconverterMode.Difference)
+        {
+            return false;
+        }
+
+        ISdrReceiver? receiver;
+        lock (_controlLock)
+        {
+            receiver = _receiver;
+        }
+
+        var supported = receiver?.UpconverterSupported ??
+            SdrReceiverCatalog.Get(_receiverModelId).Backend == SdrBackendKind.RtlSdr;
+        if (!supported) return false;
+        if (receiver != null && !receiver.SetUpconverter(enabled, normalized, normalizedMode)) return false;
+
+        lock (_configLock)
+        {
+            _upconverterEnabled = enabled;
+            _upconverterLoHz = normalized;
+            _upconverterMode = normalizedMode;
+            if (enabled) _directSamplingMode = DirectSamplingMode.Off;
+        }
+
+        lock (_statusLock)
+        {
+            _upconverterSupported = supported;
+            _upconverterEnabled = enabled;
+            _upconverterLoHz = normalized;
+            _upconverterMode = normalizedMode;
+            if (enabled) _directSamplingMode = DirectSamplingMode.Off;
+        }
+
+        if (_running)
+        {
+            double vfo;
+            lock (_tuneLock)
+            {
+                vfo = _vfoFrequency;
+            }
+
+            TuneTo(ClampFrequency(vfo));
         }
 
         return true;
@@ -766,6 +1021,16 @@ public sealed class SdrEngine : IDisposable
         }
     }
 
+    public void SetIqImbalance(bool enabled, double amplitudeDb, double phaseDeg)
+    {
+        lock (_configLock)
+        {
+            _iqImbalanceEnabled = enabled;
+            _iqImbalanceAmplitudeDb = IqImbalancePolicy.NormalizeAmplitudeDb(amplitudeDb);
+            _iqImbalancePhaseDeg = IqImbalancePolicy.NormalizePhaseDeg(phaseDeg);
+        }
+    }
+
     public void SetFmStereo(bool enabled)
     {
         lock (_configLock)
@@ -868,12 +1133,23 @@ public sealed class SdrEngine : IDisposable
         uint rate;
         bool swapIq;
         DcOffsetCorrection dcOffset;
+        bool iqImbalanceEnabled;
+        double iqImbalanceAmplitudeDb, iqImbalancePhaseDeg;
+        bool upconverterEnabled;
+        UpconverterMode upconverterMode;
         lock (_configLock)
         {
             rate = _actualSampleRate;
             swapIq = _swapIq;
             dcOffset = new DcOffsetCorrection(_dcOffsetAppliedI, _dcOffsetAppliedQ);
+            iqImbalanceEnabled = _iqImbalanceEnabled;
+            iqImbalanceAmplitudeDb = _iqImbalanceAmplitudeDb;
+            iqImbalancePhaseDeg = _iqImbalancePhaseDeg;
+            upconverterEnabled = _upconverterEnabled;
+            upconverterMode = _upconverterMode;
         }
+        var iqImbalance = IqImbalancePolicy.Resolve(iqImbalanceEnabled, iqImbalanceAmplitudeDb, iqImbalancePhaseDeg);
+        var invertSpectrum = upconverterEnabled && UpconverterPolicy.InvertsSpectrum(upconverterMode);
 
         if (!_running || rate == 0) return false;
 
@@ -894,7 +1170,7 @@ public sealed class SdrEngine : IDisposable
         {
             _autoTuneAnalyzer ??= new SpectrumAnalyzer(AutoTuneFftSize);
             _autoTuneSpectrum ??= new float[AutoTuneFftSize];
-            _autoTuneAnalyzer.Compute(snapshot, _autoTuneSpectrum, swapIq, dcOffset);
+            _autoTuneAnalyzer.Compute(snapshot, _autoTuneSpectrum, swapIq, dcOffset, iqImbalance, invertSpectrum);
             return ModeDetector.TryDetect(_autoTuneSpectrum, rate, vfoOffset, out mode, out bandwidthHz);
         }
     }
@@ -927,6 +1203,150 @@ public sealed class SdrEngine : IDisposable
         return true;
     }
 
+    public bool TryMeasurePpmCorrection(double knownCarrierHz, out PpmCalibrationMeasurement measurement)
+    {
+        measurement = null!;
+        if (!double.IsFinite(knownCarrierHz) ||
+            knownCarrierHz < PpmCalibrationPolicy.MinCarrierHz ||
+            knownCarrierHz > PpmCalibrationPolicy.MaxCarrierHz)
+        {
+            return false;
+        }
+
+        uint rate;
+        bool swapIq;
+        DcOffsetCorrection dcOffset;
+        bool iqImbalanceEnabled;
+        double iqImbalanceAmplitudeDb, iqImbalancePhaseDeg;
+        bool upconverterEnabled;
+        UpconverterMode upconverterMode;
+        lock (_configLock)
+        {
+            rate = _actualSampleRate;
+            swapIq = _swapIq;
+            dcOffset = new DcOffsetCorrection(_dcOffsetAppliedI, _dcOffsetAppliedQ);
+            iqImbalanceEnabled = _iqImbalanceEnabled;
+            iqImbalanceAmplitudeDb = _iqImbalanceAmplitudeDb;
+            iqImbalancePhaseDeg = _iqImbalancePhaseDeg;
+            upconverterEnabled = _upconverterEnabled;
+            upconverterMode = _upconverterMode;
+        }
+        var iqImbalance = IqImbalancePolicy.Resolve(iqImbalanceEnabled, iqImbalanceAmplitudeDb, iqImbalancePhaseDeg);
+        var invertSpectrum = upconverterEnabled && UpconverterPolicy.InvertsSpectrum(upconverterMode);
+
+        int currentPpm;
+        lock (_statusLock)
+        {
+            currentPpm = _ppm;
+        }
+
+        if (!_running || rate == 0) return false;
+
+        double originalVfo;
+        double originalCenter;
+        double originalVfoOffset;
+        lock (_tuneLock)
+        {
+            originalVfo = _vfoFrequency;
+            originalCenter = _centerFrequency;
+            originalVfoOffset = _vfoOffset;
+        }
+
+        ISdrReceiver? receiver;
+        lock (_controlLock)
+        {
+            receiver = _receiver;
+        }
+
+        if (receiver == null) return false;
+
+        var offset = Math.Min(PpmCalibrationPolicy.MeasurementOffsetHz, Math.Max(10_000.0, 0.35 * rate));
+        double upconverterLoHz;
+        lock (_configLock)
+        {
+            upconverterLoHz = _upconverterLoHz;
+        }
+
+        var maxTarget = upconverterEnabled ? UpconverterPolicy.MaxTargetFrequencyHzFor(upconverterLoHz, upconverterMode) : MaxFrequencyHz;
+        var minTarget = upconverterEnabled ? UpconverterPolicy.MinTargetFrequencyHzFor(upconverterLoHz, upconverterMode) : 1.0;
+        var measurementCenter = knownCarrierHz + offset;
+        if (measurementCenter > maxTarget) measurementCenter = knownCarrierHz - offset;
+        var requestedCenter = (uint)Math.Round(Math.Clamp(measurementCenter, minTarget, maxTarget));
+
+        try
+        {
+            uint actualCenter;
+            lock (_controlLock)
+            {
+                receiver.SetCenterFrequency(requestedCenter);
+                var readBack = receiver.ActualCenterFrequency;
+                actualCenter = readBack != 0 ? readBack : requestedCenter;
+            }
+
+            Thread.Sleep(150);
+            lock (_snapshotLock)
+            {
+                _iqSnapshotFilled = 0;
+            }
+
+            var deadline = Environment.TickCount64 + 1000;
+            byte[]? snapshot = null;
+            while (Environment.TickCount64 < deadline)
+            {
+                lock (_snapshotLock)
+                {
+                    if (_iqSnapshotFilled >= _iqSnapshot.Length)
+                    {
+                        snapshot = (byte[])_iqSnapshot.Clone();
+                        break;
+                    }
+                }
+
+                Thread.Sleep(10);
+            }
+
+            if (snapshot == null) return false;
+
+            lock (_autoTuneLock)
+            {
+                _autoTuneAnalyzer ??= new SpectrumAnalyzer(AutoTuneFftSize);
+                _autoTuneSpectrum ??= new float[AutoTuneFftSize];
+                _autoTuneAnalyzer.Compute(snapshot, _autoTuneSpectrum, swapIq, dcOffset, iqImbalance, invertSpectrum);
+                return PpmCalibrationEstimator.TryEstimate(
+                    _autoTuneSpectrum,
+                    rate,
+                    knownCarrierHz,
+                    actualCenter,
+                    currentPpm,
+                    out measurement);
+            }
+        }
+        finally
+        {
+            try
+            {
+                var restoreCenter = (uint)Math.Round(Math.Clamp(originalCenter, 1.0, MaxFrequencyHz));
+                lock (_controlLock)
+                {
+                    receiver.SetCenterFrequency(restoreCenter);
+                    var readBack = receiver.ActualCenterFrequency;
+                    if (readBack != 0) restoreCenter = readBack;
+                }
+
+                lock (_tuneLock)
+                {
+                    _centerFrequency = restoreCenter;
+                    _vfoFrequency = originalVfo;
+                    _vfoOffset = originalVfoOffset;
+                }
+            }
+            catch
+            {
+                // Best-effort restore of the original tuning.
+            }
+        }
+    }
+
     private bool TryEstimateSsbCenter(out double centerHz)
     {
         centerHz = 0;
@@ -936,6 +1356,10 @@ public sealed class SdrEngine : IDisposable
         uint rate;
         bool swapIq;
         DcOffsetCorrection dcOffset;
+        bool iqImbalanceEnabled;
+        double iqImbalanceAmplitudeDb, iqImbalancePhaseDeg;
+        bool upconverterEnabled;
+        UpconverterMode upconverterMode;
         lock (_configLock)
         {
             mode = _mode;
@@ -943,7 +1367,14 @@ public sealed class SdrEngine : IDisposable
             rate = _actualSampleRate;
             swapIq = _swapIq;
             dcOffset = new DcOffsetCorrection(_dcOffsetAppliedI, _dcOffsetAppliedQ);
+            iqImbalanceEnabled = _iqImbalanceEnabled;
+            iqImbalanceAmplitudeDb = _iqImbalanceAmplitudeDb;
+            iqImbalancePhaseDeg = _iqImbalancePhaseDeg;
+            upconverterEnabled = _upconverterEnabled;
+            upconverterMode = _upconverterMode;
         }
+        var iqImbalance = IqImbalancePolicy.Resolve(iqImbalanceEnabled, iqImbalanceAmplitudeDb, iqImbalancePhaseDeg);
+        var invertSpectrum = upconverterEnabled && UpconverterPolicy.InvertsSpectrum(upconverterMode);
 
         if (!_running || rate == 0 || mode is not (DemodMode.USB or DemodMode.LSB)) return false;
 
@@ -964,7 +1395,7 @@ public sealed class SdrEngine : IDisposable
         {
             _autoTuneAnalyzer ??= new SpectrumAnalyzer(AutoTuneFftSize);
             _autoTuneSpectrum ??= new float[AutoTuneFftSize];
-            _autoTuneAnalyzer.Compute(snapshot, _autoTuneSpectrum, swapIq, dcOffset);
+            _autoTuneAnalyzer.Compute(snapshot, _autoTuneSpectrum, swapIq, dcOffset, iqImbalance, invertSpectrum);
             return SsbOffsetEstimator.TryEstimate(_autoTuneSpectrum, rate, vfoOffset, mode, bandwidth, out centerHz);
         }
     }
@@ -1042,6 +1473,8 @@ public sealed class SdrEngine : IDisposable
         uint sampleRate, actualRate;
         DcOffsetMode dcOffsetMode;
         double dcOffsetI, dcOffsetQ;
+        bool iqImbalanceEnabled;
+        double iqImbalanceAmplitudeDb, iqImbalancePhaseDeg;
         double agcTargetLevelPercent, agcAttackMs, agcReleaseMs, agcDecayMs;
         double fmPilotLockThresholdPercent, fmStereoBlendPercent;
         double cwPitchHz, cwDecoderWpm, cwDecoderThresholdPercent;
@@ -1076,6 +1509,9 @@ public sealed class SdrEngine : IDisposable
             dcOffsetMode = _dcOffsetMode;
             dcOffsetI = _dcOffsetAppliedI;
             dcOffsetQ = _dcOffsetAppliedQ;
+            iqImbalanceEnabled = _iqImbalanceEnabled;
+            iqImbalanceAmplitudeDb = _iqImbalanceAmplitudeDb;
+            iqImbalancePhaseDeg = _iqImbalancePhaseDeg;
         }
 
         bool recording;
@@ -1086,6 +1522,14 @@ public sealed class SdrEngine : IDisposable
             recording = _waveWriter != null;
             recordPath = _recordPath;
             recordSeconds = recording ? _recordStopwatch.Elapsed.TotalSeconds : 0;
+        }
+
+        SdrSensor[] sensors;
+        lock (_controlLock)
+        {
+            sensors = _running && _receiver != null
+                ? _receiver.ReadSensors().ToArray()
+                : Array.Empty<SdrSensor>();
         }
 
         lock (_statusLock)
@@ -1109,6 +1553,10 @@ public sealed class SdrEngine : IDisposable
                 _gainTenthDb,
                 _ppm,
                 _rtlAgc,
+                _rtlAgcTuningSupported,
+                _rtlAgcThreshold,
+                _rtlAgcAttack,
+                _rtlAgcDecay,
                 swapIq,
                 fmStereoEnabled,
                 ssbOffsetHz,
@@ -1138,6 +1586,9 @@ public sealed class SdrEngine : IDisposable
                 _clockSourceSupported,
                 (string[])_clockSources.Clone(),
                 _clockSource,
+                _timeSourceSupported,
+                (string[])_timeSources.Clone(),
+                _timeSource,
                 _agcMode,
                 _compressorEnabled,
                 _compressorThresholdDb,
@@ -1162,7 +1613,24 @@ public sealed class SdrEngine : IDisposable
                 _cwState,
                 ssbLowCutHz,
                 ssbHighCutHz,
-                fmNoiseReductionPercent);
+                fmNoiseReductionPercent,
+                _gainStagesSupported,
+                (GainStage[])_gainStages.Clone(),
+                _usbTransferSupported,
+                _usbBufferCount,
+                _usbBufferSizeKb,
+                _tunerFilterBandwidthSupported,
+                _tunerFilterBandwidth,
+                _upconverterSupported,
+                _upconverterEnabled,
+                _upconverterLoHz,
+                _hardwareCenterFrequency,
+                iqImbalanceEnabled,
+                iqImbalanceAmplitudeDb,
+                iqImbalancePhaseDeg,
+                _upconverterMode,
+                _sensorsSupported,
+                sensors);
         }
     }
 
@@ -1233,6 +1701,10 @@ public sealed class SdrEngine : IDisposable
         double compressorThresholdDb, compressorRatio, compressorAttackMs, compressorReleaseMs;
         int configVersion;
         DcOffsetCorrection dcOffset;
+        bool iqImbalanceEnabled;
+        double iqImbalanceAmplitudeDb, iqImbalancePhaseDeg;
+        bool upconverterEnabled;
+        UpconverterMode upconverterMode;
         lock (_configLock)
         {
             mode = _mode;
@@ -1277,7 +1749,14 @@ public sealed class SdrEngine : IDisposable
             dcOffset = _dcOffsetCorrector.Update(rawIq, _dcOffsetMode, _dcOffsetManualI, _dcOffsetManualQ);
             _dcOffsetAppliedI = dcOffset.IOffset;
             _dcOffsetAppliedQ = dcOffset.QOffset;
+            iqImbalanceEnabled = _iqImbalanceEnabled;
+            iqImbalanceAmplitudeDb = _iqImbalanceAmplitudeDb;
+            iqImbalancePhaseDeg = _iqImbalancePhaseDeg;
+            upconverterEnabled = _upconverterEnabled;
+            upconverterMode = _upconverterMode;
         }
+        var iqImbalance = IqImbalancePolicy.Resolve(iqImbalanceEnabled, iqImbalanceAmplitudeDb, iqImbalancePhaseDeg);
+        var invertSpectrum = upconverterEnabled && UpconverterPolicy.InvertsSpectrum(upconverterMode);
 
         double vfoOffset, vfoFrequency;
         lock (_tuneLock)
@@ -1298,7 +1777,7 @@ public sealed class SdrEngine : IDisposable
             FmStereoPolicy.ToPilotLockThreshold(fmPilotLockThresholdPercent),
             FmStereoPolicy.ToMaxStereoBlend(fmStereoBlendPercent));
         var effectiveFmStereo = fmStereoEnabled || !IsBroadcastBand(vfoFrequency);
-        var frames = _demodulator.Process(rawIq, vfoOffset, _audioL, _audioR, out var rawSignalDbfs, out var stereoLocked, swapIq, effectiveFmStereo, dcOffset);
+        var frames = _demodulator.Process(rawIq, vfoOffset, _audioL, _audioR, out var rawSignalDbfs, out var stereoLocked, swapIq, effectiveFmStereo, dcOffset, iqImbalance, invertSpectrum);
         var rdsState = _demodulator.RdsState;
         if (frames <= 0) return;
 
@@ -1433,7 +1912,7 @@ public sealed class SdrEngine : IDisposable
             if (now - _lastFftTicks >= Stopwatch.Frequency / 30)
             {
                 _lastFftTicks = now;
-                _analyzer.Compute(rawIq, _fftScratch, swapIq, dcOffset);
+                _analyzer.Compute(rawIq, _fftScratch, swapIq, dcOffset, iqImbalance, invertSpectrum);
                 lock (_spectrumLock)
                 {
                     Array.Copy(_fftScratch, _latestSpectrum, FftSize);
@@ -1581,10 +2060,32 @@ public sealed class SdrEngine : IDisposable
             return 100_000_000;
         }
 
-        var minFrequency = _directSamplingMode == DirectSamplingMode.Off
-            ? TunerMinFrequencyHz
-            : DirectSamplingMinFrequencyHz;
-        var clamped = Math.Clamp(frequencyHz, minFrequency, MaxFrequencyHz);
+        bool upconverterEnabled;
+        double upconverterLoHz;
+        UpconverterMode upconverterMode;
+        lock (_configLock)
+        {
+            upconverterEnabled = _upconverterEnabled;
+            upconverterLoHz = _upconverterLoHz;
+            upconverterMode = _upconverterMode;
+        }
+
+        double minFrequency;
+        double maxFrequency;
+        if (upconverterEnabled)
+        {
+            minFrequency = UpconverterPolicy.MinTargetFrequencyHzFor(upconverterLoHz, upconverterMode);
+            maxFrequency = UpconverterPolicy.MaxTargetFrequencyHzFor(upconverterLoHz, upconverterMode);
+        }
+        else
+        {
+            minFrequency = _directSamplingMode == DirectSamplingMode.Off
+                ? TunerMinFrequencyHz
+                : DirectSamplingMinFrequencyHz;
+            maxFrequency = MaxFrequencyHz;
+        }
+
+        var clamped = Math.Clamp(frequencyHz, minFrequency, maxFrequency);
         return (uint)Math.Round(clamped);
     }
 
@@ -1592,31 +2093,39 @@ public sealed class SdrEngine : IDisposable
     {
         bool enabled;
         double offsetHz;
+        bool upconverterEnabled;
+        double upconverterLoHz;
+        UpconverterMode upconverterMode;
         lock (_configLock)
         {
             enabled = _offsetTuningEnabled;
             offsetHz = _offsetTuningHz;
+            upconverterEnabled = _upconverterEnabled;
+            upconverterLoHz = _upconverterLoHz;
+            upconverterMode = _upconverterMode;
         }
 
         if (!enabled || offsetHz <= 0.0) return requestedVfo;
 
         var rate = sampleRate > 0 ? sampleRate : 2_048_000;
         var offset = Math.Min(offsetHz, 0.40 * rate);
-        var minFrequency = _directSamplingMode == DirectSamplingMode.Off
-            ? TunerMinFrequencyHz
-            : DirectSamplingMinFrequencyHz;
-        var plus = requestedVfo + offset;
-        var minus = requestedVfo - offset;
-        if (plus <= MaxFrequencyHz && plus >= minFrequency)
-        {
-            return (uint)Math.Round(plus);
-        }
+        var baseHardware = !upconverterEnabled
+            ? requestedVfo
+            : UpconverterPolicy.ToHardwareFrequencyHz(requestedVfo, upconverterLoHz, upconverterMode);
+        var minHardware = !upconverterEnabled && _directSamplingMode != DirectSamplingMode.Off
+            ? DirectSamplingMinFrequencyHz
+            : TunerMinFrequencyHz;
 
-        if (minus >= minFrequency && minus <= MaxFrequencyHz)
-        {
-            return (uint)Math.Round(minus);
-        }
+        var plus = baseHardware + offset;
+        var minus = baseHardware - offset;
+        var chosen = plus <= MaxFrequencyHz && plus >= minHardware
+            ? plus
+            : minus >= minHardware && minus <= MaxFrequencyHz
+                ? minus
+                : baseHardware;
 
-        return requestedVfo;
+        if (!upconverterEnabled) return (uint)Math.Round(chosen);
+        var virtualCenter = UpconverterPolicy.FromHardwareFrequencyHz(chosen, upconverterLoHz, upconverterMode);
+        return (uint)Math.Round(Math.Max(0.0, virtualCenter));
     }
 }

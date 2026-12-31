@@ -223,7 +223,9 @@ public sealed class Demodulator
         out bool stereoLocked,
         bool swapIq = false,
         bool fmStereoEnabled = true,
-        DcOffsetCorrection dcOffset = default)
+        DcOffsetCorrection dcOffset = default,
+        IqImbalanceCorrection iqImbalance = default,
+        bool invertSpectrum = false)
     {
         var samples = rawIq.Length / 2;
         if (samples == 0)
@@ -245,6 +247,9 @@ public sealed class Demodulator
 
         var manualI = (float)dcOffset.IOffset;
         var manualQ = (float)dcOffset.QOffset;
+        var correctIq = iqImbalance.Active;
+        var qGain = iqImbalance.QGain;
+        var cross = iqImbalance.Cross;
         if (swapIq)
         {
             for (var n = 0; n < samples; n++)
@@ -254,6 +259,8 @@ public sealed class Demodulator
                 var s = SinTable[idx];
                 var i = (rawIq[n * 2 + 1] - 127.5f - manualQ) * scale;
                 var q = (rawIq[n * 2] - 127.5f - manualI) * scale;
+                if (correctIq) q = q * qGain - i * cross;
+                if (invertSpectrum) q = -q;
                 _mixI[n] = i * c + q * s;
                 _mixQ[n] = q * c - i * s;
                 phase += phaseStep;
@@ -268,6 +275,8 @@ public sealed class Demodulator
                 var s = SinTable[idx];
                 var i = (rawIq[n * 2] - 127.5f - manualI) * scale;
                 var q = (rawIq[n * 2 + 1] - 127.5f - manualQ) * scale;
+                if (correctIq) q = q * qGain - i * cross;
+                if (invertSpectrum) q = -q;
                 _mixI[n] = i * c + q * s;
                 _mixQ[n] = q * c - i * s;
                 phase += phaseStep;

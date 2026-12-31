@@ -63,20 +63,35 @@ public class SettingsTests
                 Ppm = 12,
                 GainAuto = false,
                 GainTenthDb = 197,
+                GainStageTable = "{\"LNA\":120,\"Mixer\":45}",
+                RtlUsbBufferCount = 32,
+                RtlUsbBufferSizeKb = 512,
+                TunerFilterBandwidth = TunerFilterBandwidthMode.Wide,
                 RtlAgc = true,
+                RtlAgcThreshold = 42,
+                RtlAgcAttack = 9,
+                RtlAgcDecay = 27,
                 DirectSampling = DirectSamplingMode.Q,
                 DeviceOpenRetries = 5,
                 DeviceOpenTimeoutMs = 3500,
                 ClockSource = "external",
+                TimeSource = "PPS",
                 OffsetTuningEnabled = true,
                 OffsetTuningHz = 750_000,
+                UpconverterEnabled = true,
+                UpconverterLoHz = 100_000_000,
+                UpconverterMode = UpconverterMode.Difference,
                 DcOffsetMode = DcOffsetMode.Manual,
                 DcOffsetManualI = 2.5,
                 DcOffsetManualQ = -1.5,
+                IqImbalanceEnabled = true,
+                IqImbalanceAmplitudeDb = 1.25,
+                IqImbalancePhaseDeg = -4.5,
                 BiasTee = true,
                 SelectedManufacturer = "Airspy",
                 SelectedModelId = "airspy-r2",
                 SwapIq = true,
+                SwapIqProfiles = "{\"rtl-r820t|serial:00000001\":true}",
                 FmStereoEnabled = false,
                 FmDeEmphasis = FmDeEmphasisMode.Us75,
                 FmPilotLockThresholdPercent = 2.5,
@@ -189,7 +204,15 @@ public class SettingsTests
             Assert.Equal(settings.DcOffsetMode, loaded.DcOffsetMode);
             Assert.Equal(settings.DcOffsetManualI, loaded.DcOffsetManualI);
             Assert.Equal(settings.DcOffsetManualQ, loaded.DcOffsetManualQ);
+            Assert.Equal(settings.IqImbalanceEnabled, loaded.IqImbalanceEnabled);
+            Assert.Equal(settings.IqImbalanceAmplitudeDb, loaded.IqImbalanceAmplitudeDb);
+            Assert.Equal(settings.IqImbalancePhaseDeg, loaded.IqImbalancePhaseDeg);
             Assert.Equal(settings.ClockSource, loaded.ClockSource);
+            Assert.Equal(settings.TimeSource, loaded.TimeSource);
+            Assert.Equal(settings.RtlAgc, loaded.RtlAgc);
+            Assert.Equal(settings.RtlAgcThreshold, loaded.RtlAgcThreshold);
+            Assert.Equal(settings.RtlAgcAttack, loaded.RtlAgcAttack);
+            Assert.Equal(settings.RtlAgcDecay, loaded.RtlAgcDecay);
             Assert.Equal(settings.FmDeEmphasis, loaded.FmDeEmphasis);
             Assert.Equal(settings.FmPilotLockThresholdPercent, loaded.FmPilotLockThresholdPercent);
             Assert.Equal(settings.FmStereoBlendPercent, loaded.FmStereoBlendPercent);
@@ -224,6 +247,14 @@ public class SettingsTests
             Assert.Equal(settings.RightPanelWidth, loaded.RightPanelWidth);
             Assert.Equal(settings.PanelLayoutPresets, loaded.PanelLayoutPresets);
             Assert.Equal(settings.SignalMeterOffsetDb, loaded.SignalMeterOffsetDb);
+            Assert.Equal(settings.GainStageTable, loaded.GainStageTable);
+            Assert.Equal(settings.SwapIqProfiles, loaded.SwapIqProfiles);
+            Assert.Equal(settings.RtlUsbBufferCount, loaded.RtlUsbBufferCount);
+            Assert.Equal(settings.RtlUsbBufferSizeKb, loaded.RtlUsbBufferSizeKb);
+            Assert.Equal(settings.TunerFilterBandwidth, loaded.TunerFilterBandwidth);
+            Assert.Equal(settings.UpconverterEnabled, loaded.UpconverterEnabled);
+            Assert.Equal(settings.UpconverterLoHz, loaded.UpconverterLoHz);
+            Assert.Equal(settings.UpconverterMode, loaded.UpconverterMode);
             Assert.Equal(settings.GainCalibrationTable, loaded.GainCalibrationTable);
             Assert.Equal(settings.AlwaysOnTop, loaded.AlwaysOnTop);
             Assert.Equal(settings.MiniMode, loaded.MiniMode);

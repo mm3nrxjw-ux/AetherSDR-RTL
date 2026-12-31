@@ -101,20 +101,35 @@ public sealed class AppSettings
     public int Ppm { get; set; }
     public bool GainAuto { get; set; } = true;
     public int GainTenthDb { get; set; } = 300;
+    public string GainStageTable { get; set; } = string.Empty;
     public bool RtlAgc { get; set; }
+    public int RtlAgcThreshold { get; set; } = RtlAgcTuningPolicy.DefaultThreshold;
+    public int RtlAgcAttack { get; set; } = RtlAgcTuningPolicy.DefaultAttack;
+    public int RtlAgcDecay { get; set; } = RtlAgcTuningPolicy.DefaultDecay;
+    public int RtlUsbBufferCount { get; set; } = RtlUsbBufferPolicy.DefaultBufferCount;
+    public int RtlUsbBufferSizeKb { get; set; } = RtlUsbBufferPolicy.DefaultBufferSizeKb;
+    public TunerFilterBandwidthMode TunerFilterBandwidth { get; set; } = TunerFilterBandwidthMode.Auto;
     public DirectSamplingMode DirectSampling { get; set; } = DirectSamplingMode.Off;
     public int DeviceOpenRetries { get; set; } = DeviceOpenPolicy.DefaultRetries;
     public int DeviceOpenTimeoutMs { get; set; } = DeviceOpenPolicy.DefaultTimeoutMs;
     public string ClockSource { get; set; } = "Internal";
+    public string TimeSource { get; set; } = "Internal";
     public bool OffsetTuningEnabled { get; set; }
     public double OffsetTuningHz { get; set; } = 500_000.0;
+    public bool UpconverterEnabled { get; set; }
+    public double UpconverterLoHz { get; set; } = UpconverterPolicy.DefaultLoHz;
+    public UpconverterMode UpconverterMode { get; set; } = UpconverterMode.Sum;
     public DcOffsetMode DcOffsetMode { get; set; } = DcOffsetMode.Off;
     public double DcOffsetManualI { get; set; }
     public double DcOffsetManualQ { get; set; }
+    public bool IqImbalanceEnabled { get; set; }
+    public double IqImbalanceAmplitudeDb { get; set; }
+    public double IqImbalancePhaseDeg { get; set; }
     public bool BiasTee { get; set; }
     public string SelectedManufacturer { get; set; } = SdrReceiverCatalog.Default.Manufacturer;
     public string SelectedModelId { get; set; } = SdrReceiverCatalog.Default.Id;
     public bool SwapIq { get; set; }
+    public string SwapIqProfiles { get; set; } = string.Empty;
     public bool FmStereoEnabled { get; set; } = true;
     public FmDeEmphasisMode FmDeEmphasis { get; set; } = FmDeEmphasisMode.Us50;
     public double FmPilotLockThresholdPercent { get; set; } = FmStereoPolicy.DefaultPilotLockThresholdPercent;

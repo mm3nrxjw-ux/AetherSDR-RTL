@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using AetherSdr.Core.Native;
+using AetherSdr.Core.Settings;
 
 namespace AetherSdr.Core.Receivers;
 
@@ -22,6 +23,14 @@ public sealed class SoapySdrReceiver : ISdrReceiver
     private string _streamFormat = "CS8";
     private int _bytesPerSample = 2;
     private int _actualGainTenthDb;
+    private bool _gainAuto = true;
+    private List<GainStage> _gainStages = new();
+    private readonly object _sensorLock = new();
+    private List<string> _globalSensorNames = new();
+    private List<string> _channelSensorNames = new();
+    private IReadOnlyList<SdrSensor> _sensors = Array.Empty<SdrSensor>();
+    private long _sensorsTicks;
+    private bool _sensorsInitialized;
 
     public SoapySdrReceiver(string driverKey, string modelName)
     {
@@ -35,9 +44,33 @@ public sealed class SoapySdrReceiver : ISdrReceiver
 
     public int[] TunerGainsTenthDb { get; private set; } = Array.Empty<int>();
 
+    public bool GainStagesSupported => _gainStages.Count > 0;
+
+    public IReadOnlyList<GainStage> GainStages => _gainStages;
+
+    public bool UsbTransferSupported => false;
+
+    public int UsbBufferCount => 0;
+
+    public int UsbBufferSizeKb => 0;
+
+    public bool TunerFilterBandwidthSupported => false;
+
+    public TunerFilterBandwidthMode TunerFilterBandwidth => TunerFilterBandwidthMode.Auto;
+
+    public bool UpconverterSupported => false;
+
+    public bool UpconverterEnabled => false;
+
+    public double UpconverterLoHz => UpconverterPolicy.DefaultLoHz;
+
+    public UpconverterMode UpconverterMode => UpconverterMode.Sum;
+
     public bool BiasTeeSupported { get; private set; }
 
     public bool RtlAgcSupported { get; private set; }
+
+    public bool RtlAgcTuningSupported => false;
 
     public bool DirectSamplingSupported => false;
 
@@ -47,11 +80,46 @@ public sealed class SoapySdrReceiver : ISdrReceiver
 
     public string ClockSource { get; private set; } = "Internal";
 
+    public bool TimeSourceSupported { get; private set; }
+
+    public IReadOnlyList<string> TimeSources { get; private set; } = Array.Empty<string>();
+
+    public string TimeSource { get; private set; } = "Internal";
+
+    public IReadOnlyList<SdrSensor> ReadSensors()
+    {
+        if (_device == IntPtr.Zero) return Array.Empty<SdrSensor>();
+        lock (_sensorLock)
+        {
+            var now = Environment.TickCount64;
+            if (_sensorsInitialized && now - _sensorsTicks < SensorPolicy.MinRefreshIntervalMs)
+            {
+                return _sensors;
+            }
+
+            var readings = new List<SdrSensor>(_globalSensorNames.Count + _channelSensorNames.Count);
+            foreach (var name in _globalSensorNames)
+            {
+                readings.Add(new SdrSensor(name, SoapySdrNative.ReadSensor(_device, name)));
+            }
+            foreach (var name in _channelSensorNames)
+            {
+                readings.Add(new SdrSensor(name, SoapySdrNative.ReadChannelSensor(_device, RxDirection, 0, name), 0));
+            }
+            _sensors = readings;
+            _sensorsTicks = now;
+            _sensorsInitialized = true;
+            return _sensors;
+        }
+    }
+
     public uint ActualSampleRate { get; private set; }
 
     public bool SampleRateFallback { get; private set; }
 
     public uint ActualCenterFrequency { get; private set; }
+
+    public uint ActualHardwareCenterFrequency => ActualCenterFrequency;
 
     public int ActualGainTenthDb => _actualGainTenthDb;
 
@@ -90,6 +158,12 @@ public sealed class SoapySdrReceiver : ISdrReceiver
         {
             TunerName = string.IsNullOrWhiteSpace(options.ModelName) ? "SoapySDR" : options.ModelName;
 
+            _globalSensorNames = SoapySdrNative.GetSensorNames(_device).ToList();
+            _channelSensorNames = SoapySdrNative.GetChannelSensorNames(_device, RxDirection, 0).ToList();
+            _sensorsInitialized = false;
+            _sensors = Array.Empty<SdrSensor>();
+            ReadSensors();
+
             ClockSources = SoapySdrNative.GetClockSources(_device);
             ClockSourceSupported = ClockSources.Count > 0;
             var currentClock = SoapySdrNative.GetClockSource(_device);
@@ -103,6 +177,22 @@ public sealed class SoapySdrReceiver : ISdrReceiver
             }
 
             ClockSource = string.IsNullOrWhiteSpace(currentClock) ? resolvedClock : currentClock;
+
+            TimeSources = SoapySdrNative.GetTimeSources(_device);
+            TimeSourceSupported = TimeSources.Count > 0;
+            var currentTime = SoapySdrNative.GetTimeSource(_device);
+            var resolvedTime = TimeSourcePolicy.Resolve(TimeSources, options.TimeSource, currentTime);
+            if (TimeSourceSupported &&
+                !string.IsNullOrWhiteSpace(resolvedTime) &&
+                !resolvedTime.Equals(currentTime, StringComparison.OrdinalIgnoreCase) &&
+                SoapySdrNative.SetTimeSource(_device, resolvedTime) == 0)
+            {
+                currentTime = SoapySdrNative.GetTimeSource(_device);
+            }
+
+            TimeSource = string.IsNullOrWhiteSpace(currentTime)
+                ? (string.IsNullOrWhiteSpace(resolvedTime) ? "Internal" : resolvedTime)
+                : currentTime;
 
             var appliedRate = options.SampleRate;
             var rc = SoapySdrNative.SoapySDRDevice_setSampleRate(_device, RxDirection, appliedRate);
@@ -139,6 +229,7 @@ public sealed class SoapySdrReceiver : ISdrReceiver
                 requestedGain = TunerGainsTenthDb.OrderBy(g => Math.Abs(g - requestedGain)).First();
             }
 
+            _gainAuto = options.GainAuto;
             SoapySdrNative.SoapySDRDevice_setGainMode(_device, RxDirection, 0, options.GainAuto ? (byte)1 : (byte)0);
             if (!options.GainAuto)
             {
@@ -150,10 +241,16 @@ public sealed class SoapySdrReceiver : ISdrReceiver
                 }
             }
 
-            var actualGain = SoapySdrNative.SoapySDRDevice_getGain(_device, RxDirection, 0);
-            _actualGainTenthDb = double.IsFinite(actualGain) && actualGain > 0
-                ? (int)Math.Round(actualGain * 10.0)
-                : requestedGain;
+            RefreshOverallGain(requestedGain);
+            _gainStages = BuildGainStages();
+            if (!options.GainAuto)
+            {
+                ApplySavedGainStages(options.GainStages);
+            }
+            else
+            {
+                RefreshGainStages();
+            }
 
             try
             {
@@ -295,16 +392,42 @@ public sealed class SoapySdrReceiver : ISdrReceiver
     public void SetGain(bool auto, int gainTenthDb)
     {
         if (_device == IntPtr.Zero) return;
+        _gainAuto = auto;
         SoapySdrNative.SoapySDRDevice_setGainMode(_device, RxDirection, 0, auto ? (byte)1 : (byte)0);
         if (!auto)
         {
             SoapySdrNative.SoapySDRDevice_setGain(_device, RxDirection, 0, gainTenthDb / 10.0);
         }
 
-        var actualGain = SoapySdrNative.SoapySDRDevice_getGain(_device, RxDirection, 0);
-        _actualGainTenthDb = double.IsFinite(actualGain) && actualGain > 0
-            ? (int)Math.Round(actualGain * 10.0)
-            : gainTenthDb;
+        RefreshOverallGain(gainTenthDb);
+        RefreshGainStages();
+    }
+
+    public bool SetTunerFilterBandwidth(TunerFilterBandwidthMode mode) => false;
+
+    public bool SetUpconverter(bool enabled, double loHz, UpconverterMode mode = UpconverterMode.Sum) => false;
+
+    public bool SetGainStage(string name, int tenthDb)
+    {
+        if (_device == IntPtr.Zero || _gainAuto) return false;
+        var normalized = GainStagePolicy.NormalizeName(name);
+        var index = _gainStages.FindIndex(stage => stage.Name.Equals(normalized, StringComparison.OrdinalIgnoreCase));
+        if (index < 0) return false;
+
+        var stage = _gainStages[index];
+        var target = GainStagePolicy.QuantizeTenthDb(tenthDb, stage.MinTenthDb, stage.MaxTenthDb, stage.StepTenthDb);
+        if (SoapySdrNative.SetGainElement(_device, RxDirection, 0, stage.Name, target / 10.0) != 0)
+        {
+            return false;
+        }
+
+        var actual = SoapySdrNative.GetGainElement(_device, RxDirection, 0, stage.Name);
+        var actualTenth = double.IsFinite(actual)
+            ? GainStagePolicy.QuantizeTenthDb(GainStagePolicy.ToTenthDb(actual), stage.MinTenthDb, stage.MaxTenthDb, stage.StepTenthDb)
+            : target;
+        _gainStages[index] = stage with { TenthDb = actualTenth };
+        RefreshOverallGain(_actualGainTenthDb);
+        return true;
     }
 
     public void SetPpm(int ppm)
@@ -326,6 +449,10 @@ public sealed class SoapySdrReceiver : ISdrReceiver
         TryWriteSetting("rtlagc", enabled ? "true" : "false");
     }
 
+    public void SetRtlAgcTuning(int threshold, int attack, int decay)
+    {
+    }
+
     public bool SetBiasTee(bool enabled)
     {
         if (_device == IntPtr.Zero || !BiasTeeSupported) return false;
@@ -340,6 +467,15 @@ public sealed class SoapySdrReceiver : ISdrReceiver
         if (SoapySdrNative.SetClockSource(_device, source) != 0) return false;
         var actual = SoapySdrNative.GetClockSource(_device);
         ClockSource = string.IsNullOrWhiteSpace(actual) ? source : actual;
+        return true;
+    }
+
+    public bool SetTimeSource(string source)
+    {
+        if (_device == IntPtr.Zero || string.IsNullOrWhiteSpace(source)) return false;
+        if (SoapySdrNative.SetTimeSource(_device, source) != 0) return false;
+        var actual = SoapySdrNative.GetTimeSource(_device);
+        TimeSource = string.IsNullOrWhiteSpace(actual) ? source : actual;
         return true;
     }
 
@@ -464,6 +600,69 @@ public sealed class SoapySdrReceiver : ISdrReceiver
         {
             return false;
         }
+    }
+
+    private List<GainStage> BuildGainStages()
+    {
+        var result = new List<GainStage>();
+        var names = SoapySdrNative.GetGainNames(_device, RxDirection, 0);
+        foreach (var name in names)
+        {
+            var normalized = GainStagePolicy.NormalizeName(name);
+            if (normalized.Length == 0) continue;
+            var range = SoapySdrNative.GetGainElementRange(_device, RxDirection, 0, normalized);
+            var current = SoapySdrNative.GetGainElement(_device, RxDirection, 0, normalized);
+            if (GainStagePolicy.TryCreate(normalized, current, range.minimum, range.maximum, range.step, out var stage))
+            {
+                result.Add(stage);
+            }
+        }
+
+        return result;
+    }
+
+    private void ApplySavedGainStages(IReadOnlyDictionary<string, int>? saved)
+    {
+        if (saved == null || saved.Count == 0 || _gainStages.Count == 0) return;
+        for (var i = 0; i < _gainStages.Count; i++)
+        {
+            var stage = _gainStages[i];
+            if (!GainStageStore.TryGetTenthDb(saved, stage.Name, out var savedTenthDb)) continue;
+            var target = GainStagePolicy.QuantizeTenthDb(savedTenthDb, stage.MinTenthDb, stage.MaxTenthDb, stage.StepTenthDb);
+            if (target == stage.TenthDb) continue;
+            if (SoapySdrNative.SetGainElement(_device, RxDirection, 0, stage.Name, target / 10.0) == 0)
+            {
+                _gainStages[i] = stage with { TenthDb = target };
+            }
+        }
+
+        RefreshOverallGain(_actualGainTenthDb);
+        RefreshGainStages();
+    }
+
+    private void RefreshGainStages()
+    {
+        if (_device == IntPtr.Zero) return;
+        for (var i = 0; i < _gainStages.Count; i++)
+        {
+            var stage = _gainStages[i];
+            var current = SoapySdrNative.GetGainElement(_device, RxDirection, 0, stage.Name);
+            if (!double.IsFinite(current)) continue;
+            var tenthDb = GainStagePolicy.QuantizeTenthDb(
+                GainStagePolicy.ToTenthDb(current),
+                stage.MinTenthDb,
+                stage.MaxTenthDb,
+                stage.StepTenthDb);
+            _gainStages[i] = stage with { TenthDb = tenthDb };
+        }
+    }
+
+    private void RefreshOverallGain(int fallbackTenthDb)
+    {
+        var actualGain = SoapySdrNative.SoapySDRDevice_getGain(_device, RxDirection, 0);
+        _actualGainTenthDb = double.IsFinite(actualGain) && actualGain > 0
+            ? (int)Math.Round(actualGain * 10.0)
+            : fallbackTenthDb;
     }
 
     private static int[] BuildGainSteps(SoapySdrNative.SoapySDRRange range)
