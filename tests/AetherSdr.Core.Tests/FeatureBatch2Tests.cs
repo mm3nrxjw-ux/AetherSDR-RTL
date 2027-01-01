@@ -444,29 +444,29 @@ public class FeatureBatch2Tests
             Assert.Equal(145_500_000, doc.RootElement.GetProperty("state").GetProperty("frequencyHz").GetDouble());
         }
 
-        Assert.True(ControlProtocol.Execute("{\"command\":\"set_mode\",\"mode\":\"NFM\",\"bandwidthHz\":12500}", handler, out ok).Contains("\"ok\":true"));
+        Assert.Contains("\"ok\":true", ControlProtocol.Execute("{\"command\":\"set_mode\",\"mode\":\"NFM\",\"bandwidthHz\":12500}", handler, out ok));
         Assert.Equal(DemodMode.NFM, handler.LastMode);
         Assert.Equal(12500, handler.LastBandwidth);
-        Assert.True(ControlProtocol.Execute("{\"command\":\"set_volume\",\"volume\":40}", handler, out ok).Contains("\"ok\":true"));
+        Assert.Contains("\"ok\":true", ControlProtocol.Execute("{\"command\":\"set_volume\",\"volume\":40}", handler, out ok));
         Assert.Equal(0.4, handler.State.Volume, 3);
-        Assert.True(ControlProtocol.Execute("{\"command\":\"set_mute\",\"muted\":true}", handler, out ok).Contains("\"ok\":true"));
+        Assert.Contains("\"ok\":true", ControlProtocol.Execute("{\"command\":\"set_mute\",\"muted\":true}", handler, out ok));
         Assert.True(handler.State.Muted);
-        Assert.True(ControlProtocol.Execute("{\"command\":\"set_squelch\",\"squelchDb\":-70}", handler, out ok).Contains("\"ok\":true"));
+        Assert.Contains("\"ok\":true", ControlProtocol.Execute("{\"command\":\"set_squelch\",\"squelchDb\":-70}", handler, out ok));
         Assert.Equal(-70, handler.State.SquelchDb);
-        Assert.True(ControlProtocol.Execute("{\"command\":\"set_squelch_mode\",\"mode\":\"CTCSS\",\"ctcssHz\":100}", handler, out ok).Contains("\"ok\":true"));
+        Assert.Contains("\"ok\":true", ControlProtocol.Execute("{\"command\":\"set_squelch_mode\",\"mode\":\"CTCSS\",\"ctcssHz\":100}", handler, out ok));
         Assert.Equal(SquelchMode.Ctcss, handler.LastSquelchMode);
         Assert.Equal(100, handler.LastCtcss);
-        Assert.True(ControlProtocol.Execute("{\"command\":\"set_repeater\",\"shift\":\"+\",\"offsetKhz\":600}", handler, out ok).Contains("\"ok\":true"));
+        Assert.Contains("\"ok\":true", ControlProtocol.Execute("{\"command\":\"set_repeater\",\"shift\":\"+\",\"offsetKhz\":600}", handler, out ok));
         Assert.Equal(RepeaterShiftMode.Plus, handler.LastRepeaterMode);
         Assert.Equal(600_000, handler.LastRepeaterOffset);
-        Assert.True(ControlProtocol.Execute("{\"command\":\"stop\"}", handler, out ok).Contains("\"ok\":true"));
+        Assert.Contains("\"ok\":true", ControlProtocol.Execute("{\"command\":\"stop\"}", handler, out ok));
         Assert.False(handler.State.Running);
-        Assert.True(ControlProtocol.Execute("{\"command\":\"start\"}", handler, out ok).Contains("\"ok\":true"));
+        Assert.Contains("\"ok\":true", ControlProtocol.Execute("{\"command\":\"start\"}", handler, out ok));
         Assert.True(handler.State.Running);
-        Assert.True(ControlProtocol.Execute("{\"command\":\"get_state\"}", handler, out ok).Contains("\"ok\":true"));
-        Assert.False(ControlProtocol.Execute("{\"command\":\"bogus\"}", handler, out ok).Contains("\"ok\":true"));
+        Assert.Contains("\"ok\":true", ControlProtocol.Execute("{\"command\":\"get_state\"}", handler, out ok));
+        Assert.DoesNotContain("\"ok\":true", ControlProtocol.Execute("{\"command\":\"bogus\"}", handler, out ok));
         Assert.False(ok);
-        Assert.False(ControlProtocol.Execute("not json", handler, out ok).Contains("\"ok\":true"));
+        Assert.DoesNotContain("\"ok\":true", ControlProtocol.Execute("not json", handler, out ok));
         Assert.False(ok);
     }
 

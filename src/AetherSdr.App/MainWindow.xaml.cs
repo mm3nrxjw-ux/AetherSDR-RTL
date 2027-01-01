@@ -1572,6 +1572,8 @@ public partial class MainWindow : Window
 
     private void LogsButton_Click(object sender, RoutedEventArgs e) => OpenLoggingDialog();
 
+    private void AboutButton_Click(object sender, RoutedEventArgs e) => AboutDialog.Show(this);
+
     private void LoggingDialogMenuItem_Click(object sender, RoutedEventArgs e) => OpenLoggingDialog();
 
     private void OpenLoggingDialog()

@@ -1,0 +1,71 @@
+<Window x:Class="AetherSdr.App.Dialogs.AboutDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="About AETHERSDR-RTL"
+        Width="480"
+        SizeToContent="Height"
+        ResizeMode="NoResize"
+        WindowStartupLocation="CenterScreen"
+        ShowInTaskbar="False"
+        Icon="pack://application:,,,/Assets/aether.ico"
+        Background="{DynamicResource PanelBrush}"
+        Foreground="{DynamicResource TextBrush}"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
+        AutomationProperties.AutomationId="AboutDialog">
+    <Border Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" Padding="24">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+
+            <StackPanel Grid.Row="0" HorizontalAlignment="Center" Margin="0,0,0,14">
+                <Image Source="pack://application:,,,/Assets/aether-256.png" Width="96" Height="96" Stretch="Uniform" HorizontalAlignment="Center" AutomationProperties.Name="AetherSDR logo"/>
+                <TextBlock Text="AETHERSDR-RTL" FontSize="22" FontWeight="Bold" Foreground="{DynamicResource TextBrush}" HorizontalAlignment="Center" Margin="0,8,0,0" AutomationProperties.AutomationId="AboutTitle"/>
+            </StackPanel>
+
+            <Border Grid.Row="1" Background="{DynamicResource DisplayControlsBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="9" Padding="14,10" Margin="0,0,0,14">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="130"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <TextBlock Grid.Row="0" Grid.Column="0" Text="VERSION" Style="{StaticResource FieldLabel}" VerticalAlignment="Center" Margin="0,0,0,5"/>
+                    <TextBlock x:Name="AboutVersionText" Grid.Row="0" Grid.Column="1" Text="1.4.10b" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" Margin="0,0,0,5" AutomationProperties.AutomationId="AboutVersionText"/>
+                    <TextBlock Grid.Row="1" Grid.Column="0" Text="BUILD" Style="{StaticResource FieldLabel}" VerticalAlignment="Center" Margin="0,0,0,5"/>
+                    <TextBlock x:Name="AboutBuildText" Grid.Row="1" Grid.Column="1" Text="1.4.10.0" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" Margin="0,0,0,5" AutomationProperties.AutomationId="AboutBuildText"/>
+                    <TextBlock Grid.Row="2" Grid.Column="0" Text="BUILD DATE" Style="{StaticResource FieldLabel}" VerticalAlignment="Center" Margin="0,0,0,5"/>
+                    <TextBlock x:Name="AboutBuildDateText" Grid.Row="2" Grid.Column="1" Text="2027-01-01" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" Margin="0,0,0,5" AutomationProperties.AutomationId="AboutBuildDateText"/>
+                    <TextBlock Grid.Row="3" Grid.Column="0" Text="LOCAL USER" Style="{StaticResource FieldLabel}" VerticalAlignment="Center" Margin="0,0,0,5"/>
+                    <TextBlock x:Name="AboutUserText" Grid.Row="3" Grid.Column="1" Text="User" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" Margin="0,0,0,5" AutomationProperties.AutomationId="AboutUserText"/>
+                    <TextBlock Grid.Row="4" Grid.Column="0" Text="OPERATING SYSTEM" Style="{StaticResource FieldLabel}" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="AboutOsText" Grid.Row="4" Grid.Column="1" Text="Windows" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}" TextWrapping="Wrap" VerticalAlignment="Center" AutomationProperties.AutomationId="AboutOsText"/>
+                </Grid>
+            </Border>
+
+            <Border Grid.Row="2" Background="{DynamicResource AccentDimBrush}" BorderBrush="{DynamicResource BadgeBorderBrush}" BorderThickness="1" CornerRadius="9" Padding="14,10" Margin="0,0,0,12">
+                <TextBlock Text="AETHERSDR-RTL is Freeware bought to you by M3NRX - Jason" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}" TextWrapping="Wrap" TextAlignment="Center" AutomationProperties.AutomationId="AboutFreewareText"/>
+            </Border>
+
+            <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,0,0,14">
+                <TextBlock Text="GitHub: " FontSize="12" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"/>
+                <TextBlock FontSize="12" VerticalAlignment="Center">
+                    <Hyperlink x:Name="AboutGithubLink" NavigateUri="https://github.com/mm3nrxjw-ux/AetherSDR-RTL" RequestNavigate="GithubLink_RequestNavigate" Foreground="{DynamicResource AccentBrush}" AutomationProperties.AutomationId="AboutGithubLink" AutomationProperties.Name="AETHERSDR-RTL on GitHub" AutomationProperties.HelpText="https://github.com/mm3nrxjw-ux/AetherSDR-RTL">AETHERSDR-RTL</Hyperlink>
+                </TextBlock>
+            </StackPanel>
+
+            <Button x:Name="CloseButton" Grid.Row="4" Content="Close" Style="{StaticResource PrimaryButton}" Width="96" HorizontalAlignment="Right" Click="CloseButton_Click" IsCancel="True" IsDefault="True" AutomationProperties.AutomationId="AboutCloseButton" AutomationProperties.Name="Close About window"/>
+        </Grid>
+    </Border>
+</Window>

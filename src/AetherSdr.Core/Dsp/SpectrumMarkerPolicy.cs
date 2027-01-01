@@ -46,13 +46,12 @@ public static class SpectrumMarkerPolicy
     public static string FormatMarkerSummary(double? markerAHz, double? markerBHz)
     {
         if (!markerAHz.HasValue && !markerBHz.HasValue) return "Markers: none";
-        if (markerAHz.HasValue && markerBHz.HasValue)
+        if (markerAHz is { } a && markerBHz is { } b)
         {
-            return $"A {FormatFrequency(markerAHz.Value)} · B {FormatFrequency(markerBHz.Value)} · {FormatDelta(markerAHz.Value, markerBHz.Value)}";
+            return $"A {FormatFrequency(a)} · B {FormatFrequency(b)} · {FormatDelta(a, b)}";
         }
 
-        return markerAHz.HasValue
-            ? $"A {FormatFrequency(markerAHz.Value)}"
-            : $"B {FormatFrequency(markerBHz.Value)}";
+        if (markerAHz is { } onlyA) return $"A {FormatFrequency(onlyA)}";
+        return markerBHz is { } onlyB ? $"B {FormatFrequency(onlyB)}" : "Markers: none";
     }
 }
