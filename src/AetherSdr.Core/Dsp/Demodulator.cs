@@ -69,8 +69,14 @@ public sealed class Demodulator
     private readonly BiquadCascade? _audioHighPass;
     private readonly LinearResampler _resamplerL;
     private readonly LinearResampler? _resamplerR;
+    private readonly AmDetectorMode _amDetector;
+    private readonly HilbertTransform? _amHilbert;
+    private readonly float[]? _amInPhaseDelay;
+    private int _amInPhaseDelayPosition;
 
     private uint _ncoPhase;
+    private double _amPllPhase;
+    private double _amPllFrequency;
     private double _ssbPhase;
     private double _previousI;
     private double _previousQ;
@@ -85,10 +91,12 @@ public sealed class Demodulator
         FmDeEmphasisMode fmDeEmphasis = FmDeEmphasisMode.Us50,
         double cwPitchHz = CwPolicy.DefaultPitchHz,
         double? ssbLowCutHz = null,
-        double? ssbHighCutHz = null)
+        double? ssbHighCutHz = null,
+        AmDetectorMode amDetector = AmDetectorMode.Envelope)
     {
         _sampleRate = sampleRate;
         _mode = mode;
+        _amDetector = mode == DemodMode.AM ? amDetector : AmDetectorMode.Envelope;
         _cwPitchHz = CwPolicy.NormalizePitchHz(cwPitchHz);
         _cwBandwidthHz = CwPolicy.NormalizeBandwidthHz(bandwidthHz);
         _ssbPassband = mode is DemodMode.USB or DemodMode.LSB && ssbLowCutHz.HasValue && ssbHighCutHz.HasValue;
@@ -138,6 +146,11 @@ public sealed class Demodulator
             {
                 var channelCutoff = Math.Max(1000.0, bandwidthHz * 0.5);
                 _channelFilter = new ComplexFir(FirDesign.LowPass(channelCutoff, _rate2, 129));
+                if (_amDetector != AmDetectorMode.Envelope)
+                {
+                    _amHilbert = new HilbertTransform(129);
+                    _amInPhaseDelay = new float[_amHilbert.DelaySamples];
+                }
             }
             else if (mode == DemodMode.CW)
             {
@@ -446,12 +459,53 @@ public sealed class Demodulator
             }
             case DemodMode.AM:
             {
-                for (var n = 0; n < count; n++)
+                if (_amDetector == AmDetectorMode.Envelope)
                 {
-                    var i = _channelI[n];
-                    var q = _channelQ[n];
-                    var envelope = MathF.Sqrt(i * i + q * q);
-                    _demodMono[n] = _audioLowPass!.Process(_audioHighPass!.Process(envelope));
+                    for (var n = 0; n < count; n++)
+                    {
+                        var i = _channelI[n];
+                        var q = _channelQ[n];
+                        var envelope = MathF.Sqrt(i * i + q * q);
+                        _demodMono[n] = _audioLowPass!.Process(_audioHighPass!.Process(envelope));
+                    }
+                }
+                else
+                {
+                    var pllPhase = _amPllPhase;
+                    var pllFrequency = _amPllFrequency;
+                    for (var n = 0; n < count; n++)
+                    {
+                        var i = _channelI[n];
+                        var q = _channelQ[n];
+                        var c = Math.Cos(pllPhase);
+                        var s = Math.Sin(pllPhase);
+                        var inPhase = (float)(i * c + q * s);
+                        var quad = (float)(q * c - i * s);
+                        if (Math.Abs(inPhase) > 0.01f)
+                        {
+                            var error = Math.Atan2(quad, inPhase);
+                            pllFrequency = Math.Clamp(pllFrequency + 0.0008 * error, -0.25, 0.25);
+                            pllPhase += pllFrequency + 0.018 * error;
+                            if (pllPhase >= TwoPi) pllPhase -= TwoPi;
+                            else if (pllPhase < 0.0) pllPhase += TwoPi;
+                        }
+
+                        var hilbert = _amHilbert!.Process(quad, out _);
+                        var delayedInPhase = _amInPhaseDelay![_amInPhaseDelayPosition];
+                        _amInPhaseDelay[_amInPhaseDelayPosition] = inPhase;
+                        _amInPhaseDelayPosition++;
+                        if (_amInPhaseDelayPosition >= _amInPhaseDelay.Length) _amInPhaseDelayPosition = 0;
+                        var audio = _amDetector switch
+                        {
+                            AmDetectorMode.SynchronousUpper => 0.5f * (delayedInPhase - hilbert),
+                            AmDetectorMode.SynchronousLower => 0.5f * (delayedInPhase + hilbert),
+                            _ => delayedInPhase,
+                        };
+                        _demodMono[n] = _audioLowPass!.Process(_audioHighPass!.Process(audio));
+                    }
+
+                    _amPllPhase = pllPhase;
+                    _amPllFrequency = pllFrequency;
                 }
 
                 break;

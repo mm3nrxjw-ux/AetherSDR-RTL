@@ -85,6 +85,7 @@ public sealed class SdrDisplay : FrameworkElement
     private double _waterfallGamma = SpectrumDisplayPolicy.DefaultGamma;
     private double _waterfallRowsPerSecond = SpectrumDisplayPolicy.DefaultRowsPerSecond;
     private int _waterfallHistoryRows = SpectrumDisplayPolicy.DefaultHistoryRows;
+    private bool _waterfallTimeAxisEnabled = true;
     private long _lastWaterfallPushTicks;
     private long _lastTraceTicks;
     private SpectrumTraceMode _traceMode = SpectrumTraceMode.Live;
@@ -383,6 +384,13 @@ public sealed class SdrDisplay : FrameworkElement
         }
     }
 
+    public void SetWaterfallTimeAxis(bool enabled)
+    {
+        if (_waterfallTimeAxisEnabled == enabled) return;
+        _waterfallTimeAxisEnabled = enabled;
+        InvalidateVisual();
+    }
+
     public void SetTraceSettings(SpectrumTraceMode mode, double peakDecayDbPerSecond)
     {
         mode = SpectrumDisplayPolicy.NormalizeTraceMode(mode);
@@ -676,6 +684,25 @@ public sealed class SdrDisplay : FrameworkElement
         dc.DrawRectangle(_waterfallBrush, null, _waterfallRect);
         dc.Pop();
         dc.DrawRectangle(null, _waterfallBorderPen, _waterfallRect);
+        if (_waterfallTimeAxisEnabled) DrawWaterfallTimeAxis(dc);
+    }
+
+    private void DrawWaterfallTimeAxis(DrawingContext dc)
+    {
+        const int divisions = 4;
+        for (var i = 0; i <= divisions; i++)
+        {
+            var fraction = i / (double)divisions;
+            var seconds = SpectrumDisplayPolicy.WaterfallAgeSeconds(fraction, _waterfallHistoryRows, _waterfallRowsPerSecond);
+            var label = MakeText(SpectrumDisplayPolicy.FormatWaterfallAge(seconds), 9.5, _mutedBrush, UiTypeface);
+            var centerY = _waterfallRect.Top + _waterfallRect.Height * fraction;
+            var y = i == 0 ? centerY : i == divisions ? centerY - label.Height : centerY - label.Height / 2.0;
+            dc.DrawText(label, new Point(_waterfallRect.Left - 8 - label.Width, y));
+            if (i > 0 && i < divisions)
+            {
+                dc.DrawLine(_gridPen, new Point(_waterfallRect.Left - 4, centerY), new Point(_waterfallRect.Left, centerY));
+            }
+        }
     }
 
     private void DrawSpectrum(DrawingContext dc)

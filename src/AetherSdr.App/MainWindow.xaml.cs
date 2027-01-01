@@ -127,6 +127,8 @@ public partial class MainWindow : Window
     private double _currentVfo = DefaultFrequency;
     private double _currentBandwidth = 200_000;
     private DemodMode _currentMode = DemodMode.WFM;
+    private AmDetectorMode _amDetector = AmDetectorMode.Envelope;
+    private string _lastDtmfDigits = string.Empty;
     private double _squelch = -100;
     private double _volume = 0.7;
     private bool _muted;
@@ -263,6 +265,13 @@ public partial class MainWindow : Window
     private string _gainCalibrationSummary = string.Empty;
     private string _s9CalibrationSummary = string.Empty;
     private double _lastSignalDbfs = -120.0;
+    private int _toastDurationMs = ToastDurationPolicy.DefaultMs;
+    private bool _waterfallTimeAxisEnabled = true;
+    private StreamWriter? _signalHistoryWriter;
+    private string? _signalHistoryPath;
+    private DateTimeOffset _signalHistoryStartedAt;
+    private DateTimeOffset _nextSignalHistoryWrite = DateTimeOffset.MinValue;
+    private long _signalHistoryRows;
     private bool _autoNoiseFloorEnabled;
     private bool _updatingAutoNoiseFloor;
     private bool _noiseFloorLineEnabled = true;
@@ -438,6 +447,8 @@ public partial class MainWindow : Window
         _bandPresets = BandPlanStore.CreateDefaults();
         _currentBand = _bandPresets[0];
         _currentMode = DemodMode.WFM;
+        _amDetector = AmDetectorMode.Envelope;
+        _lastDtmfDigits = string.Empty;
         _currentBandwidth = 200_000;
         _currentCenter = DefaultFrequency;
         _currentVfo = DefaultFrequency;
@@ -653,6 +664,17 @@ public partial class MainWindow : Window
         TraceThicknessSlider.Value = SpectrumDisplayPolicy.DefaultTraceThickness;
         _noiseFloorLineEnabled = true;
         NoiseFloorLineSwitch.IsChecked = true;
+        _waterfallTimeAxisEnabled = true;
+        WaterfallTimeAxisSwitch.IsChecked = true;
+        WaterfallTimeAxisValue.Text = "On";
+        _toastDurationMs = ToastDurationPolicy.DefaultMs;
+        _toastTimer.Interval = TimeSpan.FromMilliseconds(_toastDurationMs);
+        ToastDurationSlider.Value = _toastDurationMs;
+        ToastDurationValue.Text = ToastDurationPolicy.FormatSummary(_toastDurationMs);
+        DtmfDigitsText.Text = "—";
+        SignalHistoryStatusText.Text = "Not logging";
+        AmDetectorCombo.SelectedIndex = 0;
+        AmDetectorHint.Text = AmDetectorPolicy.FormatSummary(AmDetectorMode.Envelope);
         _zoomPresets = new List<PanadapterZoomPreset>();
         RefreshZoomPresetCombo();
         _autoNoiseFloorEnabled = false;
@@ -986,6 +1008,7 @@ public partial class MainWindow : Window
         _ppmTimer.Stop();
         _toastTimer.Stop();
         _monitorLayoutTimer.Stop();
+        StopSignalHistoryLog();
         DisposeTrayIcon();
         _engine.Dispose();
     }
@@ -3201,6 +3224,9 @@ public partial class MainWindow : Window
             _currentVfo = Math.Clamp(settings.VfoFrequencyHz, MinFrequency, MaxFrequency);
             _currentCenter = _currentVfo;
             _currentMode = settings.Mode;
+            _amDetector = Enum.IsDefined(typeof(AmDetectorMode), settings.AmDetector)
+                ? settings.AmDetector
+                : AmDetectorMode.Envelope;
             var ssbCuts = SsbPassbandPolicy.Normalize(settings.SsbLowCutHz, settings.SsbHighCutHz);
             _ssbLowCutHz = ssbCuts.LowCutHz;
             _ssbHighCutHz = ssbCuts.HighCutHz;
@@ -3605,6 +3631,13 @@ public partial class MainWindow : Window
             WaterfallGammaSlider.Value = SpectrumDisplayPolicy.NormalizeGamma(settings.WaterfallGamma);
             WaterfallSpeedSlider.Value = SpectrumDisplayPolicy.NormalizeRowsPerSecond(settings.WaterfallRowsPerSecond);
             WaterfallHistorySlider.Value = SpectrumDisplayPolicy.NormalizeHistoryRows(settings.WaterfallHistoryRows);
+            _waterfallTimeAxisEnabled = settings.WaterfallTimeAxis;
+            WaterfallTimeAxisSwitch.IsChecked = _waterfallTimeAxisEnabled;
+            WaterfallTimeAxisValue.Text = _waterfallTimeAxisEnabled ? "On" : "Off";
+            _toastDurationMs = ToastDurationPolicy.Normalize(settings.ToastDurationMs);
+            _toastTimer.Interval = TimeSpan.FromMilliseconds(_toastDurationMs);
+            ToastDurationSlider.Value = _toastDurationMs;
+            ToastDurationValue.Text = ToastDurationPolicy.FormatSummary(_toastDurationMs);
             TraceModeCombo.SelectedIndex = TraceModeIndex(SpectrumDisplayPolicy.NormalizeTraceMode(settings.TraceMode));
             PeakDecaySlider.Value = SpectrumDisplayPolicy.NormalizePeakDecay(settings.PeakHoldDecayDbPerSecond);
             SpectrumSmoothingSlider.Value = SpectrumDisplayPolicy.NormalizeSmoothing(settings.SpectrumSmoothing);
@@ -3680,6 +3713,7 @@ public partial class MainWindow : Window
             UpdateSsbPassbandUi();
             UpdateCwUi();
             UpdateFmStereoUi();
+            UpdateAmDetectorUi();
             UpdateAgcSettingsUi();
             _rdsState = RdsState.Empty;
             UpdateRdsUi();
@@ -3824,6 +3858,9 @@ public partial class MainWindow : Window
                 ClockSource = _clockSource,
                 TimeSource = _timeSource,
                 Antenna = _antenna,
+                AmDetector = _amDetector,
+                ToastDurationMs = _toastDurationMs,
+                WaterfallTimeAxis = _waterfallTimeAxisEnabled,
                 OffsetTuningEnabled = _offsetTuningEnabled,
                 OffsetTuningHz = _offsetTuningHz,
                 UpconverterEnabled = _upconverterEnabled,
@@ -4134,6 +4171,7 @@ public partial class MainWindow : Window
             ClockSource = _clockSource,
             TimeSource = _timeSource,
             Antenna = _antenna,
+            AmDetector = _amDetector,
             CompressorEnabled = _compressorEnabled,
             CompressorThresholdDb = _compressorThresholdDb,
             CompressorRatio = _compressorRatio,
@@ -4487,6 +4525,7 @@ public partial class MainWindow : Window
         UpdateRdsUi();
         _cwDecoderWindow?.ClearDecodedText();
         _cwDecoderWindow?.UpdateDecoded(string.Empty, false, false, 0, _cwDecoderEnabled);
+        UpdateDtmfDisplay(string.Empty);
 
         _initializing = true;
         RecordToggle.IsChecked = false;
@@ -4550,6 +4589,8 @@ public partial class MainWindow : Window
         Display.IsLive = _running;
         ScanToggle.IsEnabled = _running && !_iqPlaybackActive;
         RecordToggle.IsEnabled = _running;
+        SignalHistorySwitch.IsEnabled = _running;
+        if (!_running && (_signalHistoryWriter != null || SignalHistorySwitch.IsChecked == true)) StopSignalHistoryLog();
         AutoTuneButton.IsEnabled = _running;
         UpdateAutoModeUi();
         UpdateSensorsUi();
@@ -4859,6 +4900,7 @@ public partial class MainWindow : Window
         }
 
         UpdateSignalDisplay(status.SignalDbfs);
+        UpdateDtmfDisplay(status.DtmfDigits);
         UpdateStereoIndicator(status.StereoLocked);
         if (!ReferenceEquals(_rdsState, status.RdsState))
         {
@@ -5326,6 +5368,34 @@ public partial class MainWindow : Window
         ApplyTuneTo(preset.DefaultHz);
     }
 
+    private void UpdateAmDetectorUi()
+    {
+        if (AmDetectorPanel != null) AmDetectorPanel.Visibility = _currentMode == DemodMode.AM ? Visibility.Visible : Visibility.Collapsed;
+        if (AmDetectorCombo != null)
+        {
+            var index = _amDetector switch
+            {
+                AmDetectorMode.SynchronousBoth => 1,
+                AmDetectorMode.SynchronousUpper => 2,
+                AmDetectorMode.SynchronousLower => 3,
+                _ => 0,
+            };
+            if (AmDetectorCombo.SelectedIndex != index) AmDetectorCombo.SelectedIndex = index;
+        }
+        if (AmDetectorHint != null) AmDetectorHint.Text = AmDetectorPolicy.FormatSummary(_amDetector);
+    }
+
+    private void AmDetectorCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing) return;
+        if (AmDetectorCombo.SelectedItem is not ComboBoxItem { Tag: string tag }) return;
+        if (!Enum.TryParse<AmDetectorMode>(tag, out var mode)) return;
+        _amDetector = mode;
+        _engine.SetAmDetector(mode);
+        UpdateAmDetectorUi();
+        ShowToast($"AM detector: {AmDetectorPolicy.Label(mode)}");
+    }
+
     private void SetModeRadio(DemodMode mode)
     {
         switch (mode)
@@ -5382,6 +5452,7 @@ public partial class MainWindow : Window
         UpdateSsbPassbandUi();
         UpdateCwUi();
         UpdateFmStereoUi();
+        UpdateAmDetectorUi();
     }
 
     private double SetBandwidthUiForMode(DemodMode mode, double? explicitBandwidthHz)
@@ -5440,6 +5511,7 @@ public partial class MainWindow : Window
         UpdateSsbPassbandUi();
         UpdateCwUi();
         UpdateFmStereoUi();
+        UpdateAmDetectorUi();
         ShowToast($"Auto mode: {mode} · {BandwidthValue.Text}");
     }
 
@@ -6076,6 +6148,21 @@ public partial class MainWindow : Window
         SignalSensitivityValue.Text = FormatSignedDb(SignalSensitivitySlider.Value);
     }
 
+    private void DtmfClearButton_Click(object sender, RoutedEventArgs e)
+    {
+        _engine.ClearDtmf();
+        UpdateDtmfDisplay(string.Empty);
+        ShowToast("DTMF digits cleared");
+    }
+
+    private void UpdateDtmfDisplay(string digits)
+    {
+        var normalized = digits ?? string.Empty;
+        if (string.Equals(normalized, _lastDtmfDigits, StringComparison.Ordinal)) return;
+        _lastDtmfDigits = normalized;
+        if (DtmfDigitsText != null) DtmfDigitsText.Text = normalized.Length == 0 ? "—" : normalized;
+    }
+
     private void UpdateSignalDisplay(double dbfs)
     {
         _lastSignalDbfs = dbfs;
@@ -6088,6 +6175,7 @@ public partial class MainWindow : Window
         UpdateGainCalibrationSummary();
         UpdateS9CalibrationSummary();
         UpdateMiniView();
+        LogSignalHistoryIfDue(dbfs);
     }
 
     private BandPreset? GetActiveCalibrationBand() => FindBandPreset(_currentVfo);
@@ -6615,6 +6703,7 @@ public partial class MainWindow : Window
         Display.SetWaterfallSpeed(
             WaterfallSpeedSlider.Value,
             (int)Math.Round(WaterfallHistorySlider.Value));
+        Display.SetWaterfallTimeAxis(_waterfallTimeAxisEnabled);
         Display.SetTraceSettings(GetSelectedTraceMode(), PeakDecaySlider.Value);
     }
 
@@ -6686,6 +6775,23 @@ public partial class MainWindow : Window
         if (_fftSettingsHintText == text) return;
         _fftSettingsHintText = text;
         FftSettingsHint.Text = text;
+    }
+
+    private void ToastDurationSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_initializing) return;
+        _toastDurationMs = ToastDurationPolicy.Normalize((int)Math.Round(ToastDurationSlider.Value));
+        ToastDurationValue.Text = ToastDurationPolicy.FormatSummary(_toastDurationMs);
+        _toastTimer.Interval = TimeSpan.FromMilliseconds(_toastDurationMs);
+    }
+
+    private void WaterfallTimeAxisSwitch_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        _waterfallTimeAxisEnabled = WaterfallTimeAxisSwitch.IsChecked == true;
+        WaterfallTimeAxisValue.Text = _waterfallTimeAxisEnabled ? "On" : "Off";
+        Display.SetWaterfallTimeAxis(_waterfallTimeAxisEnabled);
+        ShowToast(_waterfallTimeAxisEnabled ? "Waterfall time axis enabled" : "Waterfall time axis disabled");
     }
 
     private void ResetDisplayButton_Click(object sender, RoutedEventArgs e)
@@ -7657,6 +7763,145 @@ public partial class MainWindow : Window
         var folder = Path.Combine(documents, "AetherSDR", "Recordings");
         Directory.CreateDirectory(folder);
         return IqRecordingPolicy.BuildUniquePath(folder, DateTime.Now);
+    }
+
+    private void SignalHistorySwitch_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        if (SignalHistorySwitch.IsChecked == true)
+        {
+            if (!_running)
+            {
+                SetSignalHistorySwitch(false);
+                ShowToast("Start the receiver before logging signal history.", error: true);
+                return;
+            }
+
+            try
+            {
+                StartSignalHistoryLog();
+            }
+            catch (Exception ex)
+            {
+                SetSignalHistorySwitch(false);
+                AppLog.Warning("Signal history log could not start", ex);
+                SignalHistoryStatusText.Text = "Not logging";
+                ShowToast($"Could not start signal history log: {ex.Message}", error: true);
+            }
+        }
+        else
+        {
+            StopSignalHistoryLog(showToast: true);
+        }
+    }
+
+    private void SetSignalHistorySwitch(bool enabled)
+    {
+        var wasInitializing = _initializing;
+        _initializing = true;
+        SignalHistorySwitch.IsChecked = enabled;
+        _initializing = wasInitializing;
+    }
+
+    private void StartSignalHistoryLog()
+    {
+        CloseSignalHistoryWriter();
+        var documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        if (string.IsNullOrWhiteSpace(documents)) documents = AppContext.BaseDirectory;
+        var path = SignalHistoryLog.CreateDefaultPath(Path.Combine(documents, "AetherSDR"), DateTimeOffset.Now);
+        var directory = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
+        var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.ReadWrite);
+        var writer = new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        writer.WriteLine(SignalHistoryLog.Header);
+        writer.Flush();
+        _signalHistoryWriter = writer;
+        _signalHistoryPath = path;
+        _signalHistoryStartedAt = DateTimeOffset.Now;
+        _nextSignalHistoryWrite = DateTimeOffset.MinValue;
+        _signalHistoryRows = 0;
+        SignalHistoryStatusText.Text = $"Logging 0 rows · {Path.GetFileName(path)}";
+        ShowToast($"Signal history log: {Path.GetFileName(path)}");
+    }
+
+    private void CloseSignalHistoryWriter()
+    {
+        var writer = _signalHistoryWriter;
+        _signalHistoryWriter = null;
+        if (writer == null) return;
+        try
+        {
+            writer.Flush();
+            writer.Dispose();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warning("Signal history log close failed", ex);
+        }
+    }
+
+    private void StopSignalHistoryLog(bool showToast = false)
+    {
+        var path = _signalHistoryPath;
+        CloseSignalHistoryWriter();
+        _signalHistoryPath = null;
+        SetSignalHistorySwitch(false);
+        if (SignalHistoryStatusText != null)
+        {
+            SignalHistoryStatusText.Text = path != null ? $"Saved {Path.GetFileName(path)} · {_signalHistoryRows} rows" : "Not logging";
+        }
+        if (showToast && path != null) ShowToast($"Signal history saved · {Path.GetFileName(path)}");
+    }
+
+    private void LogSignalHistoryIfDue(double dbfs)
+    {
+        var writer = _signalHistoryWriter;
+        if (writer == null || !_running) return;
+        var now = DateTimeOffset.Now;
+        if (now < _nextSignalHistoryWrite) return;
+        _nextSignalHistoryWrite = now.AddSeconds(1);
+        try
+        {
+            var adjusted = dbfs + GetEffectiveSignalOffsetDb();
+            var row = new SignalHistoryRow(
+                now,
+                Math.Max(0.0, (now - _signalHistoryStartedAt).TotalSeconds),
+                _currentVfo,
+                _currentMode.ToString(),
+                _currentBandwidth,
+                adjusted,
+                SignalScale.FormatSPoints(adjusted, GetEffectiveS9ReferenceDbfs()),
+                adjusted + _signalDbmOffsetDb);
+            writer.WriteLine(SignalHistoryLog.FormatRow(row));
+            writer.Flush();
+            _signalHistoryRows++;
+            if (SignalHistoryStatusText != null)
+            {
+                SignalHistoryStatusText.Text = $"Logging {_signalHistoryRows} rows · {Path.GetFileName(_signalHistoryPath ?? string.Empty)}";
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warning("Signal history logging failed", ex);
+            StopSignalHistoryLog();
+            ShowToast($"Signal history logging stopped: {ex.Message}", error: true);
+        }
+    }
+
+    private void OpenSignalLogsButton_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+            if (string.IsNullOrWhiteSpace(documents)) documents = AppContext.BaseDirectory;
+            var folder = Path.Combine(documents, "AetherSDR", "Logs");
+            Directory.CreateDirectory(folder);
+            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{folder}\"") { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            ShowToast($"Could not open logs folder: {ex.Message}", error: true);
+        }
     }
 
     private void OpenRecordingsButton_Click(object sender, RoutedEventArgs e)

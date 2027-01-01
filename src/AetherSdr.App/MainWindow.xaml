@@ -308,6 +308,33 @@
                                 <Slider x:Name="BandwidthSlider" AutomationProperties.Name="Bandwidth" AutomationProperties.HelpText="Demodulation bandwidth in kHz." Style="{StaticResource DarkSlider}" Minimum="100" Maximum="250" Value="200" SmallChange="1" LargeChange="10" ValueChanged="BandwidthSlider_ValueChanged"/>
                             </StackPanel>
 
+                            <StackPanel x:Name="AmDetectorPanel" Visibility="Collapsed" Margin="0,12,0,0">
+                                <TextBlock Text="AM DETECTOR" Style="{StaticResource FieldLabel}" Margin="0,0,0,3"/>
+                                <ComboBox x:Name="AmDetectorCombo" AutomationProperties.Name="AM detector" AutomationProperties.HelpText="Choose envelope detection or synchronous detection with both, upper, or lower sideband recovery." Style="{StaticResource DarkComboBox}" SelectionChanged="AmDetectorCombo_SelectionChanged">
+                                    <ComboBoxItem Content="Envelope" Tag="Envelope"/>
+                                    <ComboBoxItem Content="Synchronous (both sidebands)" Tag="SynchronousBoth"/>
+                                    <ComboBoxItem Content="Synchronous upper sideband" Tag="SynchronousUpper"/>
+                                    <ComboBoxItem Content="Synchronous lower sideband" Tag="SynchronousLower"/>
+                                </ComboBox>
+                                <TextBlock x:Name="AmDetectorHint" Text="Envelope detector" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                            </StackPanel>
+
+                            <Border x:Name="DtmfPanel" Margin="0,12,0,0" Background="{DynamicResource DisplayControlsBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="9" Padding="8,6">
+                                <StackPanel>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="DTMF" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
+                                        <TextBlock x:Name="DtmfDigitsText" Grid.Column="1" Text="—" Style="{StaticResource ValueLabel}" Margin="10,0,8,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" AutomationProperties.HelpText="Decoded DTMF digits"/>
+                                        <Button x:Name="DtmfClearButton" Grid.Column="2" Content="Clear" Style="{StaticResource SecondaryButton}" Height="24" Padding="8,0" FontSize="10" Click="DtmfClearButton_Click" AutomationProperties.Name="Clear DTMF" AutomationProperties.HelpText="Clear the decoded DTMF digit history."/>
+                                    </Grid>
+                                    <TextBlock x:Name="DtmfHint" Text="Decoded from received audio" Style="{StaticResource MutedText}" FontSize="10" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                                </StackPanel>
+                            </Border>
+
                             <Grid x:Name="FmIfBandwidthPanel" Visibility="Collapsed" Margin="0,10,0,0">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
@@ -880,6 +907,7 @@
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
                             </Grid.RowDefinitions>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="72"/>
@@ -1130,6 +1158,29 @@
                                 <TextBlock x:Name="GpuRenderingValue" Grid.Column="2" Text="On" Style="{StaticResource ValueLabel}" Margin="10,0,0,0" VerticalAlignment="Center"/>
                                 <TextBlock x:Name="GpuRenderingHint" Grid.Column="3" Text="Hardware-accelerated spectrum and waterfall" Style="{StaticResource MutedText}" FontSize="10" Margin="12,0,0,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                                 <Button x:Name="GpuRenderingRestartButton" Grid.Column="4" Content="Restart to apply" Style="{StaticResource SecondaryButton}" Height="24" Padding="8,0" Margin="8,0,0,0" FontSize="11" VerticalAlignment="Center" Visibility="Collapsed" Click="RestartForGpuButton_Click" AutomationProperties.Name="Restart to apply GPU rendering" AutomationProperties.HelpText="Restart AetherSDR to apply the GPU rendering setting."/>
+                            </Grid>
+
+                            <Grid x:Name="OverlaySettingsPanel" Grid.Row="9" Grid.Column="0" Grid.ColumnSpan="6" Margin="0,8,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="170"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="OVERLAYS" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="1" Text="WATERFALL TIME AXIS" Style="{StaticResource FieldLabel}" Margin="10,0,0,0" VerticalAlignment="Center"/>
+                                <CheckBox x:Name="WaterfallTimeAxisSwitch" Grid.Column="2" AutomationProperties.Name="Waterfall time axis" AutomationProperties.HelpText="Show elapsed time labels alongside the waterfall history." Style="{StaticResource ToggleSwitch}" Margin="8,0,0,0" VerticalAlignment="Center" IsChecked="True" Checked="WaterfallTimeAxisSwitch_Changed" Unchecked="WaterfallTimeAxisSwitch_Changed" ToolTip="Show elapsed time labels beside the waterfall"/>
+                                <TextBlock x:Name="WaterfallTimeAxisValue" Grid.Column="3" Text="On" Style="{StaticResource ValueLabel}" Margin="10,0,0,0" VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="4" Text="TOAST DURATION" Style="{StaticResource FieldLabel}" Margin="0,0,10,0" VerticalAlignment="Center"/>
+                                <StackPanel Grid.Column="5">
+                                    <Grid>
+                                        <TextBlock Text="DURATION" Style="{StaticResource FieldLabel}" Margin="0"/>
+                                        <TextBlock x:Name="ToastDurationValue" Text="3 s" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right"/>
+                                    </Grid>
+                                    <Slider x:Name="ToastDurationSlider" AutomationProperties.Name="Toast duration" AutomationProperties.HelpText="How long status messages remain visible, from 1 to 15 seconds." Style="{StaticResource DarkSlider}" Minimum="1000" Maximum="15000" Value="3000" IsSnapToTickEnabled="True" TickFrequency="500" SmallChange="500" LargeChange="1000" ValueChanged="ToastDurationSlider_ValueChanged"/>
+                                </StackPanel>
                             </Grid>
 
                             <Button x:Name="ResetDisplayButton" AutomationProperties.Name="Reset display appearance" AutomationProperties.HelpText="Reset spectrum and waterfall color, contrast, brightness, and sensitivity." Grid.Row="0" Grid.RowSpan="2" Grid.Column="5" Content="↺" Style="{StaticResource IconButton}" Width="30" Height="30" FontSize="16" VerticalAlignment="Center" Click="ResetDisplayButton_Click" ToolTip="Reset spectrum and waterfall appearance"/>
@@ -1602,6 +1653,22 @@
                             <TextBlock x:Name="ScanHintText" Text="Pauses 140 ms per channel. Stops on signals above squelch, or above -55 dBFS when squelch is off. Audio is muted while scanning and restored on stop." Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,8,0,0"/>
                             <Button x:Name="ScanSkipListButton" Content="Skip list..." Style="{StaticResource SecondaryButton}" HorizontalAlignment="Stretch" Margin="0,8,0,0" Click="ScanSkipListButton_Click" AutomationProperties.Name="Edit scan skip list" AutomationProperties.HelpText="Open the list of frequencies and ranges to skip during scanning."/>
                             <TextBlock x:Name="ScanSkipSummaryText" Text="Skip list: none" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Signal history -->
+                    <Border x:Name="SignalHistoryCard" Style="{StaticResource Card}" Padding="12,8">
+                        <StackPanel>
+                            <TextBlock Text="SIGNAL HISTORY" Style="{StaticResource SectionTitle}" Margin="0,0,0,6"/>
+                            <Grid>
+                                <StackPanel Margin="0,0,48,0">
+                                    <TextBlock Text="Log signal history to CSV" FontSize="12" Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="SignalHistoryHint" Text="One row per second · frequency, mode, bandwidth, dBFS, S-points, dBm" Style="{StaticResource MutedText}" FontSize="10" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                </StackPanel>
+                                <CheckBox x:Name="SignalHistorySwitch" AutomationProperties.Name="Signal history CSV logging" AutomationProperties.HelpText="Log one signal measurement row per second to a CSV file in Documents\AetherSDR\Logs while the receiver is running." Style="{StaticResource ToggleSwitch}" HorizontalAlignment="Right" VerticalAlignment="Top" Checked="SignalHistorySwitch_Changed" Unchecked="SignalHistorySwitch_Changed" ToolTip="Log signal history to CSV while running"/>
+                            </Grid>
+                            <TextBlock x:Name="SignalHistoryStatusText" Text="Not logging" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                            <Button x:Name="OpenSignalLogsButton" Content="Open logs folder" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Stretch" Margin="0,8,0,0" Click="OpenSignalLogsButton_Click" AutomationProperties.Name="Open signal logs folder" AutomationProperties.HelpText="Open Documents\AetherSDR\Logs in File Explorer."/>
                         </StackPanel>
                     </Border>
                 </StackPanel>

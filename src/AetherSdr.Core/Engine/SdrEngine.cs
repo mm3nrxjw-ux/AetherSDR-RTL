@@ -65,6 +65,7 @@ public sealed class SdrEngine : IDisposable
     private readonly NoiseReductionChain _noiseReduction = new();
     private readonly FmNoiseReduction _fmNoiseReduction = new();
     private readonly CwDecoder _cwDecoder = new(Demodulator.AudioSampleRate);
+    private readonly DtmfDecoder _dtmfDecoder = new(Demodulator.AudioSampleRate);
 
     private ISdrReceiver? _receiver;
     private Thread? _dspThread;
@@ -85,6 +86,9 @@ public sealed class SdrEngine : IDisposable
     private uint _actualSampleRate = 2048000;
     private bool _sampleRateFallback;
     private DemodMode _mode = DemodMode.WFM;
+    private AmDetectorMode _amDetector = AmDetectorMode.Envelope;
+    private string _dtmfDigits = string.Empty;
+    private bool _dtmfClearRequested;
     private double _bandwidthHz = 200000;
     private double _squelchDb = -100;
     private double _volume = 0.7;
@@ -395,6 +399,7 @@ public sealed class SdrEngine : IDisposable
                     _sampleRate = options.SampleRate;
                     _actualSampleRate = actualRate;
                     _mode = options.Mode;
+                    _amDetector = options.AmDetector;
                     var ssbCuts = SsbPassbandPolicy.Normalize(options.SsbLowCutHz, options.SsbHighCutHz);
                     _ssbLowCutHz = ssbCuts.LowCutHz;
                     _ssbHighCutHz = ssbCuts.HighCutHz;
@@ -546,6 +551,8 @@ public sealed class SdrEngine : IDisposable
                 _fmNoiseReduction.Reset();
                 _cwDecoder.Clear();
                 _cwDecoderActive = false;
+                _dtmfDecoder.Clear();
+                _dtmfDigits = string.Empty;
 
                 StartAudioOutput(options.AudioDeviceId);
 
@@ -653,6 +660,8 @@ public sealed class SdrEngine : IDisposable
         _fmNoiseReduction.Reset();
         _cwDecoder.Clear();
         _cwDecoderActive = false;
+        _dtmfDecoder.Clear();
+        _dtmfDigits = string.Empty;
         lock (_statusLock)
         {
             _signalDbfs = -120;
@@ -1298,6 +1307,28 @@ public sealed class SdrEngine : IDisposable
         if (_running)
         {
             TuneTo(vfo);
+        }
+    }
+
+    public void SetAmDetector(AmDetectorMode mode)
+    {
+        lock (_configLock)
+        {
+            if (_amDetector == mode) return;
+            _amDetector = mode;
+            _configVersion++;
+        }
+    }
+
+    public void ClearDtmf()
+    {
+        lock (_configLock)
+        {
+            _dtmfClearRequested = true;
+        }
+        lock (_statusLock)
+        {
+            _dtmfDigits = string.Empty;
         }
     }
 
@@ -2742,7 +2773,9 @@ public sealed class SdrEngine : IDisposable
                 _activeDspThreadPriority,
                 _activeDspThreadAffinityCore,
                 dataAgeSeconds,
-                dspAgeSeconds);
+                dspAgeSeconds,
+                _amDetector,
+                _dtmfDigits);
         }
     }
 
@@ -2837,6 +2870,7 @@ public sealed class SdrEngine : IDisposable
         }
 
         DemodMode mode;
+        AmDetectorMode amDetector;
         double bandwidth, squelch, volume, ssbOffsetHz;
         bool muted, swapIq, fmStereoEnabled;
         FmDeEmphasisMode fmDeEmphasis;
@@ -2855,7 +2889,7 @@ public sealed class SdrEngine : IDisposable
         double agcTargetLevelPercent, agcAttackMs, agcReleaseMs, agcDecayMs;
         double cwPitchHz, cwDecoderWpm, cwDecoderThresholdPercent;
         double ssbLowCutHz, ssbHighCutHz, fmNoiseReductionPercent;
-        bool cwDecoderEnabled, cwClearRequested;
+        bool cwDecoderEnabled, cwClearRequested, dtmfClearRequested;
         bool compressorEnabled;
         double compressorThresholdDb, compressorRatio, compressorAttackMs, compressorReleaseMs;
         int configVersion;
@@ -2869,6 +2903,7 @@ public sealed class SdrEngine : IDisposable
         lock (_configLock)
         {
             mode = _mode;
+            amDetector = _amDetector;
             bandwidth = _bandwidthHz;
             squelch = _squelchDb;
             volume = _volume;
@@ -2888,6 +2923,8 @@ public sealed class SdrEngine : IDisposable
             fmNoiseReductionPercent = _fmNoiseReductionPercent;
             cwClearRequested = _cwClearRequested;
             _cwClearRequested = false;
+            dtmfClearRequested = _dtmfClearRequested;
+            _dtmfClearRequested = false;
             agcMode = _agcMode;
             agcTargetLevelPercent = _agcTargetLevelPercent;
             agcAttackMs = _agcAttackMs;
@@ -2939,7 +2976,7 @@ public sealed class SdrEngine : IDisposable
         var rate = _actualSampleRate;
         if (_demodulator == null || _demodulatorConfigVersion != configVersion || _demodulatorRate != rate)
         {
-            _demodulator = new Demodulator(rate, mode, bandwidth, MaxBlockSamples, ssbOffsetHz, fmDeEmphasis, cwPitchHz, ssbLowCutHz, ssbHighCutHz);
+            _demodulator = new Demodulator(rate, mode, bandwidth, MaxBlockSamples, ssbOffsetHz, fmDeEmphasis, cwPitchHz, ssbLowCutHz, ssbHighCutHz, amDetector);
             _demodulatorConfigVersion = configVersion;
             _demodulatorRate = rate;
         }
@@ -3001,6 +3038,23 @@ public sealed class SdrEngine : IDisposable
             {
                 _audioL[i] *= squelchGain;
                 _audioR[i] *= squelchGain;
+            }
+        }
+
+        if (dtmfClearRequested)
+        {
+            _dtmfDecoder.Clear();
+            lock (_statusLock)
+            {
+                _dtmfDigits = string.Empty;
+            }
+        }
+        var dtmfDetected = _dtmfDecoder.Process(_audioL.AsSpan(0, frames));
+        if (dtmfDetected.Count > 0)
+        {
+            lock (_statusLock)
+            {
+                _dtmfDigits = _dtmfDecoder.Digits;
             }
         }
 

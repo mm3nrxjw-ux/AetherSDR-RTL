@@ -79,6 +79,25 @@ public static class SpectrumDisplayPolicy
     public static double NormalizeGamma(double gamma) =>
         double.IsFinite(gamma) ? Math.Clamp(gamma, MinGamma, MaxGamma) : DefaultGamma;
 
+    public static string FormatElapsedTime(double seconds)
+    {
+        if (!double.IsFinite(seconds) || seconds <= 0.0) return "0 s";
+        if (seconds < 60.0) return string.Create(CultureInfo.InvariantCulture, $"{seconds:0} s");
+        var whole = (int)Math.Round(seconds);
+        if (whole < 3600) return string.Create(CultureInfo.InvariantCulture, $"{whole / 60}:{whole % 60:00}");
+        return string.Create(CultureInfo.InvariantCulture, $"{whole / 3600}:{whole % 3600 / 60:00}:{whole % 60:00}");
+    }
+
+    public static string FormatWaterfallAge(double seconds) =>
+        seconds <= 0.0 || !double.IsFinite(seconds) ? "0 s" : "-" + FormatElapsedTime(seconds);
+
+    public static double WaterfallAgeSeconds(double fraction, int historyRows, double rowsPerSecond)
+    {
+        var rows = NormalizeHistoryRows(historyRows);
+        var speed = NormalizeRowsPerSecond(rowsPerSecond);
+        return Math.Clamp(fraction, 0.0, 1.0) * rows / speed;
+    }
+
     public static double NormalizePeakDecay(double decayDbPerSecond) =>
         double.IsFinite(decayDbPerSecond)
             ? Math.Clamp(decayDbPerSecond, MinPeakDecayDbPerSecond, MaxPeakDecayDbPerSecond)

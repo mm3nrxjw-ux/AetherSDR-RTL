@@ -25,6 +25,7 @@ public sealed record SdrStartOptions
     public int RtlAgcAttack { get; init; } = RtlAgcTuningPolicy.DefaultAttack;
     public int RtlAgcDecay { get; init; } = RtlAgcTuningPolicy.DefaultDecay;
     public bool BiasTee { get; init; }
+    public AmDetectorMode AmDetector { get; init; } = AmDetectorMode.Envelope;
     public DirectSamplingMode DirectSampling { get; init; } = DirectSamplingMode.Off;
     public int DeviceOpenRetries { get; init; } = DeviceOpenPolicy.DefaultRetries;
     public int DeviceOpenTimeoutMs { get; init; } = DeviceOpenPolicy.DefaultTimeoutMs;
@@ -240,4 +241,6 @@ public sealed record EngineStatus(
     DspThreadPriority ActiveDspThreadPriority = DspThreadPriority.Normal,
     int ActiveDspThreadAffinityCore = -1,
     double DataAgeSeconds = 0,
-    double DspAgeSeconds = 0);
+    double DspAgeSeconds = 0,
+    AmDetectorMode AmDetector = AmDetectorMode.Envelope,
+    string DtmfDigits = "");

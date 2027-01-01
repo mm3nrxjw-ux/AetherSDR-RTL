@@ -145,6 +145,9 @@ public sealed class AppSettings
     public string ClockSource { get; set; } = "Internal";
     public string TimeSource { get; set; } = "Internal";
     public string Antenna { get; set; } = string.Empty;
+    public AmDetectorMode AmDetector { get; set; } = AmDetectorMode.Envelope;
+    public int ToastDurationMs { get; set; } = ToastDurationPolicy.DefaultMs;
+    public bool WaterfallTimeAxis { get; set; } = true;
     public bool OffsetTuningEnabled { get; set; }
     public double OffsetTuningHz { get; set; } = 500_000.0;
     public bool UpconverterEnabled { get; set; }
