@@ -102,6 +102,12 @@ public sealed class SoapySdrReceiver : ISdrReceiver
 
     public string TimeSource { get; private set; } = "Internal";
 
+    public bool AntennaSupported { get; private set; }
+
+    public IReadOnlyList<string> Antennas { get; private set; } = Array.Empty<string>();
+
+    public string Antenna { get; private set; } = string.Empty;
+
     public IReadOnlyDictionary<string, string> StreamArgs => _streamArgs;
 
     public IReadOnlyList<SdrSensor> ReadSensors()
@@ -288,6 +294,20 @@ public sealed class SoapySdrReceiver : ISdrReceiver
             TimeSource = string.IsNullOrWhiteSpace(currentTime)
                 ? (string.IsNullOrWhiteSpace(resolvedTime) ? "Internal" : resolvedTime)
                 : currentTime;
+
+            Antennas = SoapySdrNative.GetAntennas(_device, RxDirection, 0);
+            AntennaSupported = Antennas.Count > 0;
+            var currentAntenna = SoapySdrNative.GetAntenna(_device, RxDirection, 0);
+            var resolvedAntenna = AntennaPolicy.Resolve(Antennas, options.Antenna, currentAntenna);
+            if (AntennaSupported &&
+                !string.IsNullOrWhiteSpace(resolvedAntenna) &&
+                !resolvedAntenna.Equals(currentAntenna, StringComparison.OrdinalIgnoreCase) &&
+                SoapySdrNative.SetAntenna(_device, RxDirection, 0, resolvedAntenna) == 0)
+            {
+                currentAntenna = SoapySdrNative.GetAntenna(_device, RxDirection, 0);
+            }
+
+            Antenna = string.IsNullOrWhiteSpace(currentAntenna) ? resolvedAntenna : currentAntenna;
 
             var appliedRate = options.SampleRate;
             var rc = SoapySdrNative.SoapySDRDevice_setSampleRate(_device, RxDirection, appliedRate);
@@ -577,6 +597,17 @@ public sealed class SoapySdrReceiver : ISdrReceiver
         if (SoapySdrNative.SetTimeSource(_device, source) != 0) return false;
         var actual = SoapySdrNative.GetTimeSource(_device);
         TimeSource = string.IsNullOrWhiteSpace(actual) ? source : actual;
+        return true;
+    }
+
+    public bool SetAntenna(string antenna)
+    {
+        if (_device == IntPtr.Zero || !AntennaSupported || string.IsNullOrWhiteSpace(antenna)) return false;
+        var matched = AntennaPolicy.Match(Antennas, antenna);
+        if (matched.Length == 0) return false;
+        if (SoapySdrNative.SetAntenna(_device, RxDirection, 0, matched) != 0) return false;
+        var actual = SoapySdrNative.GetAntenna(_device, RxDirection, 0);
+        Antenna = string.IsNullOrWhiteSpace(actual) ? matched : actual;
         return true;
     }
 

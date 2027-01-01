@@ -71,6 +71,7 @@ public class ConfigFileTests
         DeviceOpenTimeoutMs = 3500,
         ClockSource = "external",
         TimeSource = "PPS",
+        Antenna = "RX2",
         OffsetTuningEnabled = true,
         OffsetTuningHz = 750_000,
         UpconverterEnabled = true,
@@ -206,6 +207,7 @@ public class ConfigFileTests
             Assert.Contains("RtlAgcAttack=9", text);
             Assert.Contains("RtlAgcDecay=27", text);
             Assert.Contains("TimeSource=PPS", text);
+            Assert.Contains("Antenna=RX2", text);
             Assert.Contains("UpconverterEnabled=true", text);
             Assert.Contains("UpconverterMode=Difference", text);
             Assert.Contains("UpconverterLoHz=100000000", text);
@@ -348,6 +350,7 @@ public class ConfigFileTests
             Assert.Equal(settings.DeviceOpenTimeoutMs, loaded.DeviceOpenTimeoutMs);
             Assert.Equal(settings.ClockSource, loaded.ClockSource);
             Assert.Equal(settings.TimeSource, loaded.TimeSource);
+            Assert.Equal(settings.Antenna, loaded.Antenna);
             Assert.Equal(settings.OffsetTuningEnabled, loaded.OffsetTuningEnabled);
             Assert.Equal(settings.OffsetTuningHz, loaded.OffsetTuningHz);
             Assert.Equal(settings.UpconverterEnabled, loaded.UpconverterEnabled);
@@ -559,6 +562,7 @@ public class ConfigFileTests
             Assert.Contains("\"RtlAgcAttack\": 9", text);
             Assert.Contains("\"RtlAgcDecay\": 27", text);
             Assert.Contains("\"TimeSource\": \"PPS\"", text);
+            Assert.Contains("\"Antenna\": \"RX2\"", text);
 
             var loaded = ConfigFile.Load(path);
             Assert.Equal(settings.VfoFrequencyHz, loaded.VfoFrequencyHz);
@@ -604,6 +608,7 @@ public class ConfigFileTests
             Assert.Equal(settings.RtlAgcAttack, loaded.RtlAgcAttack);
             Assert.Equal(settings.RtlAgcDecay, loaded.RtlAgcDecay);
             Assert.Equal(settings.TimeSource, loaded.TimeSource);
+            Assert.Equal(settings.Antenna, loaded.Antenna);
             Assert.Equal(settings.WindowMaximized, loaded.WindowMaximized);
             Assert.Equal(settings.LastMonitorId, loaded.LastMonitorId);
             Assert.Equal(settings.MonitorLayouts, loaded.MonitorLayouts);

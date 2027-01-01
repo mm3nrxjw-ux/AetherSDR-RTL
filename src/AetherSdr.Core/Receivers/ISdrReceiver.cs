@@ -30,6 +30,7 @@ public sealed record SdrReceiverOpenOptions(
     int RtlAgcAttack = RtlAgcTuningPolicy.DefaultAttack,
     int RtlAgcDecay = RtlAgcTuningPolicy.DefaultDecay,
     string? TimeSource = null,
+    string? Antenna = null,
     IReadOnlyDictionary<string, int>? GainStages = null,
     int UsbBufferCount = RtlUsbBufferPolicy.DefaultBufferCount,
     int UsbBufferSizeKb = RtlUsbBufferPolicy.DefaultBufferSizeKb,
@@ -101,6 +102,12 @@ public interface ISdrReceiver : IDisposable
 
     string TimeSource { get; }
 
+    bool AntennaSupported { get; }
+
+    IReadOnlyList<string> Antennas { get; }
+
+    string Antenna { get; }
+
     IReadOnlyDictionary<string, string> StreamArgs { get; }
 
     IReadOnlyList<SdrSensor> ReadSensors();
@@ -162,4 +169,6 @@ public interface ISdrReceiver : IDisposable
     bool SetClockSource(string source);
 
     bool SetTimeSource(string source);
+
+    bool SetAntenna(string antenna);
 }

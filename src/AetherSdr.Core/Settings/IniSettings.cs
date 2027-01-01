@@ -64,6 +64,7 @@ public static class IniSettings
         ["DeviceOpenTimeoutMs"] = "Receiver",
         ["ClockSource"] = "Receiver",
         ["TimeSource"] = "Receiver",
+        ["Antenna"] = "Receiver",
         ["OffsetTuningEnabled"] = "Receiver",
         ["OffsetTuningHz"] = "Receiver",
         ["UpconverterEnabled"] = "Receiver",

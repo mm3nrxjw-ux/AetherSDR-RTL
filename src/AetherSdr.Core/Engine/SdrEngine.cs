@@ -189,6 +189,9 @@ public sealed class SdrEngine : IDisposable
     private bool _timeSourceSupported;
     private string[] _timeSources = Array.Empty<string>();
     private string _timeSource = "Internal";
+    private bool _antennaSupported;
+    private string[] _antennas = Array.Empty<string>();
+    private string _antenna = string.Empty;
     private bool _offsetTuningEnabled;
     private double _offsetTuningHz = 500_000.0;
     private bool _upconverterSupported;
@@ -318,6 +321,7 @@ public sealed class SdrEngine : IDisposable
                     options.RtlAgcAttack,
                     options.RtlAgcDecay,
                     options.TimeSource,
+                    options.Antenna,
                     options.GainStages,
                     options.UsbBufferCount,
                     options.UsbBufferSizeKb,
@@ -373,6 +377,9 @@ public sealed class SdrEngine : IDisposable
                 var timeSourceSupported = receiver.TimeSourceSupported;
                 var timeSources = receiver.TimeSources.ToArray();
                 var timeSource = receiver.TimeSource;
+                var antennaSupported = receiver.AntennaSupported;
+                var antennas = receiver.Antennas.ToArray();
+                var antenna = receiver.Antenna;
                 var gpioSupported = receiver.GpioSupported;
                 var streamArgs = SoapyStreamArgsPolicy.ToArray(receiver.StreamArgs);
 
@@ -501,6 +508,9 @@ public sealed class SdrEngine : IDisposable
                     _timeSourceSupported = timeSourceSupported;
                     _timeSources = timeSources;
                     _timeSource = string.IsNullOrWhiteSpace(timeSource) ? "Internal" : timeSource;
+                    _antennaSupported = antennaSupported;
+                    _antennas = antennas;
+                    _antenna = string.IsNullOrWhiteSpace(antenna) ? string.Empty : antenna;
                     _receiverModelId = model.Id;
                     _lastError = null;
                     _signalDbfs = -120;
@@ -1194,6 +1204,27 @@ public sealed class SdrEngine : IDisposable
         lock (_statusLock)
         {
             _timeSource = string.IsNullOrWhiteSpace(receiver!.TimeSource) ? source : receiver.TimeSource;
+        }
+
+        return true;
+    }
+
+    public bool SetAntenna(string antenna)
+    {
+        if (string.IsNullOrWhiteSpace(antenna)) return false;
+        ISdrReceiver? receiver;
+        bool applied;
+        lock (_controlLock)
+        {
+            receiver = _receiver;
+            applied = receiver != null && receiver.SetAntenna(antenna);
+        }
+
+        if (!applied) return false;
+
+        lock (_statusLock)
+        {
+            _antenna = string.IsNullOrWhiteSpace(receiver!.Antenna) ? antenna : receiver.Antenna;
         }
 
         return true;
@@ -2623,6 +2654,9 @@ public sealed class SdrEngine : IDisposable
                 _timeSourceSupported,
                 (string[])_timeSources.Clone(),
                 _timeSource,
+                _antennaSupported,
+                (string[])_antennas.Clone(),
+                _antenna,
                 _agcMode,
                 _compressorEnabled,
                 _compressorThresholdDb,

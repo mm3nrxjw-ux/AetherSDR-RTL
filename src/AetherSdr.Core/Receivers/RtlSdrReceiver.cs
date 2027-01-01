@@ -103,6 +103,12 @@ public sealed unsafe class RtlSdrReceiver : ISdrReceiver
 
     public string TimeSource => "Internal";
 
+    public bool AntennaSupported => false;
+
+    public IReadOnlyList<string> Antennas => Array.Empty<string>();
+
+    public string Antenna => string.Empty;
+
     public IReadOnlyDictionary<string, string> StreamArgs => EmptyStreamArgs;
 
     public IReadOnlyList<SdrSensor> ReadSensors() => Array.Empty<SdrSensor>();
@@ -598,6 +604,8 @@ public sealed unsafe class RtlSdrReceiver : ISdrReceiver
     }
 
     public bool SetTimeSource(string source) => false;
+
+    public bool SetAntenna(string antenna) => false;
 
     private bool ApplyRtlAgcTuning()
     {

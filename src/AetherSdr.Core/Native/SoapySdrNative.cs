@@ -131,6 +131,15 @@ public static class SoapySdrNative
     private static extern IntPtr SoapySDRDevice_getTimeSource(IntPtr device);
 
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr SoapySDRDevice_listAntennas(IntPtr device, int direction, nuint channel, out nuint length);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+    private static extern int SoapySDRDevice_setAntenna(IntPtr device, int direction, nuint channel, string name);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr SoapySDRDevice_getAntenna(IntPtr device, int direction, nuint channel);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
     private static extern IntPtr SoapySDRDevice_listSensors(IntPtr device, out nuint length);
 
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
@@ -410,6 +419,50 @@ public static class SoapySdrNative
         catch (EntryPointNotFoundException)
         {
             return Array.Empty<string>();
+        }
+    }
+
+    public static IReadOnlyList<string> GetAntennas(IntPtr device, int direction, nuint channel)
+    {
+        if (device == IntPtr.Zero) return Array.Empty<string>();
+        try
+        {
+            var list = SoapySDRDevice_listAntennas(device, direction, channel, out var length);
+            return ReadStringList(ref list, length);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return Array.Empty<string>();
+        }
+    }
+
+    public static string GetAntenna(IntPtr device, int direction, nuint channel)
+    {
+        if (device == IntPtr.Zero) return string.Empty;
+        try
+        {
+            var ptr = SoapySDRDevice_getAntenna(device, direction, channel);
+            if (ptr == IntPtr.Zero) return string.Empty;
+            var antenna = Marshal.PtrToStringAnsi(ptr) ?? string.Empty;
+            FreeString(ptr);
+            return antenna;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return string.Empty;
+        }
+    }
+
+    public static int SetAntenna(IntPtr device, int direction, nuint channel, string name)
+    {
+        if (device == IntPtr.Zero || string.IsNullOrWhiteSpace(name)) return -1;
+        try
+        {
+            return SoapySDRDevice_setAntenna(device, direction, channel, name);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return -1;
         }
     }
 

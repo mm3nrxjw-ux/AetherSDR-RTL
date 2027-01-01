@@ -1300,6 +1300,13 @@
                             </Grid>
 
                             <Grid Margin="0,4,0,0">
+                                <TextBlock Text="ANTENNA PORT" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
+                                <ComboBox x:Name="AntennaCombo" AutomationProperties.Name="Antenna port" AutomationProperties.HelpText="RX antenna port reported by the receiver." Style="{StaticResource DarkComboBox}" Width="132" HorizontalAlignment="Right" SelectedIndex="0" IsEnabled="False" SelectionChanged="AntennaCombo_SelectionChanged" ToolTip="Antenna port selection is not available for this receiver">
+                                    <ComboBoxItem Content="Default" Tag=""/>
+                                </ComboBox>
+                            </Grid>
+
+                            <Grid Margin="0,4,0,0">
                                 <TextBlock Text="CLOCK SOURCE" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
                                 <ComboBox x:Name="ClockSourceCombo" AutomationProperties.Name="Clock source" AutomationProperties.HelpText="Reference clock source reported by the receiver." Style="{StaticResource DarkComboBox}" Width="112" HorizontalAlignment="Right" SelectedIndex="0" IsEnabled="False" SelectionChanged="ClockSourceCombo_SelectionChanged" ToolTip="Reference clock source reported by the receiver">
                                     <ComboBoxItem Content="Internal" Tag="Internal"/>

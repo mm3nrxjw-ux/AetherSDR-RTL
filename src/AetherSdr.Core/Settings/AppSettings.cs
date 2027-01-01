@@ -144,6 +144,7 @@ public sealed class AppSettings
     public int DeviceOpenTimeoutMs { get; set; } = DeviceOpenPolicy.DefaultTimeoutMs;
     public string ClockSource { get; set; } = "Internal";
     public string TimeSource { get; set; } = "Internal";
+    public string Antenna { get; set; } = string.Empty;
     public bool OffsetTuningEnabled { get; set; }
     public double OffsetTuningHz { get; set; } = 500_000.0;
     public bool UpconverterEnabled { get; set; }

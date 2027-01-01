@@ -30,6 +30,7 @@ public sealed record SdrStartOptions
     public int DeviceOpenTimeoutMs { get; init; } = DeviceOpenPolicy.DefaultTimeoutMs;
     public string? ClockSource { get; init; }
     public string? TimeSource { get; init; }
+    public string? Antenna { get; init; }
     public IReadOnlyDictionary<string, int>? GainStages { get; init; }
     public int UsbBufferCount { get; init; } = RtlUsbBufferPolicy.DefaultBufferCount;
     public int UsbBufferSizeKb { get; init; } = RtlUsbBufferPolicy.DefaultBufferSizeKb;
@@ -151,6 +152,9 @@ public sealed record EngineStatus(
     bool TimeSourceSupported,
     string[] TimeSources,
     string TimeSource,
+    bool AntennaSupported,
+    string[] Antennas,
+    string Antenna,
     AgcMode AgcMode,
     bool CompressorEnabled,
     double CompressorThresholdDb,

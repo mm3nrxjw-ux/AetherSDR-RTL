@@ -97,6 +97,7 @@ public class SettingsTests
                 DeviceOpenTimeoutMs = 3500,
                 ClockSource = "external",
                 TimeSource = "PPS",
+                Antenna = "RX2",
                 OffsetTuningEnabled = true,
                 OffsetTuningHz = 750_000,
                 UpconverterEnabled = true,
@@ -261,6 +262,7 @@ public class SettingsTests
             Assert.Equal(settings.IqImbalancePhaseDeg, loaded.IqImbalancePhaseDeg);
             Assert.Equal(settings.ClockSource, loaded.ClockSource);
             Assert.Equal(settings.TimeSource, loaded.TimeSource);
+            Assert.Equal(settings.Antenna, loaded.Antenna);
             Assert.Equal(settings.RtlAgc, loaded.RtlAgc);
             Assert.Equal(settings.RtlAgcThreshold, loaded.RtlAgcThreshold);
             Assert.Equal(settings.RtlAgcAttack, loaded.RtlAgcAttack);

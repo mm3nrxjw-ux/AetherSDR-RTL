@@ -188,6 +188,9 @@ public partial class MainWindow : Window
     private bool _timeSourceSupported;
     private string[] _timeSources = Array.Empty<string>();
     private string _timeSource = "Internal";
+    private bool _antennaSupported;
+    private string[] _antennas = Array.Empty<string>();
+    private string _antenna = string.Empty;
     private bool _offsetTuningEnabled;
     private double _offsetTuningHz = 500_000.0;
     private bool _upconverterEnabled;
@@ -534,6 +537,10 @@ public partial class MainWindow : Window
         _timeSources = Array.Empty<string>();
         _timeSource = "Internal";
         PopulateTimeSourceCombo(_timeSources, _timeSource, _timeSourceSupported);
+        _antennaSupported = false;
+        _antennas = Array.Empty<string>();
+        _antenna = string.Empty;
+        PopulateAntennaCombo(_antennas, _antenna, _antennaSupported);
         Display.MinFrequencyHz = MinFrequency;
         _offsetTuningEnabled = false;
         _offsetTuningHz = 500_000.0;
@@ -2875,6 +2882,7 @@ public partial class MainWindow : Window
         sb.AppendLine($"I/Q imbalance: enabled={_iqImbalanceEnabled}, amplitude={IqImbalancePolicy.FormatAmplitudeDb(_iqImbalanceAmplitudeDb)}, phase={IqImbalancePolicy.FormatPhaseDeg(_iqImbalancePhaseDeg)}");
         sb.AppendLine($"Clock source: {_clockSource}");
         sb.AppendLine($"Time source: {_timeSource} (supported={_timeSourceSupported}, available={string.Join(", ", _timeSources)})");
+        sb.AppendLine($"Antenna port: {(_antenna.Length == 0 ? "Default" : _antenna)} (supported={_antennaSupported}, available={string.Join(", ", _antennas)})");
         sb.AppendLine($"AGC: {_agcMode}");
         sb.AppendLine($"AGC settings: target={_agcTargetLevelPercent.ToString("0.#", CultureInfo.InvariantCulture)}% attack={_agcAttackMs.ToString("0.#", CultureInfo.InvariantCulture)} ms release={_agcReleaseMs.ToString("0.#", CultureInfo.InvariantCulture)} ms decay={_agcDecayMs.ToString("0.#", CultureInfo.InvariantCulture)} ms");
         sb.AppendLine($"Compressor: {_compressorEnabled} threshold={_compressorThresholdDb:0.0} dB ratio={_compressorRatio:0.0}:1 attack={_compressorAttackMs:0.0} ms release={_compressorReleaseMs:0} ms");
@@ -3021,6 +3029,7 @@ public partial class MainWindow : Window
         sb.AppendLine($"  Direct sampling supported: {status.DirectSamplingSupported}");
         sb.AppendLine($"  Clock source supported: {status.ClockSourceSupported} ({string.Join(", ", status.ClockSources)})");
         sb.AppendLine($"  Time source supported: {status.TimeSourceSupported} ({string.Join(", ", status.TimeSources)})");
+        sb.AppendLine($"  Antenna port supported: {status.AntennaSupported} ({string.Join(", ", status.Antennas)}), current: {(string.IsNullOrWhiteSpace(status.Antenna) ? "Default" : status.Antenna)}");
         return sb.ToString();
     }
 
@@ -3557,6 +3566,7 @@ public partial class MainWindow : Window
 
             _clockSource = string.IsNullOrWhiteSpace(settings.ClockSource) ? "Internal" : settings.ClockSource;
             _timeSource = string.IsNullOrWhiteSpace(settings.TimeSource) ? "Internal" : settings.TimeSource;
+            _antenna = (settings.Antenna ?? string.Empty).Trim();
 
             _customSampleRateHz = SampleRatePolicy.IsValidCustomRate(settings.CustomSampleRateHz)
                 ? settings.CustomSampleRateHz
@@ -3813,6 +3823,7 @@ public partial class MainWindow : Window
                 DeviceOpenTimeoutMs = _deviceOpenTimeoutMs,
                 ClockSource = _clockSource,
                 TimeSource = _timeSource,
+                Antenna = _antenna,
                 OffsetTuningEnabled = _offsetTuningEnabled,
                 OffsetTuningHz = _offsetTuningHz,
                 UpconverterEnabled = _upconverterEnabled,
@@ -4122,6 +4133,7 @@ public partial class MainWindow : Window
             DeviceOpenTimeoutMs = _deviceOpenTimeoutMs,
             ClockSource = _clockSource,
             TimeSource = _timeSource,
+            Antenna = _antenna,
             CompressorEnabled = _compressorEnabled,
             CompressorThresholdDb = _compressorThresholdDb,
             CompressorRatio = _compressorRatio,
@@ -4261,6 +4273,12 @@ public partial class MainWindow : Window
         _timeSourceSupported = status.TimeSourceSupported;
         _timeSources = status.TimeSources;
         _timeSource = string.IsNullOrWhiteSpace(status.TimeSource) ? "Internal" : status.TimeSource;
+        _antennaSupported = status.AntennaSupported;
+        _antennas = status.Antennas;
+        if (_antennaSupported && !string.IsNullOrWhiteSpace(status.Antenna))
+        {
+            _antenna = status.Antenna;
+        }
         _agcMode = status.AgcMode;
         _agcTargetLevelPercent = status.AgcTargetLevelPercent;
         _agcAttackMs = status.AgcAttackMs;
@@ -4325,6 +4343,7 @@ public partial class MainWindow : Window
 
         PopulateClockSourceCombo(_clockSources, _clockSource, _clockSourceSupported);
         PopulateTimeSourceCombo(_timeSources, _timeSource, _timeSourceSupported);
+        PopulateAntennaCombo(_antennas, _antenna, _antennaSupported);
         AgcCombo.SelectedIndex = _agcMode switch
         {
             AgcMode.Off => 0,
@@ -8621,6 +8640,57 @@ public partial class MainWindow : Window
         PopulateTimeSourceCombo(_timeSources, _timeSource, _timeSourceSupported);
         _initializing = false;
         ShowToast($"Could not set time source to {source}", error: true);
+    }
+
+    private void PopulateAntennaCombo(IReadOnlyList<string> antennas, string current, bool supported)
+    {
+        AntennaCombo.Items.Clear();
+        if (antennas.Count == 0)
+        {
+            AntennaCombo.Items.Add(new ComboBoxItem { Content = "Default", Tag = string.Empty });
+            AntennaCombo.SelectedIndex = 0;
+            AntennaCombo.IsEnabled = false;
+            AntennaCombo.ToolTip = "Antenna port selection is not available for this receiver";
+            return;
+        }
+
+        var selectedIndex = 0;
+        for (var i = 0; i < antennas.Count; i++)
+        {
+            AntennaCombo.Items.Add(new ComboBoxItem { Content = antennas[i], Tag = antennas[i] });
+            if (antennas[i].Equals(current, StringComparison.OrdinalIgnoreCase))
+            {
+                selectedIndex = i;
+            }
+        }
+
+        AntennaCombo.SelectedIndex = selectedIndex;
+        AntennaCombo.IsEnabled = supported;
+        AntennaCombo.ToolTip = "RX antenna port reported by the receiver";
+    }
+
+    private void AntennaCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing) return;
+        if (AntennaCombo.SelectedItem is not ComboBoxItem { Tag: string antenna } || antenna.Length == 0) return;
+        if (antenna.Equals(_antenna, StringComparison.OrdinalIgnoreCase)) return;
+        if (!_running)
+        {
+            _antenna = antenna;
+            return;
+        }
+
+        if (_engine.SetAntenna(antenna))
+        {
+            _antenna = antenna;
+            ShowToast($"Antenna port: {antenna}");
+            return;
+        }
+
+        _initializing = true;
+        PopulateAntennaCombo(_antennas, _antenna, _antennaSupported);
+        _initializing = false;
+        ShowToast($"Could not set antenna port to {antenna}", error: true);
     }
 
     private void UpdateDeviceOpenUi()
