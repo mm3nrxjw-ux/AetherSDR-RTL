@@ -101,6 +101,7 @@ public sealed class SdrDisplay : FrameworkElement
     private SpectrumFrequencyUnit _frequencyUnit = SpectrumFrequencyUnit.Auto;
     private SpectrumLabelFormat _labelFormat = SpectrumLabelFormat.Standard;
     private bool _sPointsScale;
+    private bool _gpuRenderingEnabled = GpuRenderingPolicy.DefaultEnabled;
     private double[] _gridDbValues = { -100.0, -80.0, -60.0, -40.0, -20.0, 0.0 };
     private FormattedText[] _dbLabels = Array.Empty<FormattedText>();
     private FormattedText[] _frequencyLabels = Array.Empty<FormattedText>();
@@ -132,7 +133,7 @@ public sealed class SdrDisplay : FrameworkElement
         ClipToBounds = true;
         Focusable = true;
         Cursor = Cursors.Cross;
-        RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.Linear);
+        RenderOptions.SetBitmapScalingMode(this, _gpuRenderingEnabled ? BitmapScalingMode.Linear : BitmapScalingMode.LowQuality);
         _waterfallBitmap = new WriteableBitmap(WaterfallWidth, MaxWaterfallRows, 96, 96, PixelFormats.Bgra32, null);
         _waterfallBrush = new ImageBrush(_waterfallBitmap)
         {
@@ -194,6 +195,16 @@ public sealed class SdrDisplay : FrameworkElement
     public event Action<int>? StepRequested;
 
     public event Action? ZoomChanged;
+
+    public bool GpuRenderingEnabled => _gpuRenderingEnabled;
+
+    public void SetGpuRenderingEnabled(bool enabled)
+    {
+        if (_gpuRenderingEnabled == enabled) return;
+        _gpuRenderingEnabled = enabled;
+        RenderOptions.SetBitmapScalingMode(this, enabled ? BitmapScalingMode.Linear : BitmapScalingMode.LowQuality);
+        InvalidateVisual();
+    }
 
     public double MinFrequencyHz { get; set; } = 24_000_000;
 

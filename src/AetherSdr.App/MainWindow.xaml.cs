@@ -138,6 +138,17 @@ public partial class MainWindow : Window
     private int _lastAppliedPpm;
     private Dictionary<string, double> _frequencyCalibration = new(StringComparer.OrdinalIgnoreCase);
     private string _frequencyCalibrationSummary = string.Empty;
+    private DspThreadPriority _dspThreadPriority = DspThreadPriority.Normal;
+    private int _dspThreadAffinityCore = -1;
+    private bool _watchdogEnabled = StreamWatchdogPolicy.DefaultEnabled;
+    private int _watchdogStallSeconds = StreamWatchdogPolicy.DefaultStallSeconds;
+    private int _watchdogRestartCount;
+    private long _lastWatchdogRestartTickMs;
+    private bool _watchdogRestartInProgress;
+    private bool _recoveryDirty;
+    private DateTimeOffset? _lastRecoveredAt;
+    private DispatcherTimer? _watchdogTimer;
+    private DispatcherTimer? _recoveryTimer;
     private bool _gainAuto = true;
     private int _gainTenthDb = 300;
     private List<int> _rtlGainTable = new();
@@ -169,6 +180,7 @@ public partial class MainWindow : Window
     private TunerFilterBandwidthMode _tunerFilterBandwidth = TunerFilterBandwidthMode.Auto;
     private bool _tunerFilterBandwidthSupported;
     private readonly Dictionary<string, bool> _swapIqProfiles = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, bool> _biasTeeProfiles = new(StringComparer.OrdinalIgnoreCase);
     private string _activeReceiverProfileKey = string.Empty;
     private bool _clockSourceSupported;
     private string[] _clockSources = Array.Empty<string>();
@@ -236,6 +248,7 @@ public partial class MainWindow : Window
     private double _compressorRatio = 4.0;
     private double _compressorAttackMs = 10.0;
     private double _compressorReleaseMs = 150.0;
+    private bool _gpuRenderingEnabled = GpuRenderingPolicy.DefaultEnabled;
     private bool _signalScaleSPoints;
     private bool _signalScaleDbm;
     private double _signalDbmOffsetDb;
@@ -397,6 +410,10 @@ public partial class MainWindow : Window
         _toastTimer.Tick += ToastTimer_Tick;
         _monitorLayoutTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         _monitorLayoutTimer.Tick += MonitorLayoutTimer_Tick;
+        _watchdogTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _watchdogTimer.Tick += WatchdogTimer_Tick;
+        _recoveryTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+        _recoveryTimer.Tick += RecoveryTimer_Tick;
 
         Display.TuneRequested += Display_TuneRequested;
         Display.RecenterRequested += Display_RecenterRequested;
@@ -539,6 +556,7 @@ public partial class MainWindow : Window
         UpdateIqImbalanceUi();
         BiasTeeSwitch.IsChecked = false;
         BiasTeeSwitch.IsEnabled = false;
+        _biasTeeProfiles.Clear();
         SwapIqSwitch.IsChecked = false;
         _fmStereoEnabled = true;
         _fmPilotLockThresholdPercent = FmStereoPolicy.DefaultPilotLockThresholdPercent;
@@ -585,6 +603,25 @@ public partial class MainWindow : Window
         _gainCalibrationSummary = string.Empty;
         _frequencyCalibration.Clear();
         _frequencyCalibrationSummary = string.Empty;
+        _gpuRenderingEnabled = GpuRenderingPolicy.DefaultEnabled;
+        GpuRenderingSwitch.IsChecked = _gpuRenderingEnabled;
+        Display.SetGpuRenderingEnabled(_gpuRenderingEnabled);
+        UpdateGpuRenderingUi();
+        _dspThreadPriority = DspThreadPriority.Normal;
+        _dspThreadAffinityCore = -1;
+        _watchdogEnabled = StreamWatchdogPolicy.DefaultEnabled;
+        _watchdogStallSeconds = StreamWatchdogPolicy.DefaultStallSeconds;
+        _watchdogRestartCount = 0;
+        _lastWatchdogRestartTickMs = 0;
+        _recoveryDirty = false;
+        _lastRecoveredAt = null;
+        PopulateDspThreadCoreCombo();
+        DspThreadPriorityCombo.SelectedIndex = 2;
+        DspThreadCoreCombo.SelectedIndex = 0;
+        WatchdogSwitch.IsChecked = _watchdogEnabled;
+        WatchdogTimeoutSlider.Value = _watchdogStallSeconds;
+        UpdateDspThreadUi();
+        UpdateWatchdogUi();
         _lastSignalDbfs = -120.0;
         SignalScaleCombo.SelectedIndex = 0;
         SignalSensitivitySlider.Value = 0;
@@ -838,6 +875,8 @@ public partial class MainWindow : Window
         InitializeTrayIcon();
         LoadSettings();
         ApplyCommandLineOverrides();
+        _watchdogTimer?.Start();
+        _recoveryTimer?.Start();
         RefreshAudioDevices();
         RefreshDevices(showToast: true);
         InitializeReceiverProfileSwap();
@@ -848,6 +887,16 @@ public partial class MainWindow : Window
         else
         {
             UpdateUiState();
+        }
+
+        WriteRecoveryCheckpoint();
+        if (App.RecoveredSnapshot != null)
+        {
+            var recovered = App.RecoveredSnapshot;
+            App.RecoveredSnapshot = null;
+            _lastRecoveredAt = recovered.SavedAt;
+            AppLog.Info($"Crash recovery: restored checkpoint saved at {recovered.SavedAt:O}");
+            ShowToast("Recovered state after unexpected exit");
         }
 
         _startupComplete = true;
@@ -919,8 +968,11 @@ public partial class MainWindow : Window
 
         _shuttingDown = true;
         _exitAfterTimer?.Stop();
+        _watchdogTimer?.Stop();
+        _recoveryTimer?.Stop();
         AppLog.Info("Main window closing");
         SaveSettings();
+        if (string.IsNullOrEmpty(CommandLineRuntime.Options.ProfilePath)) CrashRecoveryStore.Clear();
         CloseCwDecoderWindowForShutdown();
         CloseDetachedWindowsForShutdown();
         _uiTimer.Stop();
@@ -962,6 +1014,7 @@ public partial class MainWindow : Window
     {
         if (WindowState == WindowState.Minimized)
         {
+            AppLog.Info("Window minimized: minimizing to tray");
             MinimizeToTray();
             return;
         }
@@ -1250,6 +1303,7 @@ public partial class MainWindow : Window
 
     private void MinimizeToTray()
     {
+        AppLog.Info("MinimizeToTray invoked");
         if (_trayIcon == null) InitializeTrayIcon();
         if (_trayIcon != null) _trayIcon.Visible = true;
         ShowInTaskbar = false;
@@ -2849,6 +2903,15 @@ public partial class MainWindow : Window
         var hardwareVfo = CalibratedToHardwareFrequency(_currentVfo);
         sb.AppendLine($"Frequency calibration: offset={FrequencyCalibrationStore.FormatOffsetHz(freqCalOffset)} ({freqCalBand?.Name ?? "outside band presets"}), tuned={_currentVfo / 1e6:F6} MHz, hardware={hardwareVfo / 1e6:F6} MHz");
         sb.AppendLine($"Frequency calibration table: {(string.IsNullOrEmpty(freqCalText) ? "flat" : freqCalText)}");
+        var renderTier = RenderCapability.Tier >> 16;
+        var gpuRestartPending = GpuRenderingPolicy.IsRestartRequired(_gpuRenderingEnabled, App.AppliedGpuRenderingEnabled);
+        sb.AppendLine($"GPU rendering: enabled={_gpuRenderingEnabled}, appliedEnabled={App.AppliedGpuRenderingEnabled}, processRenderMode={RenderOptions.ProcessRenderMode}, renderTier={renderTier}, hardwareAccelerated={GpuRenderingPolicy.IsHardwareAccelerated(App.AppliedGpuRenderingEnabled, renderTier)}, restartRequired={gpuRestartPending}, summary={GpuRenderingPolicy.FormatSummary(_gpuRenderingEnabled, renderTier)}");
+        var lastWatchdogText = _lastWatchdogRestartTickMs > 0
+            ? string.Create(CultureInfo.InvariantCulture, $"{Math.Max(0.0, (Environment.TickCount64 - _lastWatchdogRestartTickMs) / 1000.0):0.0} s ago")
+            : "none";
+        sb.AppendLine($"DSP thread tuning: configured={ThreadTuningPolicy.FormatSummary(_dspThreadPriority, _dspThreadAffinityCore)} (priority={_dspThreadPriority}, affinityCore={_dspThreadAffinityCore}), active={ThreadTuningPolicy.FormatSummary(audioStatus.ActiveDspThreadPriority, audioStatus.ActiveDspThreadAffinityCore)} (priority={audioStatus.ActiveDspThreadPriority}, affinityCore={audioStatus.ActiveDspThreadAffinityCore}), logicalCores={Environment.ProcessorCount}");
+        sb.AppendLine($"Watchdog: enabled={_watchdogEnabled}, stallSeconds={_watchdogStallSeconds}, restarts={_watchdogRestartCount}, lastRestart={lastWatchdogText}, dataAge={audioStatus.DataAgeSeconds:0.0} s, dspAge={audioStatus.DspAgeSeconds:0.0} s, stalled={_engine.IsStreamStalled(_watchdogStallSeconds)}");
+        sb.AppendLine($"Crash recovery: checkpoint={CrashRecoveryStore.DefaultPath}, present={CrashRecoveryStore.Exists()}, lastRecovered={(_lastRecoveredAt.HasValue ? _lastRecoveredAt.Value.ToString("O", CultureInfo.InvariantCulture) : "none")}");
         sb.AppendLine($"Gain: auto={_gainAuto}, tenthDb={_gainTenthDb}");
         sb.AppendLine($"RTL gain table: {RtlGainTablePolicy.FormatSummary(_rtlGainTable)} (built-in steps={_builtInTunerGains.Length}, effective steps={_tunerGains.Length})");
         var r82xxVgaText = _r82xxVgaIndex >= R82xxGainPolicy.VgaAgcIndex
@@ -2860,7 +2923,7 @@ public partial class MainWindow : Window
             : string.Join(", ", _gainStages.Select(s => $"{s.Label}={GainStagePolicy.FormatDb(s.TenthDb)} [{s.MinTenthDb / 10.0:0.0}-{s.MaxTenthDb / 10.0:0.0} dB step {s.StepTenthDb / 10.0:0.0}]"));
         sb.AppendLine($"Frontend gain stages: supported={_gainStagesSupported}, {gainStageText}");
         sb.AppendLine($"RTL AGC: {_rtlAgc}, tuning supported={_rtlAgcTuningSupported}, threshold={_rtlAgcThreshold}, attack={_rtlAgcAttack}, decay={_rtlAgcDecay}, Bias-T: {_biasTee}, Swap I/Q: {_swapIq}");
-        sb.AppendLine($"Receiver profile: {_activeReceiverProfileKey}, I/Q swap profiles: {SwapIqProfileStore.Serialize(_swapIqProfiles)}");
+        sb.AppendLine($"Receiver profile: {_activeReceiverProfileKey}, I/Q swap profiles: {SwapIqProfileStore.Serialize(_swapIqProfiles)}, Bias-T profiles: {BiasTeeProfileStore.Serialize(_biasTeeProfiles)}");
         sb.AppendLine($"USB transfer buffers: configured={_usbBufferCount} x {_usbBufferSizeKb} KB, active={_activeUsbBufferCount} x {_activeUsbBufferSizeKb} KB, supported={_usbTransferSupported}");
         var streamArgsConfigured = SoapyStreamArgsPolicy.FormatSummary(SoapyStreamArgsPolicy.ToArray(_soapyStreamArgs));
         sb.AppendLine($"SoapySDR stream args: configured={streamArgsConfigured}, active={SoapyStreamArgsPolicy.FormatSummary(_activeSoapyStreamArgs)}, supported={SdrReceiverCatalog.Get(_selectedModelId).Backend == SdrBackendKind.SoapySdr}");
@@ -3002,6 +3065,10 @@ public partial class MainWindow : Window
         {
             settings = ProfileStore.Load(profilePath);
             AppLog.Info($"Loading profile: {profilePath}");
+        }
+        else if (App.RecoveredSnapshot != null)
+        {
+            settings = App.RecoveredSnapshot.Settings;
         }
         else
         {
@@ -3260,6 +3327,21 @@ public partial class MainWindow : Window
             PpmUhfSlider.Value = _ppmUhfOffset;
             _frequencyCalibration = FrequencyCalibrationStore.Parse(settings.FrequencyCalibrationTable);
             _frequencyCalibrationSummary = string.Empty;
+            _gpuRenderingEnabled = settings.GpuRenderingEnabled;
+            GpuRenderingSwitch.IsChecked = _gpuRenderingEnabled;
+            ApplyGpuRendering(logChange: false);
+            _dspThreadPriority = ThreadTuningPolicy.NormalizePriority(settings.DspThreadPriority);
+            _dspThreadAffinityCore = ThreadTuningPolicy.NormalizeAffinityCore(settings.DspThreadAffinityCore);
+            DspThreadPriorityCombo.SelectedIndex = PriorityToIndex(_dspThreadPriority);
+            PopulateDspThreadCoreCombo();
+            _watchdogEnabled = settings.WatchdogEnabled;
+            _watchdogStallSeconds = StreamWatchdogPolicy.NormalizeStallSeconds(settings.WatchdogStallSeconds);
+            _watchdogRestartCount = 0;
+            _lastWatchdogRestartTickMs = 0;
+            WatchdogSwitch.IsChecked = _watchdogEnabled;
+            WatchdogTimeoutSlider.Value = _watchdogStallSeconds;
+            UpdateDspThreadUi();
+            UpdateWatchdogUi();
             UpdatePpmLabel();
 
             _gainAuto = settings.GainAuto;
@@ -3296,6 +3378,7 @@ public partial class MainWindow : Window
                 _swapIqProfiles[pair.Key] = pair.Value;
             }
             SwapIqSwitch.IsChecked = _swapIq;
+            _biasTeeProfiles = BiasTeeProfileStore.Parse(settings.BiasTeeProfiles);
 
             _fmStereoEnabled = settings.FmStereoEnabled;
             FmStereoSwitch.IsChecked = _fmStereoEnabled;
@@ -3650,6 +3733,7 @@ public partial class MainWindow : Window
         }
 
         StoreActiveSwapIqProfile();
+        StoreActiveBiasTeeProfile();
         var settings = new AppSettings
         {
                 Theme = _theme,
@@ -3705,6 +3789,11 @@ public partial class MainWindow : Window
                 PpmVhfOffset = _ppmVhfOffset,
                 PpmUhfOffset = _ppmUhfOffset,
                 FrequencyCalibrationTable = FrequencyCalibrationStore.Serialize(_frequencyCalibration),
+                GpuRenderingEnabled = _gpuRenderingEnabled,
+                DspThreadPriority = _dspThreadPriority,
+                DspThreadAffinityCore = _dspThreadAffinityCore,
+                WatchdogEnabled = _watchdogEnabled,
+                WatchdogStallSeconds = _watchdogStallSeconds,
                 GainAuto = _gainAuto,
                 GainTenthDb = _gainTenthDb,
                 GainStageTable = GainStageStore.Serialize(_gainStageTenthDb),
@@ -3743,6 +3832,7 @@ public partial class MainWindow : Window
                 SelectedModelId = _selectedModelId,
                 SwapIq = _swapIq,
                 SwapIqProfiles = SwapIqProfileStore.Serialize(_swapIqProfiles),
+                BiasTeeProfiles = BiasTeeProfileStore.Serialize(_biasTeeProfiles),
                 FmStereoEnabled = _fmStereoEnabled,
                 FmDeEmphasis = _fmDeEmphasis,
                 FmPilotLockThresholdPercent = _fmPilotLockThresholdPercent,
@@ -3866,6 +3956,7 @@ public partial class MainWindow : Window
             if (config != null) ConfigFile.Save(settings, config);
             else ConfigFile.Save(settings, ConfigFile.DefaultPath);
             AppLog.Debug("Settings saved");
+            WriteRecoveryCheckpoint();
         }
         catch (Exception ex)
         {
@@ -4011,6 +4102,8 @@ public partial class MainWindow : Window
             SampleRate = GetRequestedSampleRate(),
             CenterFrequency = (uint)Math.Round(CalibratedToHardwareFrequency(Math.Clamp(_currentVfo, MinFrequency, MaxFrequency))),
             Ppm = GetEffectivePpm(),
+            DspThreadPriority = _dspThreadPriority,
+            DspThreadAffinityCore = _dspThreadAffinityCore,
             GainAuto = _gainAuto,
             GainTenthDb = _gainTenthDb,
             GainStages = new Dictionary<string, int>(_gainStageTenthDb, StringComparer.OrdinalIgnoreCase),
@@ -4130,6 +4223,7 @@ public partial class MainWindow : Window
         _r82xxMixerIndex = status.R82xxMixerIndex;
         _r82xxVgaIndex = status.R82xxVgaIndex;
         _biasTee = status.BiasTeeOn;
+        StoreActiveBiasTeeProfile();
         _usbTransferSupported = status.UsbTransferSupported;
         _activeUsbBufferCount = status.UsbBufferCount;
         _activeUsbBufferSizeKb = status.UsbBufferSizeKb;
@@ -4965,6 +5059,7 @@ public partial class MainWindow : Window
         AppLog.Debug(string.Create(CultureInfo.InvariantCulture, $"Tune to {clamped / 1e6:F6} MHz"));
         _currentCenter = clamped;
         _currentVfo = clamped;
+        _recoveryDirty = true;
         _engine.TuneTo(CalibratedToHardwareFrequency(clamped));
         ApplyEffectivePpm();
         ApplyBandGpio();
@@ -4987,6 +5082,7 @@ public partial class MainWindow : Window
         }
 
         _currentVfo = clamped;
+        _recoveryDirty = true;
         _engine.SetVfoFrequency(CalibratedToHardwareFrequency(clamped));
         ApplyEffectivePpm();
         ApplyBandGpio();
@@ -6035,6 +6131,177 @@ public partial class MainWindow : Window
         if (string.Equals(_frequencyCalibrationSummary, text, StringComparison.Ordinal)) return;
         _frequencyCalibrationSummary = text;
         FrequencyCalibrationSummary.Text = text;
+    }
+
+    private void GpuRenderingSwitch_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        _gpuRenderingEnabled = GpuRenderingSwitch.IsChecked == true;
+        ApplyGpuRendering(logChange: true);
+        SaveSettings();
+    }
+
+    private void ApplyGpuRendering(bool logChange)
+    {
+        var activeGpu = App.AppliedGpuRenderingEnabled && (RenderCapability.Tier >> 16) > 0;
+        Display.SetGpuRenderingEnabled(activeGpu);
+        UpdateGpuRenderingUi();
+        if (logChange)
+        {
+            var tier = RenderCapability.Tier >> 16;
+            var pending = GpuRenderingPolicy.IsRestartRequired(_gpuRenderingEnabled, App.AppliedGpuRenderingEnabled);
+            AppLog.Info($"GPU rendering configured {(_gpuRenderingEnabled ? "on" : "off")}: processRenderMode={RenderOptions.ProcessRenderMode}, renderTier={tier}, restartRequired={pending}");
+        }
+    }
+
+    private void UpdateGpuRenderingUi()
+    {
+        if (GpuRenderingSwitch == null || GpuRenderingHint == null) return;
+        var tier = RenderCapability.Tier >> 16;
+        var applied = App.AppliedGpuRenderingEnabled;
+        var pending = GpuRenderingPolicy.IsRestartRequired(_gpuRenderingEnabled, applied);
+        if (GpuRenderingValue != null) GpuRenderingValue.Text = _gpuRenderingEnabled ? "On" : "Off";
+        GpuRenderingHint.Text = pending
+            ? GpuRenderingPolicy.FormatPendingHint(_gpuRenderingEnabled, applied)
+            : GpuRenderingPolicy.FormatHint(_gpuRenderingEnabled, tier);
+        GpuRenderingSwitch.ToolTip = GpuRenderingPolicy.FormatSummary(_gpuRenderingEnabled, tier);
+        if (GpuRenderingRestartButton != null)
+        {
+            GpuRenderingRestartButton.Visibility = pending ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
+    private void RestartForGpuButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (!GpuRenderingPolicy.IsRestartRequired(_gpuRenderingEnabled, App.AppliedGpuRenderingEnabled)) return;
+        SaveSettings();
+        if (Application.Current is App app) app.RestartRequested = true;
+        SuppressExitConfirmation = true;
+        Close();
+    }
+
+    private static int PriorityToIndex(DspThreadPriority priority) =>
+        ThreadTuningPolicy.NormalizePriority(priority) switch
+        {
+            DspThreadPriority.Lowest => 0,
+            DspThreadPriority.BelowNormal => 1,
+            DspThreadPriority.AboveNormal => 3,
+            DspThreadPriority.Highest => 4,
+            _ => 2,
+        };
+
+    private void PopulateDspThreadCoreCombo()
+    {
+        if (DspThreadCoreCombo == null) return;
+        var count = Math.Clamp(Environment.ProcessorCount, 1, ThreadTuningPolicy.MaxSupportedCores);
+        DspThreadCoreCombo.Items.Clear();
+        DspThreadCoreCombo.Items.Add("Auto (any core)");
+        for (var i = 0; i < count; i++) DspThreadCoreCombo.Items.Add($"Core {i}");
+        DspThreadCoreCombo.SelectedIndex = _dspThreadAffinityCore >= 0 && _dspThreadAffinityCore < count ? _dspThreadAffinityCore + 1 : 0;
+    }
+
+    private void UpdateDspThreadUi()
+    {
+        if (DspThreadSummary == null || DspThreadHint == null) return;
+        var summary = ThreadTuningPolicy.FormatSummary(_dspThreadPriority, _dspThreadAffinityCore);
+        DspThreadSummary.Text = summary;
+        DspThreadHint.Text = $"DSP thread: {summary} · {Math.Clamp(Environment.ProcessorCount, 1, ThreadTuningPolicy.MaxSupportedCores)} logical cores · applies on next Start Receiver";
+    }
+
+    private void DspThreadPriorityCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing) return;
+        if (DspThreadPriorityCombo.SelectedItem is not ComboBoxItem { Tag: string tag } ||
+            !Enum.TryParse<DspThreadPriority>(tag, true, out var priority)) return;
+        _dspThreadPriority = ThreadTuningPolicy.NormalizePriority(priority);
+        UpdateDspThreadUi();
+        SaveSettings();
+    }
+
+    private void DspThreadCoreCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing) return;
+        var index = DspThreadCoreCombo.SelectedIndex;
+        _dspThreadAffinityCore = index <= 0 ? ThreadTuningPolicy.DefaultAffinityCore : ThreadTuningPolicy.NormalizeAffinityCore(index - 1);
+        UpdateDspThreadUi();
+        SaveSettings();
+    }
+
+    private void WatchdogSwitch_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        _watchdogEnabled = WatchdogSwitch.IsChecked == true;
+        UpdateWatchdogUi();
+        SaveSettings();
+    }
+
+    private void WatchdogTimeoutSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_initializing) return;
+        _watchdogStallSeconds = StreamWatchdogPolicy.NormalizeStallSeconds((int)Math.Round(WatchdogTimeoutSlider.Value));
+        UpdateWatchdogUi();
+        SaveSettings();
+    }
+
+    private void UpdateWatchdogUi()
+    {
+        if (WatchdogSummary == null) return;
+        WatchdogTimeoutSlider.IsEnabled = _watchdogEnabled;
+        if (WatchdogTimeoutValue != null) WatchdogTimeoutValue.Text = $"{_watchdogStallSeconds} s";
+        WatchdogSummary.Text = StreamWatchdogPolicy.FormatSummary(_watchdogEnabled, _watchdogStallSeconds, _watchdogRestartCount);
+    }
+
+    private void WatchdogTimer_Tick(object? sender, EventArgs e)
+    {
+        if (_shuttingDown || !_watchdogEnabled || !_running || _iqPlaybackActive || _watchdogRestartInProgress) return;
+        var now = Environment.TickCount64;
+        if (StreamWatchdogPolicy.IsRestartCooldownActive(_lastWatchdogRestartTickMs, now, _watchdogStallSeconds)) return;
+        if (!_engine.IsStreamStalled(_watchdogStallSeconds)) return;
+        _engine.GetStreamHealth(out var dataAgeSeconds, out var dspAgeSeconds);
+        _watchdogRestartInProgress = true;
+        _watchdogRestartCount++;
+        UpdateWatchdogUi();
+        try
+        {
+            AppLog.Warning(string.Create(CultureInfo.InvariantCulture,
+                $"Watchdog: stream stalled (data age {dataAgeSeconds:0.0} s, DSP age {dspAgeSeconds:0.0} s); restarting receiver (restart #{_watchdogRestartCount})"));
+            RestartReceiver();
+            UpdateWatchdogUi();
+            ShowToast("Receiver restarted by watchdog");
+            AppLog.Info($"Watchdog: receiver restart #{_watchdogRestartCount} completed");
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Watchdog: receiver restart failed", ex);
+            ShowToast("Watchdog restart failed", error: true);
+        }
+        finally
+        {
+            _lastWatchdogRestartTickMs = Environment.TickCount64;
+            _watchdogRestartInProgress = false;
+        }
+    }
+
+    private void RecoveryTimer_Tick(object? sender, EventArgs e)
+    {
+        if (!_recoveryDirty) return;
+        _recoveryDirty = false;
+        WriteRecoveryCheckpoint();
+    }
+
+    private void WriteRecoveryCheckpoint()
+    {
+        if (_shuttingDown || _initializing) return;
+        if (!string.IsNullOrEmpty(CommandLineRuntime.Options.ProfilePath)) return;
+        try
+        {
+            CrashRecoveryStore.Save(CaptureSettings());
+            AppLog.Debug("Crash recovery checkpoint saved");
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warning("Crash recovery checkpoint failed", ex);
+        }
     }
 
     private void FrequencyCalibrationButton_Click(object sender, RoutedEventArgs e)
@@ -7598,6 +7865,7 @@ public partial class MainWindow : Window
         if (_initializing) return;
         if (ManufacturerCombo.SelectedItem is not string manufacturer) return;
         StoreActiveSwapIqProfile();
+        StoreActiveBiasTeeProfile();
         _selectedManufacturer = manufacturer;
         _initializing = true;
         var models = SdrReceiverCatalog.ForManufacturer(manufacturer);
@@ -7615,6 +7883,7 @@ public partial class MainWindow : Window
         if (_initializing) return;
         if (ModelCombo.SelectedItem is not SdrReceiverModel model) return;
         StoreActiveSwapIqProfile();
+        StoreActiveBiasTeeProfile();
         _selectedModelId = model.Id;
         OnReceiverModelChanged();
     }
@@ -8807,6 +9076,7 @@ public partial class MainWindow : Window
         if (_initializing) return;
         if (DeviceCombo.SelectedIndex < 0 || DeviceCombo.SelectedIndex >= _devices.Count) return;
         StoreActiveSwapIqProfile();
+        StoreActiveBiasTeeProfile();
         var selected = _devices[DeviceCombo.SelectedIndex];
         var selectedSerial = DeviceSerialPinPolicy.NormalizeSerial(selected.Serial);
         if (_pinnedDeviceSerial.Length > 0 &&
@@ -8862,6 +9132,7 @@ public partial class MainWindow : Window
             }
 
             StoreActiveSwapIqProfile();
+        StoreActiveBiasTeeProfile();
             _pinnedDeviceSerial = serial;
             UpdateDeviceSerialPinUi();
             SaveSettings();
@@ -8871,6 +9142,7 @@ public partial class MainWindow : Window
         else
         {
             StoreActiveSwapIqProfile();
+        StoreActiveBiasTeeProfile();
             _pinnedDeviceSerial = string.Empty;
             UpdateDeviceSerialPinUi();
             RefreshDevices(showToast: false);
@@ -9716,12 +9988,14 @@ public partial class MainWindow : Window
         if (!_running)
         {
             _biasTee = desired;
+            StoreActiveBiasTeeProfile();
             return;
         }
 
         if (_engine.SetBiasTee(desired))
         {
             _biasTee = desired;
+            StoreActiveBiasTeeProfile();
             ShowToast(desired ? "Bias-T enabled (5 V on the antenna port)" : "Bias-T disabled");
         }
         else
@@ -9730,6 +10004,7 @@ public partial class MainWindow : Window
             BiasTeeSwitch.IsChecked = false;
             _initializing = false;
             _biasTee = false;
+            StoreActiveBiasTeeProfile();
             ShowToast("Bias-T is not supported by this dongle.", error: true);
         }
     }
@@ -9739,6 +10014,7 @@ public partial class MainWindow : Window
         if (_initializing) return;
         _swapIq = SwapIqSwitch.IsChecked == true;
         StoreActiveSwapIqProfile();
+        StoreActiveBiasTeeProfile();
         if (_running)
         {
             _engine.SetSwapIq(_swapIq);
@@ -9763,6 +10039,7 @@ public partial class MainWindow : Window
     {
         _activeReceiverProfileKey = GetReceiverProfileKey();
         LoadSwapIqForActiveProfile(seedIfMissing: true);
+        LoadBiasTeeForActiveProfile(seedIfMissing: true);
         UpdateSignalScaleUi();
         UpdateSignalDisplay(_lastSignalDbfs);
     }
@@ -9781,8 +10058,47 @@ public partial class MainWindow : Window
     {
         _activeReceiverProfileKey = GetReceiverProfileKey();
         LoadSwapIqForActiveProfile(seedIfMissing: true);
+        LoadBiasTeeForActiveProfile(seedIfMissing: false);
         UpdateSignalScaleUi();
         UpdateSignalDisplay(_lastSignalDbfs);
+    }
+
+    private void StoreActiveBiasTeeProfile()
+    {
+        if (_activeReceiverProfileKey.Length == 0)
+        {
+            _activeReceiverProfileKey = GetReceiverProfileKey();
+        }
+
+        BiasTeeProfileStore.Set(_biasTeeProfiles, _activeReceiverProfileKey, _biasTee);
+    }
+
+    private void LoadBiasTeeForActiveProfile(bool seedIfMissing)
+    {
+        if (_activeReceiverProfileKey.Length == 0) return;
+        if (BiasTeeProfileStore.TryGet(_biasTeeProfiles, _activeReceiverProfileKey, out var saved))
+        {
+            _biasTee = saved;
+        }
+        else
+        {
+            _biasTee = seedIfMissing && _biasTee;
+            BiasTeeProfileStore.Set(_biasTeeProfiles, _activeReceiverProfileKey, _biasTee);
+        }
+
+        var wasInitializing = _initializing;
+        _initializing = true;
+        BiasTeeSwitch.IsChecked = _biasTee;
+        _initializing = wasInitializing;
+        if (_running && BiasTeeSwitch.IsEnabled && !_engine.SetBiasTee(_biasTee))
+        {
+            _biasTee = false;
+            BiasTeeProfileStore.Set(_biasTeeProfiles, _activeReceiverProfileKey, false);
+            wasInitializing = _initializing;
+            _initializing = true;
+            BiasTeeSwitch.IsChecked = false;
+            _initializing = wasInitializing;
+        }
     }
 
     private void LoadSwapIqForActiveProfile(bool seedIfMissing)

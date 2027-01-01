@@ -1,8 +1,11 @@
 using System.Diagnostics;
 using System.IO;
 using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Media;
 using System.Windows.Threading;
 using AetherSdr.App.Themes;
+using AetherSdr.Core.Engine;
 using AetherSdr.Core.Logging;
 using AetherSdr.Core.Settings;
 using AetherSdr.Core.Startup;
@@ -11,6 +14,9 @@ namespace AetherSdr.App;
 
 public partial class App : Application
 {
+    public static CrashRecoverySnapshot? RecoveredSnapshot { get; set; }
+    public static bool AppliedGpuRenderingEnabled { get; private set; } = GpuRenderingPolicy.DefaultEnabled;
+
     public bool RestartRequested { get; set; }
 
     protected override void OnStartup(StartupEventArgs e)
@@ -22,6 +28,10 @@ public partial class App : Application
         AppLog.Configure(startupSettings.LogLevel, startupSettings.LogRotationSizeMb, startupSettings.LogMaxFiles);
         var version = typeof(App).Assembly.GetName().Version;
         AppLog.Info($"Starting AetherSDR {version} ({(options.Headless ? "headless" : "windowed")})");
+        if (RecoveredSnapshot != null)
+        {
+            AppLog.Info($"Crash recovery: restoring state from checkpoint saved at {RecoveredSnapshot.SavedAt:O}");
+        }
         if (!string.IsNullOrEmpty(options.ProfilePath))
         {
             AppLog.Info($"Profile: {options.ProfilePath}{(ProfileStore.Exists(options.ProfilePath) ? " (loaded)" : " (new)")}");
@@ -46,6 +56,10 @@ public partial class App : Application
             return;
         }
 
+        AppliedGpuRenderingEnabled = startupSettings.GpuRenderingEnabled;
+        RenderOptions.ProcessRenderMode = startupSettings.GpuRenderingEnabled
+            ? RenderMode.Default
+            : RenderMode.SoftwareOnly;
         ThemeManager.Apply(startupSettings.Theme, startupSettings.AccentColor);
         UiFontScale.Initialize();
         UiFontScale.Apply(UiFontScale.NormalizePercent(startupSettings.FontScalePercent) / 100.0);
@@ -67,7 +81,15 @@ public partial class App : Application
 
     private static AppSettings LoadStartupSettings(CommandLineOptions options)
     {
+        RecoveredSnapshot = null;
         if (!string.IsNullOrEmpty(options.ProfilePath)) return ProfileStore.Load(options.ProfilePath);
+        var recovery = CrashRecoveryStore.TryLoad();
+        if (recovery != null)
+        {
+            RecoveredSnapshot = recovery;
+            return recovery.Settings;
+        }
+
         var saved = SettingsStore.Load();
         var config = ConfigFile.FindExisting();
         if (config != null && ConfigFile.TryLoad(config, out var settings)) return settings;

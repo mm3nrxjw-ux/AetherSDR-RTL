@@ -16,6 +16,8 @@ public sealed record SdrStartOptions
     public uint SampleRate { get; init; } = 2048000;
     public uint CenterFrequency { get; init; } = 100000000;
     public int Ppm { get; init; }
+    public DspThreadPriority DspThreadPriority { get; init; } = DspThreadPriority.Normal;
+    public int DspThreadAffinityCore { get; init; } = -1;
     public bool GainAuto { get; init; } = true;
     public int GainTenthDb { get; init; } = 300;
     public bool RtlAgc { get; init; }
@@ -228,4 +230,10 @@ public sealed record EngineStatus(
     AdaptiveFilterMode AdaptiveFilterMode,
     double AdaptiveFilterStrength,
     bool EqualizerEnabled,
-    double[] EqualizerGains);
+    double[] EqualizerGains,
+    DspThreadPriority DspThreadPriority = DspThreadPriority.Normal,
+    int DspThreadAffinityCore = -1,
+    DspThreadPriority ActiveDspThreadPriority = DspThreadPriority.Normal,
+    int ActiveDspThreadAffinityCore = -1,
+    double DataAgeSeconds = 0,
+    double DspAgeSeconds = 0);

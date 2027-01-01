@@ -169,6 +169,12 @@ public sealed class SdrEngine : IDisposable
     private bool _tunerFilterBandwidthSupported;
     private TunerFilterBandwidthMode _tunerFilterBandwidth = TunerFilterBandwidthMode.Auto;
     private int _ppm;
+    private DspThreadPriority _dspThreadPriority = DspThreadPriority.Normal;
+    private int _dspThreadAffinityCore = -1;
+    private DspThreadPriority _activeDspThreadPriority = DspThreadPriority.Normal;
+    private int _activeDspThreadAffinityCore = -1;
+    private long _lastDataTickMs;
+    private long _lastDspTickMs;
     private bool _rtlAgc;
     private bool _rtlAgcSupported = true;
     private bool _rtlAgcTuningSupported;
@@ -443,6 +449,8 @@ public sealed class SdrEngine : IDisposable
                     _equalizerGains = AudioEqualizerPolicy.ParseGains(options.EqualizerGains);
                     _offsetTuningEnabled = options.OffsetTuningEnabled;
                     _offsetTuningHz = Math.Clamp(options.OffsetTuningHz, 50_000.0, 1_000_000.0);
+                    _dspThreadPriority = ThreadTuningPolicy.NormalizePriority(options.DspThreadPriority);
+                    _dspThreadAffinityCore = ThreadTuningPolicy.NormalizeAffinityCore(options.DspThreadAffinityCore);
                     _upconverterEnabled = upconverterEnabled;
                     _upconverterLoHz = upconverterLoHz;
                     _upconverterMode = upconverterMode;
@@ -532,6 +540,9 @@ public sealed class SdrEngine : IDisposable
                 StartAudioOutput(options.AudioDeviceId);
 
                 _running = true;
+                var startTick = Environment.TickCount64;
+                Volatile.Write(ref _lastDataTickMs, startTick);
+                Volatile.Write(ref _lastDspTickMs, startTick);
                 _dspThread = new Thread(DspLoop) { IsBackground = true, Name = "AetherSDR DSP" };
                 _dspThread.Start();
                 receiver.Start(OnReceiverData, OnReceiverError);
@@ -2554,6 +2565,7 @@ public sealed class SdrEngine : IDisposable
             }
         }
 
+        GetStreamHealth(out var dataAgeSeconds, out var dspAgeSeconds);
         lock (_statusLock)
         {
             return new EngineStatus(
@@ -2690,7 +2702,13 @@ public sealed class SdrEngine : IDisposable
                 adaptiveFilterMode,
                 adaptiveFilterStrength,
                 equalizerEnabled,
-                (double[])equalizerGains.Clone());
+                (double[])equalizerGains.Clone(),
+                _dspThreadPriority,
+                _dspThreadAffinityCore,
+                _activeDspThreadPriority,
+                _activeDspThreadAffinityCore,
+                dataAgeSeconds,
+                dspAgeSeconds);
         }
     }
 
@@ -2711,6 +2729,7 @@ public sealed class SdrEngine : IDisposable
     private unsafe void OnReceiverData(IntPtr buffer, int length)
     {
         if (!_running || length <= 0) return;
+        Volatile.Write(ref _lastDataTickMs, Environment.TickCount64);
         var span = new ReadOnlySpan<byte>((void*)buffer, length);
         if (_ring.Write(span) > 0)
         {
@@ -2720,6 +2739,13 @@ public sealed class SdrEngine : IDisposable
 
     private void DspLoop()
     {
+        var tuning = DspThreadTuner.ApplyToCurrentThread(_dspThreadPriority, _dspThreadAffinityCore);
+        lock (_statusLock)
+        {
+            _activeDspThreadPriority = tuning.AppliedPriority;
+            _activeDspThreadAffinityCore = tuning.AppliedAffinityCore;
+        }
+
         while (_running)
         {
             _dataEvent.WaitOne(20);
@@ -2733,10 +2759,39 @@ public sealed class SdrEngine : IDisposable
                 var samples = bytesRead / 2;
                 var validBytes = samples * 2;
                 ProcessBlock(_rawBlock.AsSpan(0, validBytes), samples);
+                Volatile.Write(ref _lastDspTickMs, Environment.TickCount64);
                 WriteIqRecordingChunk(_rawBlock.AsSpan(0, validBytes));
                 if (bytesRead < _rawBlock.Length) break;
             }
         }
+    }
+
+    public void GetStreamHealth(out double dataAgeSeconds, out double dspAgeSeconds)
+    {
+        var now = Environment.TickCount64;
+        dataAgeSeconds = StreamWatchdogPolicy.GetAgeSeconds(Volatile.Read(ref _lastDataTickMs), now);
+        dspAgeSeconds = StreamWatchdogPolicy.GetAgeSeconds(Volatile.Read(ref _lastDspTickMs), now);
+    }
+
+    public bool IsStreamStalled(double thresholdSeconds)
+    {
+        if (!_running || thresholdSeconds <= 0) return false;
+        lock (_playbackLock)
+        {
+            if (_playbackActive) return false;
+        }
+
+        lock (_controlLock)
+        {
+            if (_receiver == null) return false;
+        }
+
+        var now = Environment.TickCount64;
+        return StreamWatchdogPolicy.IsStalled(
+            Volatile.Read(ref _lastDataTickMs),
+            Volatile.Read(ref _lastDspTickMs),
+            now,
+            thresholdSeconds);
     }
 
     private void ProcessBlock(ReadOnlySpan<byte> rawIq, int samples)

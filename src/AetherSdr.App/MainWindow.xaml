@@ -879,6 +879,7 @@
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
                             </Grid.RowDefinitions>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="72"/>
@@ -1115,6 +1116,21 @@
                                 </StackPanel>
                             </Grid>
                             <TextBlock x:Name="FftSettingsHint" Grid.Row="7" Grid.Column="0" Grid.ColumnSpan="6" Text="4096-pt FFT · Hann window · 4-frame averaging · 50% overlap" Style="{StaticResource MutedText}" FontSize="10" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"/>
+
+                            <Grid x:Name="GpuRenderingPanel" Grid.Row="8" Grid.Column="0" Grid.ColumnSpan="6" Margin="0,8,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="GPU RENDERING" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
+                                <CheckBox x:Name="GpuRenderingSwitch" Grid.Column="1" AutomationProperties.Name="GPU rendering" AutomationProperties.HelpText="Use GPU hardware acceleration for the spectrum and waterfall; turn off to force software rendering. Restart AetherSDR to apply a change." Style="{StaticResource ToggleSwitch}" Margin="10,0,0,0" VerticalAlignment="Center" IsChecked="True" Checked="GpuRenderingSwitch_Changed" Unchecked="GpuRenderingSwitch_Changed" ToolTip="GPU-accelerated spectrum and waterfall"/>
+                                <TextBlock x:Name="GpuRenderingValue" Grid.Column="2" Text="On" Style="{StaticResource ValueLabel}" Margin="10,0,0,0" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="GpuRenderingHint" Grid.Column="3" Text="Hardware-accelerated spectrum and waterfall" Style="{StaticResource MutedText}" FontSize="10" Margin="12,0,0,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                <Button x:Name="GpuRenderingRestartButton" Grid.Column="4" Content="Restart to apply" Style="{StaticResource SecondaryButton}" Height="24" Padding="8,0" Margin="8,0,0,0" FontSize="11" VerticalAlignment="Center" Visibility="Collapsed" Click="RestartForGpuButton_Click" AutomationProperties.Name="Restart to apply GPU rendering" AutomationProperties.HelpText="Restart AetherSDR to apply the GPU rendering setting."/>
+                            </Grid>
 
                             <Button x:Name="ResetDisplayButton" AutomationProperties.Name="Reset display appearance" AutomationProperties.HelpText="Reset spectrum and waterfall color, contrast, brightness, and sensitivity." Grid.Row="0" Grid.RowSpan="2" Grid.Column="5" Content="↺" Style="{StaticResource IconButton}" Width="30" Height="30" FontSize="16" VerticalAlignment="Center" Click="ResetDisplayButton_Click" ToolTip="Reset spectrum and waterfall appearance"/>
                         </Grid>
@@ -1366,6 +1382,35 @@
                             <Button x:Name="PpmCalibrationButton" Content="PPM wizard..." Style="{StaticResource SecondaryButton}" HorizontalAlignment="Stretch" Margin="0,6,0,0" Click="PpmCalibrationButton_Click" AutomationProperties.Name="PPM calibration wizard" AutomationProperties.HelpText="Measure a known carrier and write the active band's PPM offset." ToolTip="Measure a known carrier and write the active band's PPM offset"/>
                             <Button x:Name="FrequencyCalibrationButton" Content="Frequency calibration..." Style="{StaticResource SecondaryButton}" HorizontalAlignment="Stretch" Margin="0,6,0,0" Click="FrequencyCalibrationButton_Click" AutomationProperties.Name="Frequency calibration table" AutomationProperties.HelpText="Open the per-band frequency correction table."/>
                             <TextBlock x:Name="FrequencyCalibrationSummary" Text="Frequency calibration: 0 Hz on FM Broadcast" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                            <Grid Margin="0,10,0,0">
+                                <TextBlock Text="DSP THREAD" Style="{StaticResource FieldLabel}" Margin="0"/>
+                                <TextBlock x:Name="DspThreadSummary" Text="Normal · Auto (any core)" Style="{StaticResource MutedText}" HorizontalAlignment="Right"/>
+                            </Grid>
+                            <Grid Margin="0,3,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <ComboBox x:Name="DspThreadPriorityCombo" Grid.Column="0" Margin="0,0,4,0" AutomationProperties.Name="DSP thread priority" AutomationProperties.HelpText="Priority for the DSP thread: Lowest, Below normal, Normal, Above normal, or Highest. Applies on next Start Receiver." Style="{StaticResource DarkComboBox}" SelectedIndex="2" SelectionChanged="DspThreadPriorityCombo_SelectionChanged">
+                                    <ComboBoxItem Content="Lowest" Tag="Lowest"/>
+                                    <ComboBoxItem Content="Below normal" Tag="BelowNormal"/>
+                                    <ComboBoxItem Content="Normal" Tag="Normal"/>
+                                    <ComboBoxItem Content="Above normal" Tag="AboveNormal"/>
+                                    <ComboBoxItem Content="Highest" Tag="Highest"/>
+                                </ComboBox>
+                                <ComboBox x:Name="DspThreadCoreCombo" Grid.Column="1" Margin="4,0,0,0" AutomationProperties.Name="DSP thread CPU core" AutomationProperties.HelpText="CPU core affinity for the DSP thread. Auto leaves the thread unrestricted. Applies on next Start Receiver." Style="{StaticResource DarkComboBox}" SelectedIndex="0" SelectionChanged="DspThreadCoreCombo_SelectionChanged"/>
+                            </Grid>
+                            <TextBlock x:Name="DspThreadHint" Text="DSP thread: Normal · Auto (any core) · applies on next Start Receiver" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                            <Grid Margin="0,10,0,0">
+                                <TextBlock Text="RECEIVER WATCHDOG" Style="{StaticResource FieldLabel}" Margin="0"/>
+                                <TextBlock x:Name="WatchdogTimeoutValue" Text="5 s" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right"/>
+                            </Grid>
+                            <Grid Margin="0,2,0,0">
+                                <TextBlock Text="Auto-restart stalled stream" FontSize="12" Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center"/>
+                                <CheckBox x:Name="WatchdogSwitch" AutomationProperties.Name="Receiver watchdog" AutomationProperties.HelpText="Restart the receiver automatically when the IQ stream or DSP processing stalls." Style="{StaticResource ToggleSwitch}" HorizontalAlignment="Right" IsChecked="True" Checked="WatchdogSwitch_Changed" Unchecked="WatchdogSwitch_Changed"/>
+                            </Grid>
+                            <Slider x:Name="WatchdogTimeoutSlider" AutomationProperties.Name="Watchdog stall timeout" AutomationProperties.HelpText="Restart the receiver after the stream stalls for this many seconds, from 2 to 60." Style="{StaticResource DarkSlider}" Minimum="2" Maximum="60" Value="5" IsSnapToTickEnabled="True" TickFrequency="1" SmallChange="1" LargeChange="5" ValueChanged="WatchdogTimeoutSlider_ValueChanged"/>
+                            <TextBlock x:Name="WatchdogSummary" Text="Watchdog: on · restart after 5 s stall · 0 restarts" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,4,0,0"/>
 
                             <Grid Margin="0,2,0,0">
                                 <Grid.RowDefinitions>

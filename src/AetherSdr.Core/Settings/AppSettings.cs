@@ -121,6 +121,10 @@ public sealed class AppSettings
     public int PpmVhfOffset { get; set; }
     public int PpmUhfOffset { get; set; }
     public string FrequencyCalibrationTable { get; set; } = string.Empty;
+    public DspThreadPriority DspThreadPriority { get; set; } = DspThreadPriority.Normal;
+    public int DspThreadAffinityCore { get; set; } = -1;
+    public bool WatchdogEnabled { get; set; } = true;
+    public int WatchdogStallSeconds { get; set; } = 5;
     public bool GainAuto { get; set; } = true;
     public int GainTenthDb { get; set; } = 300;
     public string GainStageTable { get; set; } = string.Empty;
@@ -155,6 +159,7 @@ public sealed class AppSettings
     public double IqImbalanceAmplitudeDb { get; set; }
     public double IqImbalancePhaseDeg { get; set; }
     public bool BiasTee { get; set; }
+    public string BiasTeeProfiles { get; set; } = string.Empty;
     public string SelectedManufacturer { get; set; } = SdrReceiverCatalog.Default.Manufacturer;
     public string SelectedModelId { get; set; } = SdrReceiverCatalog.Default.Id;
     public bool SwapIq { get; set; }
@@ -184,6 +189,7 @@ public sealed class AppSettings
     public double CompressorAttackMs { get; set; } = 10.0;
     public double CompressorReleaseMs { get; set; } = 150.0;
     public bool SignalScaleSPoints { get; set; }
+    public bool GpuRenderingEnabled { get; set; } = true;
     public bool SignalScaleDbm { get; set; }
     public double SignalDbmOffsetDb { get; set; }
     public double AntennaOffsetDb { get; set; }
