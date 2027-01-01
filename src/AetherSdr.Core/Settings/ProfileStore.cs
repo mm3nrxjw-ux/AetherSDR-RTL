@@ -65,4 +65,82 @@ public static class ProfileStore
 
     public static string DisplayName(string path) =>
         string.IsNullOrWhiteSpace(path) ? string.Empty : Path.GetFileNameWithoutExtension(path);
+
+    public static IReadOnlyList<string> ListProfiles(string? directory = null)
+    {
+        var folder = string.IsNullOrWhiteSpace(directory) ? ProfilesDirectory : directory;
+        if (!Directory.Exists(folder)) return Array.Empty<string>();
+        return Directory.EnumerateFiles(folder, "*" + ProfileExtension)
+            .Select(path => Path.GetFileNameWithoutExtension(path) ?? string.Empty)
+            .Where(name => name.Length > 0)
+            .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
+
+    public static bool Delete(string nameOrPath)
+    {
+        var path = ResolvePath(nameOrPath);
+        if (path.Length == 0 || !File.Exists(path)) return false;
+        File.Delete(path);
+        return true;
+    }
+
+    public static void Export(string nameOrPath, string destinationPath)
+    {
+        var source = ResolvePath(nameOrPath);
+        if (source.Length == 0 || !File.Exists(source))
+        {
+            throw new FileNotFoundException("Profile not found.", nameOrPath);
+        }
+
+        if (string.IsNullOrWhiteSpace(destinationPath)) throw new ArgumentException("Destination path is required.", nameof(destinationPath));
+        var target = destinationPath.Trim();
+        if (Directory.Exists(target) || target.EndsWith('\\') || target.EndsWith('/'))
+        {
+            Directory.CreateDirectory(target);
+            target = Path.Combine(target, Path.GetFileName(source));
+        }
+        else
+        {
+            var parent = Path.GetDirectoryName(Path.GetFullPath(target));
+            if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+        }
+
+        var fullTarget = Path.GetFullPath(target);
+        if (!string.Equals(Path.GetFullPath(source), fullTarget, StringComparison.OrdinalIgnoreCase))
+        {
+            File.Copy(source, fullTarget, overwrite: true);
+        }
+    }
+
+    public static string Import(string sourcePath, string? targetName = null, string? directory = null)
+    {
+        if (string.IsNullOrWhiteSpace(sourcePath) || !File.Exists(sourcePath))
+        {
+            throw new FileNotFoundException("Profile file not found.", sourcePath);
+        }
+
+        var folder = string.IsNullOrWhiteSpace(directory) ? ProfilesDirectory : directory;
+        var fileName = !string.IsNullOrWhiteSpace(targetName)
+            ? NormalizeName(targetName) + ProfileExtension
+            : Path.GetFileName(sourcePath);
+        if (string.IsNullOrWhiteSpace(fileName)) fileName = "profile" + ProfileExtension;
+        if (!fileName.EndsWith(ProfileExtension, StringComparison.OrdinalIgnoreCase)) fileName += ProfileExtension;
+        Directory.CreateDirectory(folder);
+        var targetPath = Path.GetFullPath(Path.Combine(folder, fileName));
+        var sourceFull = Path.GetFullPath(sourcePath);
+        if (!string.Equals(sourceFull, targetPath, StringComparison.OrdinalIgnoreCase))
+        {
+            File.Copy(sourceFull, targetPath, overwrite: true);
+        }
+
+        return targetPath;
+    }
+
+    public static string? ResolveStartupProfilePath(AppSettings settings)
+    {
+        if (settings == null || string.IsNullOrWhiteSpace(settings.StartupProfile)) return null;
+        var path = ResolvePath(settings.StartupProfile);
+        return path.Length > 0 && File.Exists(path) ? path : null;
+    }
 }

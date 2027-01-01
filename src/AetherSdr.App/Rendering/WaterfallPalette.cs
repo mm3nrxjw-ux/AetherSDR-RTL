@@ -95,6 +95,17 @@ public static class WaterfallPalette
     public static byte[] Build(double hueShiftDegrees, double contrast, double brightness) =>
         Build(WaterfallPalettePreset.Magma, hueShiftDegrees, contrast, brightness, SpectrumDisplayPolicy.DefaultGamma);
 
+    public static byte[] BuildCustom(
+        string colorMap,
+        double hueShiftDegrees,
+        double contrast,
+        double brightness,
+        double gamma)
+    {
+        var stops = WaterfallColorMap.Parse(colorMap);
+        return WaterfallColorMap.BuildBgra(stops, hueShiftDegrees, contrast, brightness, gamma);
+    }
+
     public static byte[] Build(
         WaterfallPalettePreset preset,
         double hueShiftDegrees,

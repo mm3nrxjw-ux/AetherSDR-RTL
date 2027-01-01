@@ -159,12 +159,14 @@
                                     <MenuItem Header="140%" IsCheckable="True" Click="FontScaleMenuItem_Click" Tag="140"/>
                                     <MenuItem Header="150%" IsCheckable="True" Click="FontScaleMenuItem_Click" Tag="150"/>
                                 </MenuItem>
+                                <MenuItem Header="Scheduled actions..." Click="ScheduledActionsMenuItem_Click" ToolTip="Run receiver, recording, and tuning actions automatically at set times."/>
                                 <MenuItem Header="Keyboard shortcuts..." Click="KeyboardShortcutsMenuItem_Click"/>
                                 <Separator/>
                                 <MenuItem Header="Minimize to tray" Click="MinimizeToTrayMenuItem_Click" InputGestureText="Ctrl+Shift+W"/>
                             </ContextMenu>
                         </Button.ContextMenu>
                     </Button>
+                    <Button x:Name="ProfilesButton" AutomationProperties.Name="Device profiles" AutomationProperties.HelpText="Save, load, import, export, and choose a startup device profile." Style="{StaticResource SecondaryButton}" Height="30" Padding="10,0" FontSize="11" Margin="0,0,8,0" Click="ProfilesButton_Click" ToolTip="Save, load, import, and export device profiles">Profiles</Button>
                     <Button x:Name="LogsButton" AutomationProperties.Name="Logging" AutomationProperties.HelpText="Configure log level, rotation, and retained log files." Style="{StaticResource SecondaryButton}" Height="30" Padding="10,0" FontSize="11" Margin="0,0,8,0" Click="LogsButton_Click" ToolTip="Logging settings and logs folder">Logs</Button>
                     <Button x:Name="ConfigButton" AutomationProperties.Name="Config" AutomationProperties.HelpText="Create the INI or JSON config file and show its path." Style="{StaticResource SecondaryButton}" Height="30" Padding="10,0" FontSize="11" Margin="0,0,8,0" Click="ConfigButton_Click" ToolTip="Create the INI/JSON config file and show its path">Config</Button>
                     <Button x:Name="DiagnosticsButton" AutomationProperties.Name="Diagnostics" AutomationProperties.HelpText="Collect logs, versions, and device information into a zip bundle." Style="{StaticResource SecondaryButton}" Height="30" Padding="10,0" FontSize="11" Margin="0,0,8,0" Click="DiagnosticsButton_Click" ToolTip="Collect logs, versions, and device info into a zip bundle">Diagnostics</Button>
@@ -270,6 +272,32 @@
                                 <CheckBox x:Name="OffsetTuningSwitch" AutomationProperties.Name="Offset tuning" AutomationProperties.HelpText="Shift the hardware local oscillator away from the tuned frequency to avoid the DC spike." Style="{StaticResource ToggleSwitch}" HorizontalAlignment="Right" Checked="OffsetTuningSwitch_Changed" Unchecked="OffsetTuningSwitch_Changed" ToolTip="Shift the hardware LO away from the tuned frequency to avoid the DC spike"/>
                             </Grid>
                             <Slider x:Name="OffsetTuningSlider" AutomationProperties.Name="Offset tuning" AutomationProperties.HelpText="Hardware local oscillator offset from 100 to 1000 kHz." Style="{StaticResource DarkSlider}" Minimum="100" Maximum="1000" Value="500" SmallChange="10" LargeChange="100" ValueChanged="OffsetTuningSlider_ValueChanged"/>
+
+                            <Grid Margin="0,10,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="REPEATER" Style="{StaticResource FieldLabel}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                <ComboBox x:Name="RepeaterShiftCombo" Grid.Column="1" AutomationProperties.Name="Repeater shift" AutomationProperties.HelpText="Simplex, positive offset, or negative offset for repeater operation." Style="{StaticResource DarkComboBox}" SelectionChanged="RepeaterShiftCombo_SelectionChanged">
+                                    <ComboBoxItem Content="Simplex" Tag="Simplex" IsSelected="True"/>
+                                    <ComboBoxItem Content="+ Offset" Tag="Plus"/>
+                                    <ComboBoxItem Content="− Offset" Tag="Minus"/>
+                                </ComboBox>
+                                <Button x:Name="RepeaterApplyButton" Grid.Column="2" Content="Apply" Style="{StaticResource SecondaryButton}" Height="28" Padding="8,0" Margin="6,0,0,0" Click="RepeaterApplyButton_Click" AutomationProperties.Name="Apply repeater offset" AutomationProperties.HelpText="Apply the repeater shift and offset frequency."/>
+                            </Grid>
+                            <Grid Margin="0,6,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="OFFSET kHz" Style="{StaticResource FieldLabel}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                <TextBox x:Name="RepeaterOffsetBox" Grid.Column="1" Style="{StaticResource DarkTextBox}" AutomationProperties.Name="Repeater offset" AutomationProperties.HelpText="Repeater TX offset in kHz, for example 600." Text="600" MaxLength="10"/>
+                                <TextBlock Grid.Column="2" Text="TX" Style="{StaticResource FieldLabel}" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                            </Grid>
+                            <TextBlock x:Name="RepeaterSummaryText" Text="Simplex · TX = RX" Style="{StaticResource MutedText}" FontSize="10" TextWrapping="Wrap" Margin="0,4,0,0"/>
                         </StackPanel>
                     </Border>
 
@@ -493,6 +521,31 @@
                                 <TextBlock x:Name="SquelchValue" Text="OFF" Style="{StaticResource ValueLabel}" HorizontalAlignment="Right"/>
                             </Grid>
                             <Slider x:Name="SquelchSlider" AutomationProperties.Name="Squelch" AutomationProperties.HelpText="Squelch threshold from -100 to 0 dBFS." Style="{StaticResource DarkSlider}" Minimum="-100" Maximum="0" Value="-100" SmallChange="1" LargeChange="5" IsSnapToTickEnabled="True" TickFrequency="1" ValueChanged="SquelchSlider_ValueChanged"/>
+                            <Grid Margin="0,6,0,0">
+                                <TextBlock Text="SQUELCH MODE" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
+                                <ComboBox x:Name="SquelchModeCombo" AutomationProperties.Name="Squelch mode" AutomationProperties.HelpText="Choose level squelch, CTCSS tone squelch, DCS code squelch, or squelch off." Style="{StaticResource DarkComboBox}" Width="140" HorizontalAlignment="Right" SelectedIndex="1" SelectionChanged="SquelchModeCombo_SelectionChanged">
+                                    <ComboBoxItem Content="Off" Tag="Off"/>
+                                    <ComboBoxItem Content="Level" Tag="Level" IsSelected="True"/>
+                                    <ComboBoxItem Content="CTCSS" Tag="Ctcss"/>
+                                    <ComboBoxItem Content="DCS" Tag="Dcs"/>
+                                </ComboBox>
+                            </Grid>
+                            <StackPanel x:Name="ToneSquelchPanel" Visibility="Collapsed" Margin="0,6,0,0">
+                                <Grid>
+                                    <TextBlock Text="TONE / CODE" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
+                                    <ComboBox x:Name="CtcssToneCombo" AutomationProperties.Name="CTCSS tone" AutomationProperties.HelpText="Select the CTCSS sub-audible tone frequency for tone squelch." Style="{StaticResource DarkComboBox}" Width="140" HorizontalAlignment="Right" SelectionChanged="CtcssToneCombo_SelectionChanged"/>
+                                    <ComboBox x:Name="DcsCodeCombo" AutomationProperties.Name="DCS code" AutomationProperties.HelpText="Select the DCS digital code for code squelch." Style="{StaticResource DarkComboBox}" Width="140" HorizontalAlignment="Right" Visibility="Collapsed" SelectionChanged="DcsCodeCombo_SelectionChanged"/>
+                                </Grid>
+                                <Grid Margin="0,6,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="ToneDetectedText" Grid.Column="0" Text="Tone detected: —" Style="{StaticResource MutedText}" FontSize="10" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                    <ToggleButton x:Name="ToneScanToggle" Grid.Column="1" Content="Scan tones" Style="{StaticResource ScanToggle}" Height="24" FontSize="10" Padding="8,0" Checked="ToneScanToggle_Changed" Unchecked="ToneScanToggle_Changed" AutomationProperties.Name="Scan CTCSS and DCS tones" AutomationProperties.HelpText="Listen for a CTCSS tone or DCS code on the current signal and apply it."/>
+                                </Grid>
+                                <TextBlock x:Name="ToneSquelchHint" Text="Tone squelch off" Style="{StaticResource MutedText}" FontSize="10" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                            </StackPanel>
 
                             <Grid Margin="0,10,0,0">
                                 <Grid.ColumnDefinitions>
@@ -908,6 +961,8 @@
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
                             </Grid.RowDefinitions>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="72"/>
@@ -990,6 +1045,7 @@
                                     <ComboBoxItem Content="Fire" Tag="Fire"/>
                                     <ComboBoxItem Content="Grayscale" Tag="Grayscale"/>
                                     <ComboBoxItem Content="Classic" Tag="Classic"/>
+                                    <ComboBoxItem Content="Custom" Tag="Custom"/>
                                 </ComboBox>
                             </StackPanel>
                             <StackPanel Grid.Row="2" Grid.Column="2" Margin="0,8,10,0">
@@ -1013,6 +1069,7 @@
                                 </Grid>
                                 <Slider x:Name="WaterfallHistorySlider" AutomationProperties.Name="Waterfall history depth" AutomationProperties.HelpText="Number of waterfall rows retained, from 60 to 600." Style="{StaticResource DarkSlider}" Minimum="60" Maximum="600" Value="360" IsSnapToTickEnabled="True" TickFrequency="10" SmallChange="10" LargeChange="60" ValueChanged="DisplayTraceSlider_ValueChanged"/>
                             </StackPanel>
+                            <Button x:Name="EditColorMapButton" Grid.Row="2" Grid.Column="5" Content="Edit map..." Style="{StaticResource SecondaryButton}" Height="28" Padding="8,0" VerticalAlignment="Bottom" Margin="0,0,0,2" Click="EditColorMapButton_Click" AutomationProperties.Name="Edit waterfall color map" AutomationProperties.HelpText="Edit a custom multi-stop waterfall color map."/>
 
                             <TextBlock Grid.Row="3" Grid.Column="0" Text="TRACES" Style="{StaticResource FieldLabel}" Margin="0,8,0,0" VerticalAlignment="Center"/>
                             <StackPanel Grid.Row="3" Grid.Column="1" Margin="0,8,10,0">
@@ -1183,6 +1240,25 @@
                                 </StackPanel>
                             </Grid>
 
+                            <Grid x:Name="MarkerSettingsPanel" Grid.Row="10" Grid.Column="0" Grid.ColumnSpan="6" Margin="0,8,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="MARKERS" Style="{StaticResource FieldLabel}" Margin="0,0,10,0" VerticalAlignment="Center"/>
+                                <Button x:Name="MarkerASetButton" Grid.Column="1" Content="Set A" Style="{StaticResource SecondaryButton}" Height="24" Padding="8,0" FontSize="10" Margin="0,0,6,0" Click="MarkerASetButton_Click" AutomationProperties.Name="Set marker A" AutomationProperties.HelpText="Place marker A at the current VFO frequency. Right-click the display also sets marker A."/>
+                                <Button x:Name="MarkerBSetButton" Grid.Column="2" Content="Set B" Style="{StaticResource SecondaryButton}" Height="24" Padding="8,0" FontSize="10" Margin="0,0,6,0" Click="MarkerBSetButton_Click" AutomationProperties.Name="Set marker B" AutomationProperties.HelpText="Place marker B at the current VFO frequency. Shift+right-click the display also sets marker B."/>
+                                <Button x:Name="MarkerClearButton" Grid.Column="3" Content="Clear" Style="{StaticResource SecondaryButton}" Height="24" Padding="8,0" FontSize="10" Margin="0,0,12,0" Click="MarkerClearButton_Click" AutomationProperties.Name="Clear spectrum markers" AutomationProperties.HelpText="Clear markers A and B."/>
+                                <TextBlock Grid.Column="4" Text="BANDWIDTH MARKERS" Style="{StaticResource FieldLabel}" Margin="0" VerticalAlignment="Center"/>
+                                <CheckBox x:Name="BandwidthMarkersSwitch" Grid.Column="5" AutomationProperties.Name="Bandwidth markers" AutomationProperties.HelpText="Draw passband edge lines and a bandwidth label on the display." Style="{StaticResource ToggleSwitch}" Margin="8,0,0,0" VerticalAlignment="Center" IsChecked="True" Checked="BandwidthMarkersSwitch_Changed" Unchecked="BandwidthMarkersSwitch_Changed"/>
+                                <TextBlock x:Name="BandwidthMarkersValue" Grid.Column="6" Text="On" Style="{StaticResource ValueLabel}" Margin="10,0,0,0" VerticalAlignment="Center"/>
+                            </Grid>
+                            <TextBlock x:Name="MarkerSummaryText" Grid.Row="11" Grid.Column="0" Grid.ColumnSpan="6" Text="Markers: none" Style="{StaticResource MutedText}" FontSize="10" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"/>
                             <Button x:Name="ResetDisplayButton" AutomationProperties.Name="Reset display appearance" AutomationProperties.HelpText="Reset spectrum and waterfall color, contrast, brightness, and sensitivity." Grid.Row="0" Grid.RowSpan="2" Grid.Column="5" Content="↺" Style="{StaticResource IconButton}" Width="30" Height="30" FontSize="16" VerticalAlignment="Center" Click="ResetDisplayButton_Click" ToolTip="Reset spectrum and waterfall appearance"/>
                         </Grid>
                     </Border>
@@ -1653,6 +1729,16 @@
                             <TextBlock x:Name="ScanHintText" Text="Pauses 140 ms per channel. Stops on signals above squelch, or above -55 dBFS when squelch is off. Audio is muted while scanning and restored on stop." Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,8,0,0"/>
                             <Button x:Name="ScanSkipListButton" Content="Skip list..." Style="{StaticResource SecondaryButton}" HorizontalAlignment="Stretch" Margin="0,8,0,0" Click="ScanSkipListButton_Click" AutomationProperties.Name="Edit scan skip list" AutomationProperties.HelpText="Open the list of frequencies and ranges to skip during scanning."/>
                             <TextBlock x:Name="ScanSkipSummaryText" Text="Skip list: none" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                            <TextBlock Text="SCAN HISTORY" Style="{StaticResource FieldLabel}" Margin="0,10,0,4"/>
+                            <ListBox x:Name="ScanHistoryList" Height="72" Background="{DynamicResource InputBrush}" Foreground="{DynamicResource TextBrush}" BorderBrush="{DynamicResource InputBorderBrush}" BorderThickness="1" FontSize="10.5" AutomationProperties.Name="Scan history" AutomationProperties.HelpText="Recent scan hits with time, frequency, signal level, and source."/>
+                            <Grid Margin="0,6,0,0">
+                                <StackPanel Margin="0,0,48,0">
+                                    <TextBlock Text="Log hits to CSV" FontSize="12" Foreground="{DynamicResource TextBrush}"/>
+                                    <TextBlock x:Name="ScanHistoryHint" Text="Documents\AetherSDR\Logs\scan-history-*.csv" Style="{StaticResource MutedText}" FontSize="10" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                </StackPanel>
+                                <CheckBox x:Name="ScanHistorySwitch" AutomationProperties.Name="Scan history CSV logging" AutomationProperties.HelpText="Log scan hits to a CSV file in Documents\AetherSDR\Logs while the receiver is running." Style="{StaticResource ToggleSwitch}" HorizontalAlignment="Right" VerticalAlignment="Top" Checked="ScanHistorySwitch_Changed" Unchecked="ScanHistorySwitch_Changed"/>
+                            </Grid>
+                            <TextBlock x:Name="ScanHistoryStatusText" Text="Not logging scan history" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,4,0,0"/>
                         </StackPanel>
                     </Border>
 
@@ -1669,6 +1755,46 @@
                             </Grid>
                             <TextBlock x:Name="SignalHistoryStatusText" Text="Not logging" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,6,0,0"/>
                             <Button x:Name="OpenSignalLogsButton" Content="Open logs folder" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Stretch" Margin="0,8,0,0" Click="OpenSignalLogsButton_Click" AutomationProperties.Name="Open signal logs folder" AutomationProperties.HelpText="Open Documents\AetherSDR\Logs in File Explorer."/>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Control interfaces -->
+                    <Border x:Name="ControlInterfacesCard" Style="{StaticResource Card}" Padding="12,8">
+                        <StackPanel>
+                            <TextBlock Text="CONTROL INTERFACES" Style="{StaticResource SectionTitle}" Margin="0,0,0,4"/>
+                            <TextBlock Text="Local TCP/WebSocket API, TCI, and CAT/rigctl servers. Click Apply control interfaces to start or stop servers; ports must be 1-65535." Style="{StaticResource MutedText}" FontSize="10" TextWrapping="Wrap" Margin="0,0,0,6"/>
+                            <Grid Margin="0,2,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="60"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="TCP / WebSocket API" FontSize="12" Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center"/>
+                                <CheckBox x:Name="ControlApiSwitch" Grid.Column="1" AutomationProperties.Name="TCP WebSocket control API" AutomationProperties.HelpText="Enable the local JSON control API over TCP or WebSocket." Style="{StaticResource ToggleSwitch}" Margin="0,0,8,0" VerticalAlignment="Center" Checked="ControlInterfacesSwitch_Changed" Unchecked="ControlInterfacesSwitch_Changed"/>
+                                <TextBox x:Name="ControlApiPortBox" Grid.Column="2" Style="{StaticResource DarkTextBox}" Text="7356" MaxLength="5" AutomationProperties.Name="Control API port" AutomationProperties.HelpText="TCP port for the JSON control API, default 7356."/>
+                            </Grid>
+                            <Grid Margin="0,6,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="60"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="TCI protocol" FontSize="12" Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center"/>
+                                <CheckBox x:Name="TciSwitch" Grid.Column="1" AutomationProperties.Name="TCI protocol server" AutomationProperties.HelpText="Enable the TCI protocol server over WebSocket or TCP." Style="{StaticResource ToggleSwitch}" Margin="0,0,8,0" VerticalAlignment="Center" Checked="ControlInterfacesSwitch_Changed" Unchecked="ControlInterfacesSwitch_Changed"/>
+                                <TextBox x:Name="TciPortBox" Grid.Column="2" Style="{StaticResource DarkTextBox}" Text="50001" MaxLength="5" AutomationProperties.Name="TCI port" AutomationProperties.HelpText="TCP port for TCI, default 50001."/>
+                            </Grid>
+                            <Grid Margin="0,6,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="60"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="CAT / rigctl" FontSize="12" Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center"/>
+                                <CheckBox x:Name="CatSwitch" Grid.Column="1" AutomationProperties.Name="CAT rigctl server" AutomationProperties.HelpText="Enable the CAT rigctl-compatible TCP server." Style="{StaticResource ToggleSwitch}" Margin="0,0,8,0" VerticalAlignment="Center" Checked="ControlInterfacesSwitch_Changed" Unchecked="ControlInterfacesSwitch_Changed"/>
+                                <TextBox x:Name="CatPortBox" Grid.Column="2" Style="{StaticResource DarkTextBox}" Text="4532" MaxLength="5" AutomationProperties.Name="CAT port" AutomationProperties.HelpText="TCP port for CAT/rigctl, default 4532."/>
+                            </Grid>
+                            <Button x:Name="ControlInterfacesApplyButton" Content="Apply control interfaces" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Stretch" Margin="0,8,0,0" Click="ControlInterfacesApplyButton_Click" AutomationProperties.Name="Apply control interfaces" AutomationProperties.HelpText="Validate ports and start or stop the enabled control servers."/>
+                            <TextBlock x:Name="ControlInterfacesStatusText" Text="Control interfaces off" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,4,0,0"/>
                         </StackPanel>
                     </Border>
                 </StackPanel>

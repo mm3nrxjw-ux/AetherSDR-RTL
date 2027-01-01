@@ -59,6 +59,8 @@ public sealed class Demodulator
     private readonly float[] _demodMono;
     private readonly float[] _decimatedL;
     private readonly float[] _decimatedR;
+    private readonly float[] _subAudio;
+    private int _subAudioCount;
 
     private readonly FmStereoDecoder? _fmStereo;
     private readonly RealDecimator? _audioDecimatorL;
@@ -206,6 +208,7 @@ public sealed class Demodulator
         var decimatedSize = stage2Size / _d3 + 8;
         _decimatedL = new float[decimatedSize];
         _decimatedR = new float[decimatedSize];
+        _subAudio = new float[stage2Size];
     }
 
     public DemodMode Mode => _mode;
@@ -221,6 +224,12 @@ public sealed class Demodulator
     public double SsbLowCutHz => _ssbLowCutHz;
 
     public double SsbHighCutHz => _ssbHighCutHz;
+
+    public ReadOnlySpan<float> SubAudio => _subAudio.AsSpan(0, _subAudioCount);
+
+    public int SubAudioCount => _subAudioCount;
+
+    public double SubAudioSampleRate => _rate2;
 
     public RdsState RdsState => _fmStereo?.RdsState ?? RdsState.Empty;
 
@@ -317,6 +326,7 @@ public sealed class Demodulator
 
     private int ProcessWideband(int count, Span<float> audioL, Span<float> audioR, bool fmStereoEnabled, out double signalDbfs, out bool stereoLocked)
     {
+        _subAudioCount = 0;
         double power = 0.0;
         for (var n = 0; n < count; n++)
         {
@@ -341,6 +351,7 @@ public sealed class Demodulator
 
     private int ProcessNarrowband(int count, Span<float> audioL, Span<float> audioR, out double signalDbfs, out bool stereoLocked)
     {
+        _subAudioCount = 0;
         stereoLocked = false;
 
         if (_mode == DemodMode.CW)
@@ -451,10 +462,12 @@ public sealed class Demodulator
 
                     _previousI = i;
                     _previousQ = q;
+                    _subAudio[n] = (float)audio;
                     var filtered = _audioLowPass!.Process(_audioHighPass!.Process((float)audio));
                     _demodMono[n] = filtered;
                 }
 
+                _subAudioCount = count;
                 break;
             }
             case DemodMode.AM:

@@ -93,6 +93,9 @@ public sealed record SdrStartOptions
     public DemodMode Mode { get; init; } = DemodMode.WFM;
     public double BandwidthHz { get; init; } = 200000;
     public double SquelchDb { get; init; } = -100;
+    public AetherSdr.Core.Dsp.SquelchMode SquelchMode { get; init; } = AetherSdr.Core.Dsp.SquelchMode.Level;
+    public double CtcssToneHz { get; init; } = 100.0;
+    public string DcsCode { get; init; } = "023";
     public double Volume { get; init; } = 0.7;
     public bool Muted { get; init; }
     public string? AudioDeviceId { get; init; }
@@ -243,4 +246,9 @@ public sealed record EngineStatus(
     double DataAgeSeconds = 0,
     double DspAgeSeconds = 0,
     AmDetectorMode AmDetector = AmDetectorMode.Envelope,
-    string DtmfDigits = "");
+    string DtmfDigits = "",
+    AetherSdr.Core.Dsp.SquelchMode SquelchMode = AetherSdr.Core.Dsp.SquelchMode.Level,
+    double CtcssToneHz = 100.0,
+    string DcsCode = "023",
+    double DetectedCtcssHz = 0.0,
+    string DetectedDcsCode = "");

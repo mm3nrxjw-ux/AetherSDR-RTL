@@ -56,6 +56,11 @@ public sealed class SdrDisplay : FrameworkElement
     private Pen _hoverPen = new(Brushes.Transparent, 1);
     private Pen _tooltipBorderPen = new(Brushes.Transparent, 1);
     private Pen _pillBorderPen = new(Brushes.Transparent, 1);
+    private Pen _markerAPen = new(Brushes.LimeGreen, 1.2);
+    private Pen _markerBPen = new(Brushes.Cyan, 1.2);
+    private Pen _bandwidthMarkerPen = new(Brushes.Orange, 1.0);
+    private Brush _markerABrush = Brushes.LimeGreen;
+    private Brush _markerBBrush = Brushes.Cyan;
     private static readonly Typeface UiTypeface = new(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
     private static readonly Typeface UiBoldTypeface = new(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
     private static readonly Typeface MonoTypeface = new(new FontFamily("Consolas"), FontStyles.Normal, FontWeights.Bold, FontStretches.Normal);
@@ -86,6 +91,10 @@ public sealed class SdrDisplay : FrameworkElement
     private double _waterfallRowsPerSecond = SpectrumDisplayPolicy.DefaultRowsPerSecond;
     private int _waterfallHistoryRows = SpectrumDisplayPolicy.DefaultHistoryRows;
     private bool _waterfallTimeAxisEnabled = true;
+    private string _waterfallCustomMap = string.Empty;
+    private double? _markerAFrequency;
+    private double? _markerBFrequency;
+    private bool _bandwidthMarkersEnabled = true;
     private long _lastWaterfallPushTicks;
     private long _lastTraceTicks;
     private SpectrumTraceMode _traceMode = SpectrumTraceMode.Live;
@@ -146,6 +155,14 @@ public sealed class SdrDisplay : FrameworkElement
         ClearWaterfall();
     }
 
+    public event Action? MarkersChanged;
+
+    public double? MarkerAFrequency => _markerAFrequency;
+
+    public double? MarkerBFrequency => _markerBFrequency;
+
+    public bool BandwidthMarkersEnabled => _bandwidthMarkersEnabled;
+
     public void ApplyTheme()
     {
         _backgroundBrush = ThemeManager.GetBrush("DisplayBackgroundBrush");
@@ -174,6 +191,11 @@ public sealed class SdrDisplay : FrameworkElement
         _hoverPen = Freeze(new Pen(ThemeManager.GetBrush("DisplayHoverBrush"), 1) { DashStyle = DashStyles.Dash });
         _tooltipBorderPen = Freeze(new Pen(ThemeManager.GetBrush("DisplayTooltipBorderBrush"), 1));
         _pillBorderPen = Freeze(new Pen(ThemeManager.GetBrush("DisplayPillBorderBrush"), 1));
+        _markerABrush = ThemeManager.GetBrush("GreenBrush");
+        _markerBBrush = ThemeManager.GetBrush("AccentBrush");
+        _markerAPen = Freeze(new Pen(_markerABrush, 1.2));
+        _markerBPen = Freeze(new Pen(_markerBBrush, 1.2));
+        _bandwidthMarkerPen = Freeze(new Pen(_amberBrush, 1.0) { DashStyle = DashStyles.Dash });
         _noiseFloorLinePen = Freeze(new Pen(_axisBrush, 1.0) { DashStyle = DashStyles.Dash });
         _noiseFloorLabel = null;
         _noiseFloorLabelText = string.Empty;
@@ -311,18 +333,23 @@ public sealed class SdrDisplay : FrameworkElement
         double contrast,
         double brightness,
         WaterfallPalettePreset preset = WaterfallPalettePreset.Magma,
-        double gamma = SpectrumDisplayPolicy.DefaultGamma)
+        double gamma = SpectrumDisplayPolicy.DefaultGamma,
+        string? customColorMap = null)
     {
         hue = Math.Clamp(hue, 0.0, 360.0);
         contrast = Math.Clamp(contrast, 0.5, 2.0);
         brightness = Math.Clamp(brightness, -100.0, 100.0);
         preset = SpectrumDisplayPolicy.NormalizePalette(preset);
         gamma = SpectrumDisplayPolicy.NormalizeGamma(gamma);
+        var normalizedMap = WaterfallColorMap.IsValid(customColorMap)
+            ? WaterfallColorMap.Serialize(WaterfallColorMap.Parse(customColorMap))
+            : string.Empty;
         if (Math.Abs(hue - _waterfallHue) < 0.01 &&
             Math.Abs(contrast - _waterfallContrast) < 0.001 &&
             Math.Abs(brightness - _waterfallBrightness) < 0.01 &&
             preset == _waterfallPalettePreset &&
-            Math.Abs(gamma - _waterfallGamma) < 0.001)
+            Math.Abs(gamma - _waterfallGamma) < 0.001 &&
+            string.Equals(normalizedMap, _waterfallCustomMap, StringComparison.Ordinal))
         {
             return;
         }
@@ -332,14 +359,36 @@ public sealed class SdrDisplay : FrameworkElement
         _waterfallBrightness = brightness;
         _waterfallPalettePreset = preset;
         _waterfallGamma = gamma;
-        _waterfallPalette = WaterfallPalette.Build(
-            _waterfallPalettePreset,
-            _waterfallHue,
-            _waterfallContrast,
-            _waterfallBrightness,
-            _waterfallGamma);
+        _waterfallCustomMap = normalizedMap;
+        _waterfallPalette = _waterfallCustomMap.Length > 0
+            ? WaterfallPalette.BuildCustom(
+                _waterfallCustomMap,
+                _waterfallHue,
+                _waterfallContrast,
+                _waterfallBrightness,
+                _waterfallGamma)
+            : WaterfallPalette.Build(
+                _waterfallPalettePreset,
+                _waterfallHue,
+                _waterfallContrast,
+                _waterfallBrightness,
+                _waterfallGamma);
         RebuildWaterfallColors();
         WriteFullWaterfall();
+        InvalidateVisual();
+    }
+
+    public void SetMarkers(double? markerAFrequencyHz, double? markerBFrequencyHz)
+    {
+        _markerAFrequency = markerAFrequencyHz.HasValue && markerAFrequencyHz.Value > 0 ? markerAFrequencyHz : null;
+        _markerBFrequency = markerBFrequencyHz.HasValue && markerBFrequencyHz.Value > 0 ? markerBFrequencyHz : null;
+        InvalidateVisual();
+    }
+
+    public void SetBandwidthMarkersEnabled(bool enabled)
+    {
+        if (_bandwidthMarkersEnabled == enabled) return;
+        _bandwidthMarkersEnabled = enabled;
         InvalidateVisual();
     }
 
@@ -642,6 +691,8 @@ public sealed class SdrDisplay : FrameworkElement
         DrawNoiseFloorLine(dc);
         DrawCenterOffsetMarker(dc);
         DrawVfoMarker(dc);
+        DrawBandwidthMarkers(dc);
+        DrawMarkers(dc);
         DrawHover(dc);
         DrawFrequencyAxis(dc);
 
@@ -907,6 +958,76 @@ public sealed class SdrDisplay : FrameworkElement
             dc.DrawRoundedRectangle(_amberPillBrush, _pillBorderPen, pillRect, 6, 6);
             dc.DrawText(_vfoLabel, new Point(pillX + 7, pillY + 3));
         }
+    }
+
+    private void DrawBandwidthMarkers(DrawingContext dc)
+    {
+        if (!_bandwidthMarkersEnabled || _bandwidthHz <= 0) return;
+        var edges = SpectrumMarkerPolicy.BandwidthEdges(_vfoFrequency, _bandwidthHz);
+        var lowX = XFromFrequency(edges.LowHz);
+        var highX = XFromFrequency(edges.HighHz);
+        if (lowX >= _spectrumRect.Left && lowX <= _spectrumRect.Right)
+        {
+            dc.DrawLine(_bandwidthMarkerPen, new Point(lowX, _spectrumRect.Top), new Point(lowX, _waterfallRect.Bottom));
+        }
+
+        if (highX >= _spectrumRect.Left && highX <= _spectrumRect.Right)
+        {
+            dc.DrawLine(_bandwidthMarkerPen, new Point(highX, _spectrumRect.Top), new Point(highX, _waterfallRect.Bottom));
+        }
+
+        var text = "BW " + SpectrumMarkerPolicy.FormatBandwidth(_bandwidthHz);
+        var label = MakeText(text, 9.5, _tooltipTextBrush, MonoTypeface);
+        var pillWidth = label.Width + 10;
+        var pillHeight = label.Height + 5;
+        var centerX = XFromFrequency(_vfoFrequency);
+        var pillX = Math.Clamp(centerX - pillWidth / 2.0, _spectrumRect.Left + 4, _spectrumRect.Right - pillWidth - 4);
+        var pillY = _spectrumRect.Bottom - pillHeight - 6;
+        var rect = new Rect(pillX, pillY, pillWidth, pillHeight);
+        dc.DrawRoundedRectangle(_tooltipBrush, _tooltipBorderPen, rect, 4, 4);
+        dc.DrawText(label, new Point(pillX + 5, pillY + 2.5));
+    }
+
+    private void DrawMarkers(DrawingContext dc)
+    {
+        DrawSingleMarker(dc, _markerAFrequency, "A", _markerAPen, 0);
+        DrawSingleMarker(dc, _markerBFrequency, "B", _markerBPen, 1);
+        if (_markerAFrequency.HasValue && _markerBFrequency.HasValue)
+        {
+            var xA = XFromFrequency(_markerAFrequency.Value);
+            var xB = XFromFrequency(_markerBFrequency.Value);
+            if (xA >= _spectrumRect.Left && xA <= _spectrumRect.Right &&
+                xB >= _spectrumRect.Left && xB <= _spectrumRect.Right)
+            {
+                var text = SpectrumMarkerPolicy.FormatDelta(_markerAFrequency.Value, _markerBFrequency.Value);
+                var label = MakeText(text, 10, _tooltipTextBrush, MonoTypeface);
+                var pillWidth = label.Width + 12;
+                var pillHeight = label.Height + 6;
+                var midX = (xA + xB) / 2.0;
+                var pillX = Math.Clamp(midX - pillWidth / 2.0, _spectrumRect.Left + 4, _spectrumRect.Right - pillWidth - 4);
+                var pillY = _waterfallRect.Bottom - pillHeight - 4;
+                var rect = new Rect(pillX, pillY, pillWidth, pillHeight);
+                dc.DrawRoundedRectangle(_tooltipBrush, _tooltipBorderPen, rect, 4, 4);
+                dc.DrawText(label, new Point(pillX + 6, pillY + 3));
+            }
+        }
+    }
+
+    private void DrawSingleMarker(DrawingContext dc, double? frequencyHz, string name, Pen pen, int slot)
+    {
+        if (!frequencyHz.HasValue) return;
+        var x = XFromFrequency(frequencyHz.Value);
+        if (x < _spectrumRect.Left || x > _spectrumRect.Right) return;
+        dc.DrawLine(pen, new Point(x, _spectrumRect.Top), new Point(x, _waterfallRect.Bottom));
+        var text = name + " " + SpectrumMarkerPolicy.FormatFrequency(frequencyHz.Value);
+        var label = MakeText(text, 9.5, _tooltipTextBrush, MonoTypeface);
+        var pillWidth = label.Width + 10;
+        var pillHeight = label.Height + 5;
+        var pillX = Math.Clamp(x - pillWidth / 2.0, _spectrumRect.Left + 4, _spectrumRect.Right - pillWidth - 4);
+        var pillY = _waterfallRect.Top + 4 + slot * (pillHeight + 3);
+        var rect = new Rect(pillX, pillY, pillWidth, pillHeight);
+        dc.DrawRoundedRectangle(_tooltipBrush, _tooltipBorderPen, rect, 4, 4);
+        dc.DrawText(label, new Point(pillX + 5, pillY + 2.5));
     }
 
     private void DrawHover(DrawingContext dc)
@@ -1199,6 +1320,19 @@ public sealed class SdrDisplay : FrameworkElement
             ? $"{frequency / 1e6:F3} MHz   {levelText}"
             : $"{frequency / 1e6:F3} MHz";
         _hoverLabel = MakeText(text, 11, _tooltipTextBrush, UiTypeface);
+    }
+
+    protected override void OnMouseRightButtonDown(MouseButtonEventArgs e)
+    {
+        base.OnMouseRightButtonDown(e);
+        var position = e.GetPosition(this);
+        if (!_plotRect.Contains(position)) return;
+        var frequency = FrequencyFromX(position.X);
+        if (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift)) _markerBFrequency = frequency;
+        else _markerAFrequency = frequency;
+        MarkersChanged?.Invoke();
+        InvalidateVisual();
+        e.Handled = true;
     }
 
     protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)

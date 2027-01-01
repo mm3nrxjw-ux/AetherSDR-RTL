@@ -20,6 +20,7 @@ using AetherSdr.App.Input;
 using AetherSdr.App.Interop;
 using AetherSdr.App.Themes;
 using AetherSdr.App.Windows;
+using AetherSdr.Core.Control;
 using AetherSdr.Core.Diagnostics;
 using AetherSdr.Core.Dsp;
 using AetherSdr.Core.Engine;
@@ -267,6 +268,41 @@ public partial class MainWindow : Window
     private double _lastSignalDbfs = -120.0;
     private int _toastDurationMs = ToastDurationPolicy.DefaultMs;
     private bool _waterfallTimeAxisEnabled = true;
+    private SquelchMode _squelchMode = SquelchMode.Level;
+    private double _ctcssToneHz = 100.0;
+    private string _dcsCode = "023";
+    private double _detectedCtcssHz;
+    private string _detectedDcsCode = string.Empty;
+    private bool _updatingToneSquelch;
+    private bool _toneScanActive;
+    private DateTime _toneScanEndsAt;
+    private readonly Dictionary<string, int> _toneScanCounts = new(StringComparer.Ordinal);
+    private bool _updatingToneScan;
+    private RepeaterShiftMode _repeaterShift = RepeaterShiftMode.Simplex;
+    private double _repeaterOffsetHz = RepeaterShiftPolicy.DefaultOffsetHz;
+    private bool _updatingRepeater;
+    private bool _bandwidthMarkersEnabled = true;
+    private string _waterfallCustomMap = string.Empty;
+    private bool _updatingWaterfallPalette;
+    private bool _scanHistoryLogEnabled;
+    private StreamWriter? _scanHistoryWriter;
+    private string? _scanHistoryPath;
+    private long _scanHistoryRows;
+    private readonly List<string> _scanHistoryEntries = new();
+    private double _lastScanHitFrequency;
+    private DateTime _lastScanHitAt = DateTime.MinValue;
+    private string _startupProfile = string.Empty;
+    private List<ScheduledAction> _scheduledActions = new();
+    private readonly HashSet<string> _scheduledActionFired = new(StringComparer.Ordinal);
+    private bool _scheduledActionRunning;
+    private bool _controlApiEnabled;
+    private int _controlApiPort = 7356;
+    private bool _tciEnabled;
+    private int _tciPort = 50001;
+    private bool _catEnabled;
+    private int _catPort = 4532;
+    private readonly ControlServerHost _controlServerHost = new();
+    private ControlHandlerAdapter? _controlHandlerAdapter;
     private StreamWriter? _signalHistoryWriter;
     private string? _signalHistoryPath;
     private DateTimeOffset _signalHistoryStartedAt;
@@ -431,6 +467,7 @@ public partial class MainWindow : Window
         Display.RecenterRequested += Display_RecenterRequested;
         Display.StepRequested += Display_StepRequested;
         Display.ZoomChanged += UpdateSpectrumInfo;
+        Display.MarkersChanged += Display_MarkersChanged;
 
         InitializeDefaults();
         BuildBandButtons();
@@ -848,6 +885,53 @@ public partial class MainWindow : Window
         ApplyEqualizer();
         UpdateOffsetTuningLabel();
         UpdateDcOffsetUi();
+        InitializeToneSquelchCombos();
+        _updatingToneSquelch = true;
+        _squelchMode = SquelchMode.Level;
+        _ctcssToneHz = 100.0;
+        _dcsCode = "023";
+        SquelchModeCombo.SelectedIndex = 1;
+        SelectCtcssTone(_ctcssToneHz);
+        SelectDcsCode(_dcsCode);
+        ToneSquelchPanel.Visibility = Visibility.Collapsed;
+        ToneDetectedText.Text = "Tone detected: —";
+        ToneSquelchHint.Text = "Tone squelch off";
+        _updatingToneSquelch = false;
+        _updatingRepeater = true;
+        _repeaterShift = RepeaterShiftMode.Simplex;
+        _repeaterOffsetHz = RepeaterShiftPolicy.DefaultOffsetHz;
+        RepeaterShiftCombo.SelectedIndex = 0;
+        RepeaterOffsetBox.Text = "600";
+        UpdateRepeaterUi();
+        _updatingRepeater = false;
+        _bandwidthMarkersEnabled = true;
+        BandwidthMarkersSwitch.IsChecked = true;
+        BandwidthMarkersValue.Text = "On";
+        _waterfallCustomMap = string.Empty;
+        Display.SetMarkers(null, null);
+        Display.SetBandwidthMarkersEnabled(true);
+        UpdateMarkerSummary();
+        _scanHistoryLogEnabled = false;
+        _scanHistoryEntries.Clear();
+        ScanHistoryList.ItemsSource = null;
+        SetScanHistorySwitch(false);
+        ScanHistoryStatusText.Text = "Not logging scan history";
+        _scheduledActions = new List<ScheduledAction>();
+        _scheduledActionFired.Clear();
+        _startupProfile = string.Empty;
+        _controlApiEnabled = false;
+        _tciEnabled = false;
+        _catEnabled = false;
+        _controlApiPort = 7356;
+        _tciPort = 50001;
+        _catPort = 4532;
+        ControlApiSwitch.IsChecked = false;
+        TciSwitch.IsChecked = false;
+        CatSwitch.IsChecked = false;
+        ControlApiPortBox.Text = "7356";
+        TciPortBox.Text = "50001";
+        CatPortBox.Text = "4532";
+        ControlInterfacesStatusText.Text = "Control interfaces off";
     }
 
     private void InitializeReceiverSelectors()
@@ -928,6 +1012,7 @@ public partial class MainWindow : Window
             ShowToast("Recovered state after unexpected exit");
         }
 
+        ApplyControlInterfaces(showToast: false, save: false);
         _startupComplete = true;
         if (HeadlessMode)
         {
@@ -1009,6 +1094,8 @@ public partial class MainWindow : Window
         _toastTimer.Stop();
         _monitorLayoutTimer.Stop();
         StopSignalHistoryLog();
+        StopScanHistoryLog(showToast: false, updateSwitch: false);
+        _controlServerHost.Dispose();
         DisposeTrayIcon();
         _engine.Dispose();
     }
@@ -3111,6 +3198,20 @@ public partial class MainWindow : Window
             }
         }
 
+        var startupProfileName = ProfileStore.NormalizeName(settings.StartupProfile);
+        if (string.IsNullOrEmpty(profilePath) && App.RecoveredSnapshot == null)
+        {
+            var startupPath = ProfileStore.ResolveStartupProfilePath(settings);
+            if (startupPath != null)
+            {
+                settings = ProfileStore.Load(startupPath);
+                settings.StartupProfile = startupProfileName;
+                AppLog.Info($"Loading startup profile: {startupPath}");
+            }
+        }
+
+        _startupProfile = startupProfileName;
+
         _logLevel = LogPolicy.NormalizeLevel(settings.LogLevel);
         _logRotationSizeMb = LogPolicy.NormalizeRotationSizeMb(settings.LogRotationSizeMb);
         _logMaxFiles = LogPolicy.NormalizeMaxFiles(settings.LogMaxFiles);
@@ -3258,6 +3359,9 @@ public partial class MainWindow : Window
             _priorityFrequencyHz = PriorityPolicy.NormalizeFrequencyHz(settings.PriorityFrequencyHz);
             _priorityIntervalMs = PriorityPolicy.NormalizeIntervalMs(settings.PriorityIntervalMs);
             _priorityChecking = false;
+            _scanHistoryLogEnabled = settings.ScanHistoryLogEnabled;
+            SetScanHistorySwitch(_scanHistoryLogEnabled);
+            ScanHistoryStatusText.Text = _scanHistoryLogEnabled ? "Scan history logging enabled · starts with receiver" : "Not logging scan history";
             ScanModeCombo.SelectedIndex = _scanMode switch
             {
                 ScanMode.Stop => 0,
@@ -3293,11 +3397,40 @@ public partial class MainWindow : Window
 
             _squelch = Math.Clamp(settings.SquelchDb, -100.0, 0.0);
             SquelchSlider.Value = _squelch;
+            _squelchMode = SquelchPolicy.NormalizeMode(settings.SquelchMode);
+            _ctcssToneHz = ToneSquelchPolicy.NormalizeCtcss(settings.CtcssToneHz);
+            _dcsCode = ToneSquelchPolicy.NormalizeDcs(settings.DcsCode);
+            _updatingToneSquelch = true;
+            SquelchModeCombo.SelectedIndex = _squelchMode switch
+            {
+                SquelchMode.Off => 0,
+                SquelchMode.Ctcss => 2,
+                SquelchMode.Dcs => 3,
+                _ => 1,
+            };
+            SelectCtcssTone(_ctcssToneHz);
+            SelectDcsCode(_dcsCode);
+            _updatingToneSquelch = false;
+            UpdateToneSquelchUi();
             UpdateSquelchLabel();
+            ApplyToneSquelchSettings(showToast: false);
 
             _volume = Math.Clamp(settings.Volume, 0.0, 1.0);
             VolumeSlider.Value = _volume * 100.0;
             UpdateVolumeLabel();
+
+            _repeaterShift = RepeaterShiftPolicy.NormalizeMode(settings.RepeaterShift);
+            _repeaterOffsetHz = RepeaterShiftPolicy.NormalizeOffsetHz(settings.RepeaterOffsetHz);
+            _updatingRepeater = true;
+            RepeaterShiftCombo.SelectedIndex = _repeaterShift switch
+            {
+                RepeaterShiftMode.Plus => 1,
+                RepeaterShiftMode.Minus => 2,
+                _ => 0,
+            };
+            RepeaterOffsetBox.Text = (_repeaterOffsetHz / 1000.0).ToString("0.###", CultureInfo.InvariantCulture);
+            UpdateRepeaterUi();
+            _updatingRepeater = false;
 
             _muted = settings.Muted;
             _scanAudioMuted = false;
@@ -3627,13 +3760,26 @@ public partial class MainWindow : Window
             WaterfallContrastSlider.Value = Math.Clamp(settings.WaterfallContrast, 0.5, 2.0);
             WaterfallBrightnessSlider.Value = Math.Clamp(settings.WaterfallBrightness, -100.0, 100.0);
             WaterfallSensitivitySlider.Value = Math.Clamp(settings.WaterfallSensitivity, -100.0, -10.0);
-            WaterfallPaletteCombo.SelectedIndex = PaletteIndex(SpectrumDisplayPolicy.NormalizePalette(settings.WaterfallPalette));
+            _waterfallCustomMap = WaterfallColorMap.IsValid(settings.WaterfallCustomMap)
+                ? WaterfallColorMap.Serialize(WaterfallColorMap.Parse(settings.WaterfallCustomMap))
+                : string.Empty;
+            WaterfallPaletteCombo.SelectedIndex = _waterfallCustomMap.Length > 0
+                ? 8
+                : PaletteIndex(SpectrumDisplayPolicy.NormalizePalette(settings.WaterfallPalette));
             WaterfallGammaSlider.Value = SpectrumDisplayPolicy.NormalizeGamma(settings.WaterfallGamma);
             WaterfallSpeedSlider.Value = SpectrumDisplayPolicy.NormalizeRowsPerSecond(settings.WaterfallRowsPerSecond);
             WaterfallHistorySlider.Value = SpectrumDisplayPolicy.NormalizeHistoryRows(settings.WaterfallHistoryRows);
             _waterfallTimeAxisEnabled = settings.WaterfallTimeAxis;
             WaterfallTimeAxisSwitch.IsChecked = _waterfallTimeAxisEnabled;
             WaterfallTimeAxisValue.Text = _waterfallTimeAxisEnabled ? "On" : "Off";
+            _bandwidthMarkersEnabled = settings.BandwidthMarkersEnabled;
+            BandwidthMarkersSwitch.IsChecked = _bandwidthMarkersEnabled;
+            BandwidthMarkersValue.Text = _bandwidthMarkersEnabled ? "On" : "Off";
+            Display.SetMarkers(
+                settings.MarkerAFrequencyHz > 0 ? settings.MarkerAFrequencyHz : null,
+                settings.MarkerBFrequencyHz > 0 ? settings.MarkerBFrequencyHz : null);
+            Display.SetBandwidthMarkersEnabled(_bandwidthMarkersEnabled);
+            UpdateMarkerSummary();
             _toastDurationMs = ToastDurationPolicy.Normalize(settings.ToastDurationMs);
             _toastTimer.Interval = TimeSpan.FromMilliseconds(_toastDurationMs);
             ToastDurationSlider.Value = _toastDurationMs;
@@ -3693,6 +3839,15 @@ public partial class MainWindow : Window
             _engine.SetFftSettings(_fftSize, _fftWindow, _fftAveraging, _fftOverlapPercent);
             UpdateFftUi();
             ApplyDisplayAppearance();
+            _scheduledActions = ScheduledActionPolicy.Parse(settings.ScheduledActions);
+            _scheduledActionFired.Clear();
+            _controlApiEnabled = settings.ControlApiEnabled;
+            _tciEnabled = settings.TciEnabled;
+            _catEnabled = settings.CatEnabled;
+            _controlApiPort = settings.ControlApiPort is >= 1 and <= 65535 ? settings.ControlApiPort : 7356;
+            _tciPort = settings.TciPort is >= 1 and <= 65535 ? settings.TciPort : 50001;
+            _catPort = settings.CatPort is >= 1 and <= 65535 ? settings.CatPort : 4532;
+            UpdateControlInterfaceUi();
 
             var workArea = SystemParameters.WorkArea;
             _normalMinWidth = Math.Min(1200.0, Math.Max(320.0, workArea.Width));
@@ -3720,6 +3875,8 @@ public partial class MainWindow : Window
             UpdateFrequencyReadouts(_currentCenter, _currentVfo);
             UpdateSpectrumInfo();
             UpdateSignalDisplay(_lastSignalDbfs);
+            UpdateRepeaterUi();
+            UpdateMarkerSummary();
             UpdateUiState();
             ApplyPanelVisibility();
             ApplyStatusVisibility();
@@ -3813,6 +3970,11 @@ public partial class MainWindow : Window
                 BandwidthHz = _currentBandwidth,
                 Mode = _currentMode,
                 SquelchDb = _squelch,
+                SquelchMode = _squelchMode,
+                CtcssToneHz = _ctcssToneHz,
+                DcsCode = _dcsCode,
+                RepeaterShift = _repeaterShift,
+                RepeaterOffsetHz = _repeaterOffsetHz,
                 Volume = _volume,
                 Muted = _muted,
                 AudioExclusiveMode = _audioExclusiveMode,
@@ -3943,6 +4105,9 @@ public partial class MainWindow : Window
                 PriorityEnabled = _priorityEnabled,
                 PriorityFrequencyHz = _priorityFrequencyHz,
                 PriorityIntervalMs = _priorityIntervalMs,
+                ScanHistoryLogEnabled = _scanHistoryLogEnabled,
+                ScheduledActions = ScheduledActionPolicy.Serialize(_scheduledActions),
+                StartupProfile = _startupProfile,
                 SpectrumHue = SpectrumHueSlider.Value,
                 SpectrumContrast = SpectrumContrastSlider.Value,
                 SpectrumBrightness = SpectrumBrightnessSlider.Value,
@@ -3952,6 +4117,10 @@ public partial class MainWindow : Window
                 WaterfallBrightness = WaterfallBrightnessSlider.Value,
                 WaterfallSensitivity = WaterfallSensitivitySlider.Value,
                 WaterfallPalette = GetSelectedWaterfallPalette(),
+                WaterfallCustomMap = _waterfallCustomMap,
+                BandwidthMarkersEnabled = _bandwidthMarkersEnabled,
+                MarkerAFrequencyHz = Display.MarkerAFrequency ?? 0.0,
+                MarkerBFrequencyHz = Display.MarkerBFrequency ?? 0.0,
                 WaterfallGamma = WaterfallGammaSlider.Value,
                 WaterfallRowsPerSecond = WaterfallSpeedSlider.Value,
                 WaterfallHistoryRows = (int)Math.Round(WaterfallHistorySlider.Value),
@@ -3981,6 +4150,12 @@ public partial class MainWindow : Window
                 PanelLayoutPresets = PanelLayoutPresetStore.Serialize(_panelLayoutPresets),
                 AlwaysOnTop = Topmost,
                 MiniMode = _miniMode,
+                ControlApiEnabled = _controlApiEnabled,
+                ControlApiPort = _controlApiPort,
+                TciEnabled = _tciEnabled,
+                TciPort = _tciPort,
+                CatEnabled = _catEnabled,
+                CatPort = _catPort,
             };
         KeyboardShortcuts.Write(settings, _shortcuts);
         return settings;
@@ -4227,6 +4402,9 @@ public partial class MainWindow : Window
             Mode = _currentMode,
             BandwidthHz = _currentBandwidth,
             SquelchDb = _squelch,
+            SquelchMode = _squelchMode,
+            CtcssToneHz = _ctcssToneHz,
+            DcsCode = _dcsCode,
             Volume = _volume,
             Muted = _muted,
             AudioDeviceId = _selectedAudioDeviceId,
@@ -4250,6 +4428,18 @@ public partial class MainWindow : Window
         _running = true;
         _audioErrorShown = false;
         _lastSpectrumVersion = -1;
+        if (_scanHistoryLogEnabled && _scanHistoryWriter == null)
+        {
+            try
+            {
+                StartScanHistoryLog();
+            }
+            catch (Exception ex)
+            {
+                AppLog.Warning("Scan history log could not start", ex);
+                ScanHistoryStatusText.Text = $"Scan history log unavailable: {ex.Message}";
+            }
+        }
         _lastCenterFrequency = -1;
 
         var status = _engine.GetStatus();
@@ -4512,6 +4702,7 @@ public partial class MainWindow : Window
         }
 
         _scheduledRecordingActive = false;
+        StopScanHistoryLog(showToast: false, updateSwitch: false);
         _engine.Stop();
         _running = false;
         _iqPlaybackActive = false;
@@ -4785,6 +4976,7 @@ public partial class MainWindow : Window
     private void UiTimer_Tick(object? sender, EventArgs e)
     {
         UpdateRecordSchedule(DateTime.Now);
+        UpdateScheduledActions(DateTime.Now);
         if (!_running)
         {
             return;
@@ -4804,6 +4996,7 @@ public partial class MainWindow : Window
             _iqPlaybackActive = false;
             _iqPlaybackPath = null;
             _scheduledRecordingActive = false;
+            StopScanHistoryLog(showToast: false, updateSwitch: false);
             _initializing = true;
             RecordToggle.IsChecked = false;
             _initializing = false;
@@ -4888,6 +5081,7 @@ public partial class MainWindow : Window
         if (vfoChanged)
         {
             UpdateFmStereoUi();
+            UpdateRepeaterUi();
             ApplyEffectivePpm();
             ApplyBandGpio();
             UpdateGpioSummary();
@@ -4901,6 +5095,8 @@ public partial class MainWindow : Window
 
         UpdateSignalDisplay(status.SignalDbfs);
         UpdateDtmfDisplay(status.DtmfDigits);
+        UpdateToneSquelchStatus(status);
+        UpdateToneScan(DateTime.UtcNow);
         UpdateStereoIndicator(status.StereoLocked);
         if (!ReferenceEquals(_rdsState, status.RdsState))
         {
@@ -5005,6 +5201,7 @@ public partial class MainWindow : Window
                     _priorityNextCheckAt = now.AddMilliseconds(_priorityIntervalMs);
                     if (priorityFound)
                     {
+                        RecordScanHit(_currentVfo, status.SignalDbfs, "priority", "Priority");
                         ShowToast($"Priority signal at {_currentVfo / 1e6:F3} MHz");
                         if (_scanMode == ScanMode.Stop)
                         {
@@ -5070,6 +5267,7 @@ public partial class MainWindow : Window
                 {
                     if (_scanMode == ScanMode.Stop)
                     {
+                        RecordScanHit(_currentVfo, status.SignalDbfs, _scanSourceKey, "Signal");
                         StopScan(found: true);
                         ShowToast($"Signal found at {_currentVfo / 1e6:F3} MHz");
                     }
@@ -5079,11 +5277,17 @@ public partial class MainWindow : Window
                         _scanResumeAt = null;
                         ScanStatusText.Text = $"Found {_currentVfo / 1e6:F3} MHz";
                         ScanStatusText.SetResourceReference(TextBlock.ForegroundProperty, "AmberBrush");
+                        RecordScanHit(_currentVfo, status.SignalDbfs, _scanSourceKey, "Signal");
                         ShowToast($"Signal found at {_currentVfo / 1e6:F3} MHz");
                     }
                 }
                 else
                 {
+                    if (_scanMode == ScanMode.Loop && status.SignalDbfs >= threshold)
+                    {
+                        RecordScanHit(_currentVfo, status.SignalDbfs, _scanSourceKey, "Signal");
+                    }
+
                     AdvanceScanChannel(now);
                 }
             }
@@ -5127,6 +5331,7 @@ public partial class MainWindow : Window
         UpdateGpioSummary();
         UpdateFrequencyReadouts(_currentCenter, _currentVfo);
         UpdateFmStereoUi();
+        UpdateRepeaterUi();
         ClearSpectrumHistory();
         UpdateSignalDisplay(_lastSignalDbfs);
     }
@@ -5150,6 +5355,7 @@ public partial class MainWindow : Window
         UpdateGpioSummary();
         UpdateFrequencyReadouts(_currentCenter, _currentVfo);
         UpdateFmStereoUi();
+        UpdateRepeaterUi();
         UpdateSignalDisplay(_lastSignalDbfs);
     }
 
@@ -6057,7 +6263,13 @@ public partial class MainWindow : Window
 
     private void UpdateSquelchLabel()
     {
-        SquelchValue.Text = _squelch <= -99.5 ? "OFF" : $"{_squelch:0} dBFS";
+        SquelchValue.Text = _squelchMode switch
+        {
+            SquelchMode.Off => "OFF",
+            SquelchMode.Ctcss => $"CTCSS {ToneSquelchPolicy.FormatCtcss(_ctcssToneHz)}",
+            SquelchMode.Dcs => $"DCS {ToneSquelchPolicy.FormatDcs(_dcsCode)}",
+            _ => _squelch <= -99.5 ? "OFF" : $"{_squelch:0} dBFS",
+        };
     }
 
     private void VolumeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -6544,7 +6756,15 @@ public partial class MainWindow : Window
 
     private void WaterfallPaletteCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_initializing) return;
+        if (_initializing || _updatingWaterfallPalette) return;
+        var tag = (WaterfallPaletteCombo.SelectedItem as ComboBoxItem)?.Tag as string;
+        if (string.Equals(tag, "Custom", StringComparison.OrdinalIgnoreCase))
+        {
+            EditWaterfallColorMap();
+            return;
+        }
+
+        _waterfallCustomMap = string.Empty;
         ApplyDisplayAppearance();
     }
 
@@ -6698,7 +6918,8 @@ public partial class MainWindow : Window
             WaterfallContrastSlider.Value,
             WaterfallBrightnessSlider.Value,
             GetSelectedWaterfallPalette(),
-            WaterfallGammaSlider.Value);
+            WaterfallGammaSlider.Value,
+            _waterfallCustomMap);
         Display.SetWaterfallSensitivity(WaterfallSensitivitySlider.Value);
         Display.SetWaterfallSpeed(
             WaterfallSpeedSlider.Value,
@@ -11057,6 +11278,905 @@ public partial class MainWindow : Window
         if (tunerName.Contains("USRP", StringComparison.OrdinalIgnoreCase)) return "USRP";
         if (tunerName.Contains("Soapy", StringComparison.OrdinalIgnoreCase)) return "SOAPY";
         return "TUNER";
+    }
+
+    private sealed record ToneOption(string Label, double Hz)
+    {
+        public override string ToString() => Label;
+    }
+
+    private void InitializeToneSquelchCombos()
+    {
+        CtcssToneCombo.ItemsSource = ToneSquelchPolicy.CtcssTones
+            .Select(tone => new ToneOption(ToneSquelchPolicy.FormatCtcss(tone), tone))
+            .ToList();
+        DcsCodeCombo.ItemsSource = ToneSquelchPolicy.DcsCodes.ToList();
+    }
+
+    private void SelectCtcssTone(double hz)
+    {
+        var wasUpdating = _updatingToneSquelch;
+        _updatingToneSquelch = true;
+        try
+        {
+            var normalized = ToneSquelchPolicy.NormalizeCtcss(hz);
+            var index = -1;
+            if (CtcssToneCombo.ItemsSource is IEnumerable<ToneOption> options)
+            {
+                index = options.ToList().FindIndex(option => Math.Abs(option.Hz - normalized) < 0.01);
+            }
+
+            CtcssToneCombo.SelectedIndex = index >= 0 ? index : 0;
+        }
+        finally
+        {
+            _updatingToneSquelch = wasUpdating;
+        }
+    }
+
+    private double GetSelectedCtcssHz() =>
+        CtcssToneCombo.SelectedItem is ToneOption option ? option.Hz : ToneSquelchPolicy.NormalizeCtcss(_ctcssToneHz);
+
+    private void SelectDcsCode(string? code)
+    {
+        var wasUpdating = _updatingToneSquelch;
+        _updatingToneSquelch = true;
+        try
+        {
+            var normalized = ToneSquelchPolicy.NormalizeDcs(code);
+            var index = -1;
+            if (DcsCodeCombo.ItemsSource is IEnumerable<string> codes)
+            {
+                index = codes.ToList().FindIndex(candidate => string.Equals(candidate, normalized, StringComparison.Ordinal));
+            }
+
+            DcsCodeCombo.SelectedIndex = index >= 0 ? index : 0;
+        }
+        finally
+        {
+            _updatingToneSquelch = wasUpdating;
+        }
+    }
+
+    private string GetSelectedDcsCode() =>
+        DcsCodeCombo.SelectedItem as string ?? ToneSquelchPolicy.NormalizeDcs(_dcsCode);
+
+    private void SelectSquelchModeCombo(SquelchMode mode)
+    {
+        var wasUpdating = _updatingToneSquelch;
+        _updatingToneSquelch = true;
+        try
+        {
+            SquelchModeCombo.SelectedIndex = SquelchPolicy.NormalizeMode(mode) switch
+            {
+                SquelchMode.Off => 0,
+                SquelchMode.Ctcss => 2,
+                SquelchMode.Dcs => 3,
+                _ => 1,
+            };
+        }
+        finally
+        {
+            _updatingToneSquelch = wasUpdating;
+        }
+    }
+
+    private void SquelchModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing || _updatingToneSquelch) return;
+        if (SquelchModeCombo.SelectedItem is not ComboBoxItem { Tag: string tag }) return;
+        if (!SquelchPolicy.TryParseMode(tag, out var mode)) return;
+        _squelchMode = mode;
+        if (mode == SquelchMode.Ctcss) _ctcssToneHz = GetSelectedCtcssHz();
+        if (mode == SquelchMode.Dcs) _dcsCode = GetSelectedDcsCode();
+        UpdateToneSquelchUi();
+        ApplyToneSquelchSettings(showToast: false);
+        SaveSettings();
+    }
+
+    private void CtcssToneCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing || _updatingToneSquelch) return;
+        _ctcssToneHz = GetSelectedCtcssHz();
+        UpdateToneSquelchUi();
+        if (_squelchMode == SquelchMode.Ctcss) ApplyToneSquelchSettings(showToast: false);
+        SaveSettings();
+    }
+
+    private void DcsCodeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing || _updatingToneSquelch) return;
+        _dcsCode = GetSelectedDcsCode();
+        UpdateToneSquelchUi();
+        if (_squelchMode == SquelchMode.Dcs) ApplyToneSquelchSettings(showToast: false);
+        SaveSettings();
+    }
+
+    private void UpdateToneSquelchUi()
+    {
+        if (ToneSquelchPanel == null) return;
+        var showPanel = _squelchMode is SquelchMode.Ctcss or SquelchMode.Dcs;
+        ToneSquelchPanel.Visibility = showPanel ? Visibility.Visible : Visibility.Collapsed;
+        CtcssToneCombo.Visibility = _squelchMode == SquelchMode.Ctcss ? Visibility.Visible : Visibility.Collapsed;
+        DcsCodeCombo.Visibility = _squelchMode == SquelchMode.Dcs ? Visibility.Visible : Visibility.Collapsed;
+        if (!_toneScanActive && ToneSquelchHint != null)
+        {
+            ToneSquelchHint.Text = _squelchMode switch
+            {
+                SquelchMode.Ctcss => $"CTCSS tone squelch {ToneSquelchPolicy.FormatCtcss(_ctcssToneHz)} · opens when the tone matches",
+                SquelchMode.Dcs => $"DCS code squelch {ToneSquelchPolicy.FormatDcs(_dcsCode)} · opens when the code matches",
+                SquelchMode.Off => "Squelch off · audio always open",
+                _ => "Level squelch · threshold from -100 to 0 dBFS",
+            };
+        }
+    }
+
+    private void ApplyToneSquelchSettings(bool showToast)
+    {
+        _engine.SetSquelchMode(_squelchMode, _ctcssToneHz, _dcsCode);
+        UpdateSquelchLabel();
+        UpdateToneSquelchUi();
+        if (showToast) ShowToast($"Squelch: {SquelchPolicy.FormatSummary(_squelchMode, _squelch, _ctcssToneHz, _dcsCode)}");
+    }
+
+    private void ApplyToneSquelchFromControl(SquelchMode mode, double ctcssHz, string? dcsCode)
+    {
+        _squelchMode = SquelchPolicy.NormalizeMode(mode);
+        _ctcssToneHz = ToneSquelchPolicy.NormalizeCtcss(ctcssHz);
+        _dcsCode = ToneSquelchPolicy.NormalizeDcs(dcsCode);
+        SelectSquelchModeCombo(_squelchMode);
+        SelectCtcssTone(_ctcssToneHz);
+        SelectDcsCode(_dcsCode);
+        ApplyToneSquelchSettings(showToast: false);
+    }
+
+    private void UpdateToneSquelchStatus(EngineStatus status)
+    {
+        _detectedCtcssHz = status.DetectedCtcssHz;
+        _detectedDcsCode = status.DetectedDcsCode ?? string.Empty;
+        if (ToneDetectedText != null)
+        {
+            ToneDetectedText.Text = _detectedDcsCode.Length > 0
+                ? $"Detected DCS {_detectedDcsCode}"
+                : _detectedCtcssHz > 0
+                    ? $"Detected CTCSS {ToneSquelchPolicy.FormatCtcss(_detectedCtcssHz)}"
+                    : "Tone detected: —";
+        }
+
+        if (_toneScanActive)
+        {
+            if (_detectedDcsCode.Length > 0) AddToneScanCount("dcs:" + _detectedDcsCode);
+            if (_detectedCtcssHz > 0) AddToneScanCount("ctcss:" + _detectedCtcssHz.ToString("0.0", CultureInfo.InvariantCulture));
+            var best = _toneScanCounts.OrderByDescending(pair => pair.Value).Select(pair => pair.Key).FirstOrDefault();
+            if (ToneSquelchHint != null && best != null)
+            {
+                ToneSquelchHint.Text = best.StartsWith("dcs:", StringComparison.Ordinal)
+                    ? $"Scanning for tone… detected DCS {best[4..]}"
+                    : $"Scanning for tone… detected CTCSS {ToneSquelchPolicy.FormatCtcss(double.Parse(best[6..], CultureInfo.InvariantCulture))}";
+            }
+
+            return;
+        }
+
+        if (ToneSquelchHint != null && _squelchMode is SquelchMode.Ctcss or SquelchMode.Dcs)
+        {
+            var target = _squelchMode == SquelchMode.Ctcss
+                ? $"CTCSS {ToneSquelchPolicy.FormatCtcss(_ctcssToneHz)}"
+                : $"DCS {ToneSquelchPolicy.FormatDcs(_dcsCode)}";
+            var detected = _detectedDcsCode.Length > 0
+                ? $"detected DCS {_detectedDcsCode}"
+                : _detectedCtcssHz > 0
+                    ? $"detected CTCSS {ToneSquelchPolicy.FormatCtcss(_detectedCtcssHz)}"
+                    : "waiting for tone";
+            ToneSquelchHint.Text = $"{target} · {detected}";
+        }
+    }
+
+    private void AddToneScanCount(string key)
+    {
+        _toneScanCounts.TryGetValue(key, out var count);
+        _toneScanCounts[key] = count + 1;
+    }
+
+    private void SetToneScanToggle(bool enabled)
+    {
+        var wasUpdating = _updatingToneScan;
+        _updatingToneScan = true;
+        try
+        {
+            ToneScanToggle.IsChecked = enabled;
+        }
+        finally
+        {
+            _updatingToneScan = wasUpdating;
+        }
+    }
+
+    private void ToneScanToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing || _updatingToneScan) return;
+        if (ToneScanToggle.IsChecked == true)
+        {
+            if (!_running)
+            {
+                SetToneScanToggle(false);
+                ShowToast("Start the receiver before scanning tones.", error: true);
+                return;
+            }
+
+            StartToneScan();
+        }
+        else
+        {
+            CancelToneScan();
+        }
+    }
+
+    private void StartToneScan()
+    {
+        _toneScanActive = true;
+        _toneScanCounts.Clear();
+        _toneScanEndsAt = DateTime.UtcNow.AddSeconds(6);
+        ToneScanToggle.Content = "Stop scan";
+        if (ToneSquelchHint != null) ToneSquelchHint.Text = "Scanning for CTCSS/DCS tone…";
+        ShowToast("Scanning for CTCSS/DCS tone (6 s)");
+    }
+
+    private void CancelToneScan()
+    {
+        if (!_toneScanActive) return;
+        _toneScanActive = false;
+        _toneScanCounts.Clear();
+        SetToneScanToggle(false);
+        ToneScanToggle.Content = "Scan tones";
+        UpdateToneSquelchUi();
+        ShowToast("Tone scan cancelled");
+    }
+
+    private void UpdateToneScan(DateTime now)
+    {
+        if (!_toneScanActive) return;
+        if (now >= _toneScanEndsAt) FinishToneScan();
+    }
+
+    private void FinishToneScan()
+    {
+        _toneScanActive = false;
+        SetToneScanToggle(false);
+        ToneScanToggle.Content = "Scan tones";
+        var best = _toneScanCounts.OrderByDescending(pair => pair.Value).Select(pair => pair.Key).FirstOrDefault();
+        if (best != null && best.StartsWith("dcs:", StringComparison.Ordinal))
+        {
+            _squelchMode = SquelchMode.Dcs;
+            _dcsCode = ToneSquelchPolicy.NormalizeDcs(best[4..]);
+            SelectSquelchModeCombo(_squelchMode);
+            SelectDcsCode(_dcsCode);
+            ApplyToneSquelchSettings(showToast: false);
+            ShowToast($"Tone scan: DCS {_dcsCode}");
+        }
+        else if (best != null && best.StartsWith("ctcss:", StringComparison.Ordinal) &&
+                 double.TryParse(best[6..], NumberStyles.Float, CultureInfo.InvariantCulture, out var hz))
+        {
+            _squelchMode = SquelchMode.Ctcss;
+            _ctcssToneHz = ToneSquelchPolicy.NormalizeCtcss(hz);
+            SelectSquelchModeCombo(_squelchMode);
+            SelectCtcssTone(_ctcssToneHz);
+            ApplyToneSquelchSettings(showToast: false);
+            ShowToast($"Tone scan: CTCSS {ToneSquelchPolicy.FormatCtcss(_ctcssToneHz)}");
+        }
+        else
+        {
+            if (ToneSquelchHint != null) ToneSquelchHint.Text = "No CTCSS tone or DCS code detected";
+            ShowToast("No CTCSS/DCS tone detected", error: true);
+        }
+
+        _toneScanCounts.Clear();
+        SaveSettings();
+    }
+
+    private void UpdateRepeaterUi()
+    {
+        if (RepeaterSummaryText == null) return;
+        RepeaterSummaryText.Text = RepeaterShiftPolicy.FormatSummary(_repeaterShift, _repeaterOffsetHz, _currentVfo);
+    }
+
+    private void RepeaterShiftCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing || _updatingRepeater) return;
+        if (RepeaterShiftCombo.SelectedItem is not ComboBoxItem { Tag: string tag }) return;
+        if (!RepeaterShiftPolicy.TryParseMode(tag, out var mode)) return;
+        _repeaterShift = mode;
+        UpdateRepeaterUi();
+        SaveSettings();
+    }
+
+    private void RepeaterApplyButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (!double.TryParse(RepeaterOffsetBox.Text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var offsetKHz) ||
+            !double.IsFinite(offsetKHz) || offsetKHz <= 0)
+        {
+            ShowToast("Enter a repeater offset in kHz, for example 600.", error: true);
+            return;
+        }
+
+        _repeaterOffsetHz = RepeaterShiftPolicy.NormalizeOffsetHz(offsetKHz * 1000.0);
+        _updatingRepeater = true;
+        RepeaterOffsetBox.Text = (_repeaterOffsetHz / 1000.0).ToString("0.###", CultureInfo.InvariantCulture);
+        _updatingRepeater = false;
+        UpdateRepeaterUi();
+        SaveSettings();
+        ShowToast($"Repeater: {RepeaterShiftPolicy.FormatSummary(_repeaterShift, _repeaterOffsetHz, _currentVfo)}");
+    }
+
+    private void ApplyRepeaterFromControl(RepeaterShiftMode mode, double offsetHz)
+    {
+        _repeaterShift = RepeaterShiftPolicy.NormalizeMode(mode);
+        _repeaterOffsetHz = RepeaterShiftPolicy.NormalizeOffsetHz(offsetHz);
+        var wasUpdating = _updatingRepeater;
+        _updatingRepeater = true;
+        try
+        {
+            RepeaterShiftCombo.SelectedIndex = _repeaterShift switch
+            {
+                RepeaterShiftMode.Plus => 1,
+                RepeaterShiftMode.Minus => 2,
+                _ => 0,
+            };
+            RepeaterOffsetBox.Text = (_repeaterOffsetHz / 1000.0).ToString("0.###", CultureInfo.InvariantCulture);
+        }
+        finally
+        {
+            _updatingRepeater = wasUpdating;
+        }
+
+        UpdateRepeaterUi();
+    }
+
+    private void Display_MarkersChanged()
+    {
+        UpdateMarkerSummary();
+    }
+
+    private void UpdateMarkerSummary()
+    {
+        if (MarkerSummaryText == null) return;
+        MarkerSummaryText.Text = SpectrumMarkerPolicy.FormatMarkerSummary(Display.MarkerAFrequency, Display.MarkerBFrequency);
+    }
+
+    private void MarkerASetButton_Click(object sender, RoutedEventArgs e)
+    {
+        Display.SetMarkers(_currentVfo, Display.MarkerBFrequency);
+        UpdateMarkerSummary();
+        ShowToast($"Marker A: {SpectrumMarkerPolicy.FormatFrequency(_currentVfo)}");
+    }
+
+    private void MarkerBSetButton_Click(object sender, RoutedEventArgs e)
+    {
+        Display.SetMarkers(Display.MarkerAFrequency, _currentVfo);
+        UpdateMarkerSummary();
+        ShowToast($"Marker B: {SpectrumMarkerPolicy.FormatFrequency(_currentVfo)}");
+    }
+
+    private void MarkerClearButton_Click(object sender, RoutedEventArgs e)
+    {
+        Display.SetMarkers(null, null);
+        UpdateMarkerSummary();
+        ShowToast("Markers cleared");
+    }
+
+    private void BandwidthMarkersSwitch_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        _bandwidthMarkersEnabled = BandwidthMarkersSwitch.IsChecked == true;
+        if (BandwidthMarkersValue != null) BandwidthMarkersValue.Text = _bandwidthMarkersEnabled ? "On" : "Off";
+        Display.SetBandwidthMarkersEnabled(_bandwidthMarkersEnabled);
+    }
+
+    private void EditColorMapButton_Click(object sender, RoutedEventArgs e)
+    {
+        EditWaterfallColorMap();
+    }
+
+    private void EditWaterfallColorMap()
+    {
+        var current = _waterfallCustomMap.Length > 0
+            ? _waterfallCustomMap
+            : WaterfallColorMap.Serialize(WaterfallColorMap.DefaultStops);
+        var result = WaterfallColorMapDialog.Show(this, current);
+        if (result == null)
+        {
+            if (_waterfallCustomMap.Length == 0)
+            {
+                _updatingWaterfallPalette = true;
+                WaterfallPaletteCombo.SelectedIndex = PaletteIndex(GetSelectedWaterfallPalette());
+                _updatingWaterfallPalette = false;
+            }
+
+            return;
+        }
+
+        _waterfallCustomMap = result;
+        _updatingWaterfallPalette = true;
+        WaterfallPaletteCombo.SelectedIndex = 8;
+        _updatingWaterfallPalette = false;
+        ApplyDisplayAppearance();
+        ShowToast("Waterfall color map updated");
+    }
+
+    private void SetScanHistorySwitch(bool enabled)
+    {
+        var wasInitializing = _initializing;
+        _initializing = true;
+        ScanHistorySwitch.IsChecked = enabled;
+        _initializing = wasInitializing;
+    }
+
+    private void ScanHistorySwitch_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        _scanHistoryLogEnabled = ScanHistorySwitch.IsChecked == true;
+        if (_scanHistoryLogEnabled)
+        {
+            if (_running)
+            {
+                try
+                {
+                    StartScanHistoryLog();
+                }
+                catch (Exception ex)
+                {
+                    _scanHistoryLogEnabled = false;
+                    SetScanHistorySwitch(false);
+                    ScanHistoryStatusText.Text = $"Could not start scan history log: {ex.Message}";
+                    ShowToast($"Could not start scan history log: {ex.Message}", error: true);
+                }
+            }
+            else
+            {
+                ScanHistoryStatusText.Text = "Scan history enabled · starts with receiver";
+            }
+        }
+        else
+        {
+            StopScanHistoryLog(showToast: true, updateSwitch: false);
+        }
+
+        SaveSettings();
+    }
+
+    private void StartScanHistoryLog()
+    {
+        CloseScanHistoryWriter();
+        var documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        if (string.IsNullOrWhiteSpace(documents)) documents = AppContext.BaseDirectory;
+        var path = ScanHistoryLog.CreateDefaultPath(Path.Combine(documents, "AetherSDR"), DateTimeOffset.Now);
+        var directory = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
+        var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.ReadWrite);
+        var writer = new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        writer.WriteLine(ScanHistoryLog.Header);
+        writer.Flush();
+        _scanHistoryWriter = writer;
+        _scanHistoryPath = path;
+        _scanHistoryRows = 0;
+        SetScanHistorySwitch(true);
+        ScanHistoryStatusText.Text = $"Logging scan hits · {Path.GetFileName(path)}";
+    }
+
+    private void CloseScanHistoryWriter()
+    {
+        var writer = _scanHistoryWriter;
+        _scanHistoryWriter = null;
+        if (writer == null) return;
+        try
+        {
+            writer.Flush();
+            writer.Dispose();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warning("Scan history log close failed", ex);
+        }
+    }
+
+    private void StopScanHistoryLog(bool showToast = false, bool updateSwitch = true)
+    {
+        var path = _scanHistoryPath;
+        CloseScanHistoryWriter();
+        _scanHistoryPath = null;
+        if (updateSwitch) SetScanHistorySwitch(false);
+        if (ScanHistoryStatusText != null)
+        {
+            ScanHistoryStatusText.Text = path != null
+                ? $"Saved {Path.GetFileName(path)} · {_scanHistoryRows} hits"
+                : _scanHistoryLogEnabled ? "Scan history enabled · starts with receiver" : "Not logging scan history";
+        }
+
+        if (showToast && path != null) ShowToast($"Scan history saved · {Path.GetFileName(path)}");
+    }
+
+    private void RecordScanHit(double frequencyHz, double signalDbfs, string source, string kind)
+    {
+        var now = DateTime.UtcNow;
+        if (Math.Abs(frequencyHz - _lastScanHitFrequency) < 1.0 && now - _lastScanHitAt < TimeSpan.FromSeconds(2))
+        {
+            return;
+        }
+
+        _lastScanHitFrequency = frequencyHz;
+        _lastScanHitAt = now;
+        var timestamp = DateTimeOffset.Now;
+        var sourceLabel = string.IsNullOrWhiteSpace(source) || source == "band" ? "Band" : source.StartsWith("range:", StringComparison.OrdinalIgnoreCase) ? source[6..] : source.StartsWith("bank:", StringComparison.OrdinalIgnoreCase) ? source[5..] : source;
+        var entry = $"{timestamp:HH:mm:ss}  {frequencyHz / 1e6:F6} MHz  {signalDbfs:0.0} dBFS  {kind} · {sourceLabel}";
+        _scanHistoryEntries.Insert(0, entry);
+        if (_scanHistoryEntries.Count > 50) _scanHistoryEntries.RemoveAt(_scanHistoryEntries.Count - 1);
+        ScanHistoryList.ItemsSource = null;
+        ScanHistoryList.ItemsSource = _scanHistoryEntries;
+
+        var writer = _scanHistoryWriter;
+        if (writer == null) return;
+        try
+        {
+            var row = new ScanHistoryRow(timestamp, frequencyHz, _currentMode.ToString(), signalDbfs, sourceLabel, kind);
+            writer.WriteLine(ScanHistoryLog.FormatRow(row));
+            writer.Flush();
+            _scanHistoryRows++;
+            ScanHistoryStatusText.Text = $"Logging {_scanHistoryRows} hits · {Path.GetFileName(_scanHistoryPath ?? string.Empty)}";
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warning("Scan history logging failed", ex);
+            StopScanHistoryLog(showToast: false, updateSwitch: true);
+            ShowToast($"Scan history logging stopped: {ex.Message}", error: true);
+        }
+    }
+
+    private void ScheduledActionsMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        var result = ScheduledActionsDialog.Show(this, _scheduledActions);
+        if (result == null) return;
+        _scheduledActions = result;
+        _scheduledActionFired.Clear();
+        SaveSettings();
+        ShowToast(_scheduledActions.Count == 0
+            ? "Scheduled actions cleared"
+            : $"Scheduled actions saved ({_scheduledActions.Count})");
+    }
+
+    private void UpdateScheduledActions(DateTime now)
+    {
+        if (_initializing || _shuttingDown || !_startupComplete || _scheduledActions.Count == 0 || _scheduledActionRunning) return;
+        var prefix = now.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
+        if (_scheduledActionFired.Count > 0)
+        {
+            _scheduledActionFired.RemoveWhere(key => !key.StartsWith(prefix, StringComparison.Ordinal));
+        }
+
+        _scheduledActionRunning = true;
+        try
+        {
+            foreach (var action in _scheduledActions.ToArray())
+            {
+                if (!ScheduledActionPolicy.IsDue(action, now)) continue;
+                var key = ScheduledActionPolicy.DueKey(action, now);
+                if (!_scheduledActionFired.Add(key)) continue;
+                ExecuteScheduledAction(action);
+            }
+        }
+        finally
+        {
+            _scheduledActionRunning = false;
+        }
+    }
+
+    private void ExecuteScheduledAction(ScheduledAction action)
+    {
+        switch (action.Type)
+        {
+            case ScheduledActionType.StartReceiver:
+                if (!_running)
+                {
+                    StartReceiver();
+                    ShowToast("Scheduled: receiver started");
+                }
+
+                break;
+            case ScheduledActionType.StopReceiver:
+                if (_running)
+                {
+                    StopReceiver(showToast: false);
+                    ShowToast("Scheduled: receiver stopped");
+                }
+
+                break;
+            case ScheduledActionType.StartRecording:
+                StartScheduledRecording();
+                break;
+            case ScheduledActionType.StopRecording:
+                if (_recording)
+                {
+                    var path = StopRecordingInternal();
+                    if (path != null) ShowToast($"Scheduled recording saved {Path.GetFileName(path)}");
+                }
+
+                break;
+            case ScheduledActionType.TuneFrequency:
+                if (FrequencyParser.TryParseHz(action.Parameter, out var hz))
+                {
+                    StopScan(found: false);
+                    ApplyTuneTo(hz);
+                    ShowToast($"Scheduled: tuned to {hz / 1e6:F6} MHz");
+                }
+
+                break;
+        }
+    }
+
+    private void ProfilesButton_Click(object sender, RoutedEventArgs e)
+    {
+        var result = DeviceProfilesDialog.Show(this, CaptureSettings, _startupProfile);
+        if (result == null) return;
+        var previousStartup = _startupProfile;
+        _startupProfile = ProfileStore.NormalizeName(result.StartupProfile);
+        if (result.LoadProfilePath != null)
+        {
+            var loadedName = ProfileStore.NormalizeName(ProfileStore.DisplayName(result.LoadProfilePath));
+            if (loadedName.Length > 0) _startupProfile = loadedName;
+            SaveSettings();
+            ShowToast($"Loading profile: {loadedName} · restarting");
+            if (Application.Current is App app) app.RestartRequested = true;
+            SuppressExitConfirmation = true;
+            Close();
+            return;
+        }
+
+        if (!string.Equals(previousStartup, _startupProfile, StringComparison.OrdinalIgnoreCase))
+        {
+            SaveSettings();
+            ShowToast(_startupProfile.Length == 0 ? "Startup profile cleared" : $"Startup profile: {_startupProfile}");
+        }
+    }
+
+    private void ControlInterfacesSwitch_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        ControlInterfacesStatusText.Text = "Changes pending · click Apply control interfaces";
+    }
+
+    private void ControlInterfacesApplyButton_Click(object sender, RoutedEventArgs e)
+    {
+        ApplyControlInterfaces(showToast: true, save: true);
+    }
+
+    private void UpdateControlInterfaceUi()
+    {
+        if (ControlApiSwitch == null) return;
+        var wasInitializing = _initializing;
+        _initializing = true;
+        try
+        {
+            ControlApiSwitch.IsChecked = _controlApiEnabled;
+            TciSwitch.IsChecked = _tciEnabled;
+            CatSwitch.IsChecked = _catEnabled;
+            ControlApiPortBox.Text = _controlApiPort.ToString(CultureInfo.InvariantCulture);
+            TciPortBox.Text = _tciPort.ToString(CultureInfo.InvariantCulture);
+            CatPortBox.Text = _catPort.ToString(CultureInfo.InvariantCulture);
+        }
+        finally
+        {
+            _initializing = wasInitializing;
+        }
+
+        var parts = new List<string>();
+        if (_controlApiEnabled) parts.Add($"API :{_controlApiPort}");
+        if (_tciEnabled) parts.Add($"TCI :{_tciPort}");
+        if (_catEnabled) parts.Add($"CAT :{_catPort}");
+        ControlInterfacesStatusText.Text = parts.Count == 0
+            ? "Control interfaces off"
+            : "Configured · " + string.Join(" · ", parts) + " · click Apply to start";
+    }
+
+    private static bool TryParsePort(string? text, int defaultPort, out int port)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            port = defaultPort;
+            return true;
+        }
+
+        return int.TryParse(text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out port) && port is >= 1 and <= 65535;
+    }
+
+    private bool ApplyControlInterfaces(bool showToast, bool save)
+    {
+        if (!TryParsePort(ControlApiPortBox.Text, 7356, out var apiPort) ||
+            !TryParsePort(TciPortBox.Text, 50001, out var tciPort) ||
+            !TryParsePort(CatPortBox.Text, 4532, out var catPort))
+        {
+            const string error = "Control interface ports must be whole numbers from 1 to 65535.";
+            ControlInterfacesStatusText.Text = error;
+            if (showToast) ShowToast(error, error: true);
+            return false;
+        }
+
+        _controlApiEnabled = ControlApiSwitch.IsChecked == true;
+        _tciEnabled = TciSwitch.IsChecked == true;
+        _catEnabled = CatSwitch.IsChecked == true;
+        _controlApiPort = apiPort;
+        _tciPort = tciPort;
+        _catPort = catPort;
+        try
+        {
+            _controlHandlerAdapter ??= new ControlHandlerAdapter(this);
+            _controlServerHost.Configure(
+                _controlHandlerAdapter,
+                new ControlServerOptions(_controlApiEnabled, _controlApiPort, _tciEnabled, _tciPort, _catEnabled, _catPort));
+            var parts = new List<string>();
+            if (_controlApiEnabled) parts.Add($"API :{_controlApiPort}");
+            if (_tciEnabled) parts.Add($"TCI :{_tciPort}");
+            if (_catEnabled) parts.Add($"CAT :{_catPort}");
+            ControlInterfacesStatusText.Text = parts.Count == 0
+                ? "Control interfaces off"
+                : "Running · " + string.Join(" · ", parts);
+            if (showToast)
+            {
+                ShowToast(parts.Count == 0 ? "Control interfaces stopped" : "Control interfaces running · " + string.Join(" · ", parts));
+            }
+
+            if (save) SaveSettings();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            ControlInterfacesStatusText.Text = $"Control interfaces failed: {ex.Message}";
+            if (showToast) ShowToast($"Control interfaces failed: {ex.Message}", error: true);
+            return false;
+        }
+    }
+
+    private ControlState GetControlState()
+    {
+        return new ControlState
+        {
+            FrequencyHz = _currentVfo,
+            CenterFrequencyHz = _currentCenter,
+            Mode = _currentMode.ToString(),
+            BandwidthHz = _currentBandwidth,
+            Volume = _volume,
+            Muted = _muted,
+            SquelchDb = _squelch,
+            SquelchMode = _squelchMode.ToString(),
+            CtcssHz = _ctcssToneHz,
+            DcsCode = _dcsCode,
+            DetectedCtcssHz = _detectedCtcssHz,
+            DetectedDcsCode = _detectedDcsCode,
+            RepeaterShift = _repeaterShift.ToString(),
+            RepeaterOffsetHz = _repeaterOffsetHz,
+            RepeaterTxFrequencyHz = RepeaterShiftPolicy.ShiftedFrequency(_currentVfo, _repeaterShift, _repeaterOffsetHz),
+            Running = _running,
+            Recording = _recording,
+            SignalDbfs = _lastSignalDbfs,
+        };
+    }
+
+    private bool ApplyFrequencyFromControl(double hz)
+    {
+        if (!double.IsFinite(hz) || hz <= 0) return false;
+        StopScan(found: false);
+        ApplyTuneTo(hz);
+        return true;
+    }
+
+    private bool ApplyModeFromControl(DemodMode mode, double? bandwidthHz)
+    {
+        if (!Enum.IsDefined(typeof(DemodMode), mode)) return false;
+        if (bandwidthHz.HasValue && (!double.IsFinite(bandwidthHz.Value) || bandwidthHz.Value <= 0)) return false;
+        StopScan(found: false);
+        if (_autoModeEnabled)
+        {
+            _autoModeEnabled = false;
+            _initializing = true;
+            AutoModeSwitch.IsChecked = false;
+            _initializing = false;
+            UpdateAutoModeUi();
+            if (_running) _engine.SetAutoMode(false);
+        }
+
+        _currentMode = mode;
+        _initializing = true;
+        SetModeRadio(mode);
+        _initializing = false;
+        ConfigureBandwidthForMode(mode, bandwidthHz);
+        return true;
+    }
+
+    private bool ApplyVolumeFromControl(double volume)
+    {
+        _volume = Math.Clamp(volume, 0.0, 1.0);
+        _initializing = true;
+        VolumeSlider.Value = _volume * 100.0;
+        _initializing = false;
+        UpdateVolumeLabel();
+        _engine.SetVolume(_volume);
+        return true;
+    }
+
+    private bool ApplyMutedFromControl(bool muted)
+    {
+        _muted = muted;
+        _initializing = true;
+        MuteToggle.IsChecked = muted;
+        _initializing = false;
+        ApplyMuteState();
+        return true;
+    }
+
+    private bool ApplySquelchFromControl(double dbfs)
+    {
+        _squelch = SquelchPolicy.NormalizeThreshold(dbfs);
+        _initializing = true;
+        SquelchSlider.Value = _squelch;
+        _initializing = false;
+        UpdateSquelchLabel();
+        _engine.SetSquelch(_squelch);
+        return true;
+    }
+
+    private sealed class ControlHandlerAdapter : IControlHandler
+    {
+        private readonly MainWindow _window;
+
+        public ControlHandlerAdapter(MainWindow window)
+        {
+            _window = window;
+        }
+
+        public ControlState GetState() => _window.Dispatcher.Invoke(_window.GetControlState);
+
+        public bool SetFrequency(double frequencyHz) =>
+            _window.Dispatcher.Invoke(() => _window.ApplyFrequencyFromControl(frequencyHz));
+
+        public bool SetMode(DemodMode mode, double? bandwidthHz) =>
+            _window.Dispatcher.Invoke(() => _window.ApplyModeFromControl(mode, bandwidthHz));
+
+        public bool SetVolume(double volume) =>
+            _window.Dispatcher.Invoke(() => _window.ApplyVolumeFromControl(volume));
+
+        public bool SetMuted(bool muted) =>
+            _window.Dispatcher.Invoke(() => _window.ApplyMutedFromControl(muted));
+
+        public bool SetSquelch(double dbfs) =>
+            _window.Dispatcher.Invoke(() => _window.ApplySquelchFromControl(dbfs));
+
+        public bool SetSquelchMode(SquelchMode mode, double ctcssHz, string? dcsCode) =>
+            _window.Dispatcher.Invoke(() =>
+            {
+                _window.ApplyToneSquelchFromControl(mode, ctcssHz, dcsCode);
+                return true;
+            });
+
+        public bool SetRepeaterShift(RepeaterShiftMode mode, double offsetHz) =>
+            _window.Dispatcher.Invoke(() =>
+            {
+                _window.ApplyRepeaterFromControl(mode, offsetHz);
+                return true;
+            });
+
+        public bool StartReceiver() =>
+            _window.Dispatcher.Invoke(() =>
+            {
+                if (_window._running) return true;
+                _window.StartReceiver();
+                return _window._running;
+            });
+
+        public bool StopReceiver() =>
+            _window.Dispatcher.Invoke(() =>
+            {
+                if (!_window._running) return false;
+                _window.StopReceiver(showToast: false);
+                return !_window._running;
+            });
     }
 
     private sealed record DetachablePanel(

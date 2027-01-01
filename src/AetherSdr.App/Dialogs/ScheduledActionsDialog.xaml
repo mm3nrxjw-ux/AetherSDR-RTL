@@ -1,0 +1,70 @@
+<Window x:Class="AetherSdr.App.Dialogs.ScheduledActionsDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Scheduled actions"
+        Width="520"
+        Height="520"
+        MinWidth="460"
+        MinHeight="440"
+        WindowStartupLocation="CenterOwner"
+        ResizeMode="CanResizeWithGrip"
+        ShowInTaskbar="False"
+        Background="{DynamicResource PanelBrush}"
+        Foreground="{DynamicResource TextBrush}"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
+        AutomationProperties.AutomationId="ScheduledActionsDialog">
+    <Border Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" Padding="20">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <StackPanel Grid.Row="0" Margin="0,0,0,12">
+                <TextBlock Text="Scheduled actions" FontSize="18" FontWeight="Bold" Foreground="{DynamicResource TextBrush}" AutomationProperties.AutomationId="ScheduledActionsTitle"/>
+                <TextBlock Text="Run receiver, recording, and tuning actions automatically at a set local time while AetherSDR is open. Each action runs once per day." FontSize="11.5" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,5,0,0"/>
+            </StackPanel>
+            <Grid Grid.Row="1" Margin="0,0,0,8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="90"/>
+                    <ColumnDefinition Width="10"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0">
+                    <TextBlock Text="TIME (HH:mm)" Style="{StaticResource FieldLabel}" Margin="0,0,0,3"/>
+                    <TextBox x:Name="TimeBox" Style="{StaticResource DarkTextBox}" Text="07:00" MaxLength="5" AutomationProperties.Name="Scheduled action time" AutomationProperties.HelpText="24-hour time HH:mm." AutomationProperties.AutomationId="ScheduledTimeBox"/>
+                </StackPanel>
+                <StackPanel Grid.Column="2">
+                    <TextBlock Text="ACTION" Style="{StaticResource FieldLabel}" Margin="0,0,0,3"/>
+                    <ComboBox x:Name="TypeCombo" Style="{StaticResource DarkComboBox}" SelectedIndex="0" SelectionChanged="TypeCombo_SelectionChanged" AutomationProperties.Name="Scheduled action type" AutomationProperties.AutomationId="ScheduledTypeCombo">
+                        <ComboBoxItem Content="Start receiver" Tag="StartReceiver"/>
+                        <ComboBoxItem Content="Stop receiver" Tag="StopReceiver"/>
+                        <ComboBoxItem Content="Start recording" Tag="StartRecording"/>
+                        <ComboBoxItem Content="Stop recording" Tag="StopRecording"/>
+                        <ComboBoxItem Content="Tune frequency" Tag="TuneFrequency"/>
+                    </ComboBox>
+                </StackPanel>
+            </Grid>
+            <StackPanel Grid.Row="2" Margin="0,0,0,8">
+                <TextBlock Text="FREQUENCY (MHz, tune action only)" Style="{StaticResource FieldLabel}" Margin="0,0,0,3"/>
+                <TextBox x:Name="ParameterBox" Style="{StaticResource DarkTextBox}" Text="27.78125" IsEnabled="False" AutomationProperties.Name="Scheduled tune frequency" AutomationProperties.HelpText="Frequency in MHz for a tune action." AutomationProperties.AutomationId="ScheduledParameterBox"/>
+            </StackPanel>
+            <Button x:Name="AddButton" Grid.Row="3" Content="Add action" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left" MinWidth="112" Margin="0,0,0,8" Click="AddButton_Click" AutomationProperties.AutomationId="ScheduledAddButton"/>
+            <TextBlock x:Name="StatusText" Grid.Row="4" Text="No scheduled actions yet." Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,8" AutomationProperties.AutomationId="ScheduledStatusText"/>
+            <ListBox x:Name="ActionsList" Grid.Row="5" Background="{DynamicResource InputBrush}" Foreground="{DynamicResource TextBrush}" BorderBrush="{DynamicResource InputBorderBrush}" BorderThickness="1" FontSize="11.5" Margin="0,0,0,8" AutomationProperties.Name="Scheduled actions list" AutomationProperties.AutomationId="ScheduledActionsList"/>
+            <Button x:Name="DeleteButton" Grid.Row="6" Content="Delete selected" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left" MinWidth="120" Margin="0,0,0,10" Click="DeleteButton_Click" AutomationProperties.AutomationId="ScheduledDeleteButton"/>
+            <Grid Grid.Row="7">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <Button x:Name="CancelButton" Content="Cancel" Style="{StaticResource SecondaryButton}" Width="96" Margin="0,0,8,0" Click="CancelButton_Click" IsCancel="True" AutomationProperties.AutomationId="ScheduledCancelButton"/>
+                    <Button x:Name="ApplyButton" Content="Save" Style="{StaticResource PrimaryButton}" Width="96" Click="ApplyButton_Click" AutomationProperties.AutomationId="ScheduledApplyButton"/>
+                </StackPanel>
+            </Grid>
+        </Grid>
+    </Border>
+</Window>

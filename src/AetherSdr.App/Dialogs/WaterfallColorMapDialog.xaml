@@ -1,0 +1,75 @@
+<Window x:Class="AetherSdr.App.Dialogs.WaterfallColorMapDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Waterfall color map"
+        Width="520"
+        Height="600"
+        MinWidth="460"
+        MinHeight="540"
+        WindowStartupLocation="CenterOwner"
+        ResizeMode="CanResizeWithGrip"
+        ShowInTaskbar="False"
+        Background="{DynamicResource PanelBrush}"
+        Foreground="{DynamicResource TextBrush}"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
+        AutomationProperties.AutomationId="WaterfallColorMapDialog">
+    <Border Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" Padding="20">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <StackPanel Grid.Row="0" Margin="0,0,0,10">
+                <TextBlock Text="Waterfall color map" FontSize="18" FontWeight="Bold" Foreground="{DynamicResource TextBrush}" AutomationProperties.AutomationId="ColorMapTitle"/>
+                <TextBlock Text="Edit six color stops. Position runs from 0 (weak signal) to 1 (strong signal); colors use #RRGGBB." FontSize="11.5" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,5,0,0"/>
+            </StackPanel>
+            <Border x:Name="PreviewBorder" Grid.Row="1" Height="36" CornerRadius="6" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" Margin="0,0,0,10"/>
+            <Grid Grid.Row="2" x:Name="StopsGrid">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="110"/>
+                    <ColumnDefinition Width="12"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="12"/>
+                    <ColumnDefinition Width="120"/>
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <TextBlock Grid.Row="0" Grid.Column="0" Text="POSITION (0-1)" Style="{StaticResource FieldLabel}" Margin="0,0,0,4"/>
+                <TextBlock Grid.Row="0" Grid.Column="2" Text="COLOR (#RRGGBB)" Style="{StaticResource FieldLabel}" Margin="0,0,0,4"/>
+                <TextBox x:Name="Pos1" Grid.Row="1" Grid.Column="0" Style="{StaticResource DarkTextBox}" Text="0" Margin="0,0,0,8" TextChanged="StopTextChanged" AutomationProperties.Name="Color stop 1 position"/>
+                <TextBox x:Name="Color1" Grid.Row="1" Grid.Column="2" Style="{StaticResource DarkTextBox}" Text="#040612" Margin="0,0,0,8" TextChanged="StopTextChanged" AutomationProperties.Name="Color stop 1 color"/>
+                <TextBox x:Name="Pos2" Grid.Row="2" Grid.Column="0" Style="{StaticResource DarkTextBox}" Text="0.2" Margin="0,0,0,8" TextChanged="StopTextChanged" AutomationProperties.Name="Color stop 2 position"/>
+                <TextBox x:Name="Color2" Grid.Row="2" Grid.Column="2" Style="{StaticResource DarkTextBox}" Text="#0E0A30" Margin="0,0,0,8" TextChanged="StopTextChanged" AutomationProperties.Name="Color stop 2 color"/>
+                <TextBox x:Name="Pos3" Grid.Row="3" Grid.Column="0" Style="{StaticResource DarkTextBox}" Text="0.4" Margin="0,0,0,8" TextChanged="StopTextChanged" AutomationProperties.Name="Color stop 3 position"/>
+                <TextBox x:Name="Color3" Grid.Row="3" Grid.Column="2" Style="{StaticResource DarkTextBox}" Text="#2C0E5C" Margin="0,0,0,8" TextChanged="StopTextChanged" AutomationProperties.Name="Color stop 3 color"/>
+                <TextBox x:Name="Pos4" Grid.Row="4" Grid.Column="0" Style="{StaticResource DarkTextBox}" Text="0.6" Margin="0,0,0,8" TextChanged="StopTextChanged" AutomationProperties.Name="Color stop 4 position"/>
+                <TextBox x:Name="Color4" Grid.Row="4" Grid.Column="2" Style="{StaticResource DarkTextBox}" Text="#6E1474" Margin="0,0,0,8" TextChanged="StopTextChanged" AutomationProperties.Name="Color stop 4 color"/>
+                <TextBox x:Name="Pos5" Grid.Row="5" Grid.Column="0" Style="{StaticResource DarkTextBox}" Text="0.8" Margin="0,0,0,8" TextChanged="StopTextChanged" AutomationProperties.Name="Color stop 5 position"/>
+                <TextBox x:Name="Color5" Grid.Row="5" Grid.Column="2" Style="{StaticResource DarkTextBox}" Text="#DA3E4A" Margin="0,0,0,8" TextChanged="StopTextChanged" AutomationProperties.Name="Color stop 5 color"/>
+                <TextBox x:Name="Pos6" Grid.Row="6" Grid.Column="0" Style="{StaticResource DarkTextBox}" Text="1" Margin="0,0,0,8" TextChanged="StopTextChanged" AutomationProperties.Name="Color stop 6 position"/>
+                <TextBox x:Name="Color6" Grid.Row="6" Grid.Column="2" Style="{StaticResource DarkTextBox}" Text="#FFF6C4" Margin="0,0,0,8" TextChanged="StopTextChanged" AutomationProperties.Name="Color stop 6 color"/>
+            </Grid>
+            <TextBlock x:Name="StatusText" Grid.Row="3" Text="Adjust colors or positions, then save." Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,8,0,8" AutomationProperties.AutomationId="ColorMapStatusText"/>
+            <Grid Grid.Row="4">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Left">
+                    <Button x:Name="ResetButton" Content="Reset defaults" Style="{StaticResource SecondaryButton}" MinWidth="112" Click="ResetButton_Click" AutomationProperties.AutomationId="ColorMapResetButton"/>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <Button x:Name="CancelButton" Content="Cancel" Style="{StaticResource SecondaryButton}" Width="96" Margin="0,0,8,0" Click="CancelButton_Click" IsCancel="True" AutomationProperties.AutomationId="ColorMapCancelButton"/>
+                    <Button x:Name="SaveButton" Content="Save map" Style="{StaticResource PrimaryButton}" Width="96" Click="SaveButton_Click" AutomationProperties.AutomationId="ColorMapSaveButton"/>
+                </StackPanel>
+            </Grid>
+        </Grid>
+    </Border>
+</Window>

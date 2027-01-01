@@ -1,0 +1,64 @@
+<Window x:Class="AetherSdr.App.Dialogs.DeviceProfilesDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Device profiles"
+        Width="520"
+        Height="520"
+        MinWidth="460"
+        MinHeight="440"
+        WindowStartupLocation="CenterOwner"
+        ResizeMode="CanResizeWithGrip"
+        ShowInTaskbar="False"
+        Background="{DynamicResource PanelBrush}"
+        Foreground="{DynamicResource TextBrush}"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
+        AutomationProperties.AutomationId="DeviceProfilesDialog">
+    <Border Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" Padding="20">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <StackPanel Grid.Row="0" Margin="0,0,0,12">
+                <TextBlock Text="Device profiles" FontSize="18" FontWeight="Bold" Foreground="{DynamicResource TextBrush}" AutomationProperties.AutomationId="DeviceProfilesTitle"/>
+                <TextBlock Text="Save the current receiver setup as a profile, load a saved profile, import or export JSON profiles, or choose a profile to load at startup." FontSize="11.5" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,5,0,0"/>
+            </StackPanel>
+            <Grid Grid.Row="1" Margin="0,0,0,8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0" Text="SAVED PROFILES" Style="{StaticResource FieldLabel}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                <ComboBox x:Name="ProfileCombo" Grid.Column="1" Style="{StaticResource DarkComboBox}" AutomationProperties.Name="Saved device profiles" AutomationProperties.HelpText="Select a saved device profile." AutomationProperties.AutomationId="ProfilesCombo" SelectionChanged="ProfileCombo_SelectionChanged"/>
+            </Grid>
+            <StackPanel Grid.Row="2" Margin="0,0,0,8">
+                <TextBlock Text="PROFILE NAME" Style="{StaticResource FieldLabel}" Margin="0,0,0,3"/>
+                <TextBox x:Name="NameBox" Style="{StaticResource DarkTextBox}" AutomationProperties.Name="Profile name" AutomationProperties.HelpText="Name for saving or importing a profile." AutomationProperties.AutomationId="ProfileNameBox" MaxLength="60"/>
+            </StackPanel>
+            <UniformGrid Grid.Row="3" Columns="2" Margin="0,0,0,6">
+                <Button x:Name="SaveButton" Content="Save current as profile" Style="{StaticResource PrimaryButton}" Margin="0,0,4,0" Click="SaveButton_Click" AutomationProperties.AutomationId="ProfileSaveButton"/>
+                <Button x:Name="LoadButton" Content="Load selected profile" Style="{StaticResource SecondaryButton}" Margin="4,0,0,0" Click="LoadButton_Click" AutomationProperties.AutomationId="ProfileLoadButton"/>
+            </UniformGrid>
+            <UniformGrid Grid.Row="4" Columns="3" Margin="0,0,0,6">
+                <Button x:Name="ImportButton" Content="Import..." Style="{StaticResource SecondaryButton}" Margin="0,0,4,0" Click="ImportButton_Click" AutomationProperties.AutomationId="ProfileImportButton"/>
+                <Button x:Name="ExportButton" Content="Export..." Style="{StaticResource SecondaryButton}" Margin="4,0,4,0" Click="ExportButton_Click" AutomationProperties.AutomationId="ProfileExportButton"/>
+                <Button x:Name="DeleteButton" Content="Delete" Style="{StaticResource SecondaryButton}" Margin="4,0,0,0" Click="DeleteButton_Click" AutomationProperties.AutomationId="ProfileDeleteButton"/>
+            </UniformGrid>
+            <UniformGrid Grid.Row="5" Columns="2" Margin="0,0,0,8">
+                <Button x:Name="SetStartupButton" Content="Use selected at startup" Style="{StaticResource SecondaryButton}" Margin="0,0,4,0" Click="SetStartupButton_Click" AutomationProperties.AutomationId="ProfileStartupButton"/>
+                <Button x:Name="ClearStartupButton" Content="Clear startup profile" Style="{StaticResource SecondaryButton}" Margin="4,0,0,0" Click="ClearStartupButton_Click" AutomationProperties.AutomationId="ProfileClearStartupButton"/>
+            </UniformGrid>
+            <TextBlock x:Name="StartupText" Grid.Row="6" Text="Startup profile: none" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,8" AutomationProperties.AutomationId="ProfileStartupText"/>
+            <TextBlock x:Name="StatusText" Grid.Row="7" Text="Select a profile to load, export, delete, or use at startup." Style="{StaticResource MutedText}" TextWrapping="Wrap" VerticalAlignment="Top" AutomationProperties.AutomationId="ProfileStatusText"/>
+            <Button x:Name="CloseButton" Grid.Row="8" Content="Close" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Right" Width="96" Click="CloseButton_Click" IsCancel="True" AutomationProperties.AutomationId="ProfilesCloseButton"/>
+        </Grid>
+    </Border>
+</Window>

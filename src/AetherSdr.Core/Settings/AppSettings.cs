@@ -148,6 +148,24 @@ public sealed class AppSettings
     public AmDetectorMode AmDetector { get; set; } = AmDetectorMode.Envelope;
     public int ToastDurationMs { get; set; } = ToastDurationPolicy.DefaultMs;
     public bool WaterfallTimeAxis { get; set; } = true;
+    public AetherSdr.Core.Dsp.SquelchMode SquelchMode { get; set; } = AetherSdr.Core.Dsp.SquelchMode.Level;
+    public double CtcssToneHz { get; set; } = 100.0;
+    public string DcsCode { get; set; } = "023";
+    public RepeaterShiftMode RepeaterShift { get; set; } = RepeaterShiftMode.Simplex;
+    public double RepeaterOffsetHz { get; set; } = RepeaterShiftPolicy.DefaultOffsetHz;
+    public bool BandwidthMarkersEnabled { get; set; } = true;
+    public double MarkerAFrequencyHz { get; set; }
+    public double MarkerBFrequencyHz { get; set; }
+    public string WaterfallCustomMap { get; set; } = string.Empty;
+    public bool ScanHistoryLogEnabled { get; set; }
+    public string ScheduledActions { get; set; } = string.Empty;
+    public string StartupProfile { get; set; } = string.Empty;
+    public bool ControlApiEnabled { get; set; }
+    public int ControlApiPort { get; set; } = 7356;
+    public bool TciEnabled { get; set; }
+    public int TciPort { get; set; } = 50001;
+    public bool CatEnabled { get; set; }
+    public int CatPort { get; set; } = 4532;
     public bool OffsetTuningEnabled { get; set; }
     public double OffsetTuningHz { get; set; } = 500_000.0;
     public bool UpconverterEnabled { get; set; }

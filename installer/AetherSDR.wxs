@@ -1,17 +1,17 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="AetherSDR"
            Manufacturer="AetherSDR"
-           Version="1.4.8"
+           Version="1.4.9"
            UpgradeCode="8A0396A2-65BC-4693-89F7-0C44D811C1EF"
            Language="1033"
            Scope="perMachine"
            InstallerVersion="500"
            Compressed="yes">
-    <SummaryInformation Description="AetherSDR 1.4.8b Setup" />
+    <SummaryInformation Description="AetherSDR 1.4.9b Setup" />
     <MajorUpgrade DowngradeErrorMessage="A newer version of AetherSDR is already installed." />
     <MediaTemplate EmbedCab="yes" />
     <Property Id="ARPNOMODIFY" Value="1" />
-    <Property Id="ARPCOMMENTS" Value="AetherSDR 1.4.8b - RTL-SDR receiver for Windows x64" />
+    <Property Id="ARPCOMMENTS" Value="AetherSDR 1.4.9b - RTL-SDR receiver for Windows x64" />
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="AetherSDR">
         <Directory Id="LicensesDir" Name="LICENSES" />
