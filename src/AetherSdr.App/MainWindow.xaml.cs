@@ -271,11 +271,16 @@ public partial class MainWindow : Window
     private SquelchMode _squelchMode = SquelchMode.Level;
     private double _ctcssToneHz = 100.0;
     private string _dcsCode = "023";
+    private DcsPolarity _dcsPolarity = DcsPolarity.Normal;
     private double _detectedCtcssHz;
     private string _detectedDcsCode = string.Empty;
+    private bool _detectedDcsInverted;
     private bool _updatingToneSquelch;
+    private bool _scanToneFilterEnabled = true;
+    private int _toneScanDurationSeconds = 6;
     private bool _toneScanActive;
     private DateTime _toneScanEndsAt;
+    private int _toneScanLastShownRemaining = -1;
     private readonly Dictionary<string, int> _toneScanCounts = new(StringComparer.Ordinal);
     private bool _updatingToneScan;
     private RepeaterShiftMode _repeaterShift = RepeaterShiftMode.Simplex;
@@ -288,10 +293,13 @@ public partial class MainWindow : Window
     private StreamWriter? _scanHistoryWriter;
     private string? _scanHistoryPath;
     private long _scanHistoryRows;
-    private readonly List<string> _scanHistoryEntries = new();
+    private readonly List<ScanHistoryEntry> _scanHistoryEntries = new();
     private double _lastScanHitFrequency;
     private DateTime _lastScanHitAt = DateTime.MinValue;
     private string _startupProfile = string.Empty;
+    private string _startupProfileMissingWarning = string.Empty;
+    private bool _profileAutoSelectByBand;
+    private bool _profileAutoSelectBySerial;
     private List<ScheduledAction> _scheduledActions = new();
     private readonly HashSet<string> _scheduledActionFired = new(StringComparer.Ordinal);
     private bool _scheduledActionRunning;
@@ -301,6 +309,12 @@ public partial class MainWindow : Window
     private int _tciPort = 50001;
     private bool _catEnabled;
     private int _catPort = 4532;
+    private string _controlToken = string.Empty;
+    private string _controlInterfaceError = string.Empty;
+    private bool _controlPtt;
+    private bool _controlRitEnabled;
+    private double _controlRitOffsetHz;
+    private bool _controlSplit;
     private readonly ControlServerHost _controlServerHost = new();
     private ControlHandlerAdapter? _controlHandlerAdapter;
     private StreamWriter? _signalHistoryWriter;
@@ -449,6 +463,7 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         InitializeDetachablePanels();
+        _controlServerHost.Error += ControlServerHost_Error;
 
         _uiTimer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(40) };
         _uiTimer.Tick += UiTimer_Tick;
@@ -873,7 +888,6 @@ public partial class MainWindow : Window
         UpdateSpectrumInfo();
         UpdateUiState();
 
-        _initializing = false;
         ApplyDisplayAppearance();
         Display.ClearTraces();
         UpdateSignalScaleUi();
@@ -890,9 +904,16 @@ public partial class MainWindow : Window
         _squelchMode = SquelchMode.Level;
         _ctcssToneHz = 100.0;
         _dcsCode = "023";
+        _dcsPolarity = DcsPolarity.Normal;
+        _detectedDcsInverted = false;
+        _scanToneFilterEnabled = true;
+        _toneScanDurationSeconds = 6;
         SquelchModeCombo.SelectedIndex = 1;
         SelectCtcssTone(_ctcssToneHz);
         SelectDcsCode(_dcsCode);
+        SelectDcsPolarity(_dcsPolarity);
+        if (ToneScanDurationBox != null) ToneScanDurationBox.Text = "6";
+        if (ScanToneFilterSwitch != null) ScanToneFilterSwitch.IsChecked = true;
         ToneSquelchPanel.Visibility = Visibility.Collapsed;
         ToneDetectedText.Text = "Tone detected: —";
         ToneSquelchHint.Text = "Tone squelch off";
@@ -913,6 +934,13 @@ public partial class MainWindow : Window
         UpdateMarkerSummary();
         _scanHistoryLogEnabled = false;
         _scanHistoryEntries.Clear();
+        _startupProfileMissingWarning = string.Empty;
+        _profileAutoSelectByBand = false;
+        _profileAutoSelectBySerial = false;
+        _controlPtt = false;
+        _controlRitEnabled = false;
+        _controlRitOffsetHz = 0;
+        _controlSplit = false;
         ScanHistoryList.ItemsSource = null;
         SetScanHistorySwitch(false);
         ScanHistoryStatusText.Text = "Not logging scan history";
@@ -925,13 +953,17 @@ public partial class MainWindow : Window
         _controlApiPort = 7356;
         _tciPort = 50001;
         _catPort = 4532;
+        _controlToken = string.Empty;
+        _controlInterfaceError = string.Empty;
         ControlApiSwitch.IsChecked = false;
         TciSwitch.IsChecked = false;
         CatSwitch.IsChecked = false;
         ControlApiPortBox.Text = "7356";
         TciPortBox.Text = "50001";
         CatPortBox.Text = "4532";
+        ControlTokenBox.Text = string.Empty;
         ControlInterfacesStatusText.Text = "Control interfaces off";
+        _initializing = false;
     }
 
     private void InitializeReceiverSelectors()
@@ -2523,6 +2555,48 @@ public partial class MainWindow : Window
             case ShortcutAction.MinimizeToTray:
                 MinimizeToTray();
                 return true;
+            case ShortcutAction.ShowAbout:
+                AboutDialog.Show(this);
+                return true;
+            case ShortcutAction.ShowProfiles:
+                ProfilesButton_Click(this, new RoutedEventArgs());
+                return true;
+            case ShortcutAction.ShowScheduledActions:
+                ScheduledActionsMenuItem_Click(this, new RoutedEventArgs());
+                return true;
+            case ShortcutAction.ScanTones:
+                if (!_running)
+                {
+                    ShowToast("Start the receiver before scanning tones.", error: true);
+                    return true;
+                }
+
+                if (_toneScanActive) CancelToneScan();
+                else
+                {
+                    SetToneScanToggle(true);
+                    StartToneScan();
+                }
+
+                return true;
+            case ShortcutAction.CycleSquelchMode:
+                CycleSquelchMode();
+                return true;
+            case ShortcutAction.SetMarkerA:
+                Display.SetMarkers(_currentVfo, Display.MarkerBFrequency);
+                UpdateMarkerSummary();
+                ShowToast($"Marker A: {SpectrumMarkerPolicy.FormatFrequency(_currentVfo)}");
+                return true;
+            case ShortcutAction.SetMarkerB:
+                Display.SetMarkers(Display.MarkerAFrequency, _currentVfo);
+                UpdateMarkerSummary();
+                ShowToast($"Marker B: {SpectrumMarkerPolicy.FormatFrequency(_currentVfo)}");
+                return true;
+            case ShortcutAction.ClearMarkers:
+                Display.SetMarkers(null, null);
+                UpdateMarkerSummary();
+                ShowToast("Markers cleared");
+                return true;
             default:
                 return false;
         }
@@ -2699,7 +2773,8 @@ public partial class MainWindow : Window
         WindowState = WindowState.Normal;
         WindowStyle = _preFullScreenWindowStyle;
         ResizeMode = _preFullScreenResizeMode;
-        TopRow.Height = new GridLength(64);
+        TopRow.Height = new GridLength(1, GridUnitType.Auto);
+        TopRow.MinHeight = 64;
         StatusRow.Height = new GridLength(30);
         TopBar.Visibility = Visibility.Visible;
         StatusBar.Visibility = Visibility.Visible;
@@ -2934,6 +3009,7 @@ public partial class MainWindow : Window
         sb.AppendLine("AetherSDR diagnostics");
         sb.AppendLine($"Generated: {DateTimeOffset.Now:O}");
         sb.AppendLine($"App version: {CurrentVersion}");
+        sb.AppendLine($"Build date: {AppBuildInfo.BuildDate}");
         sb.AppendLine($"Logging: {LogPolicy.FormatSummary(_logLevel, _logRotationSizeMb, _logMaxFiles)}");
         sb.AppendLine($"Log directory: {AppLog.LogDirectory}");
         sb.AppendLine($"Log files: {string.Join(", ", AppLog.GetLogFiles().Select(Path.GetFileName))}");
@@ -2958,6 +3034,10 @@ public partial class MainWindow : Window
         var detachedText = SerializeDetachedPanels();
         sb.AppendLine($"Detached panels: {(string.IsNullOrEmpty(detachedText) ? "none" : detachedText)}");
         sb.AppendLine($"Running: {_running}");
+        var controlOptions = _controlServerHost.ActiveOptions;
+        sb.AppendLine($"Control interfaces: {(controlOptions != null ? string.Join(" · ", FormatControlParts(controlOptions)) : "none")}");
+        sb.AppendLine($"Control servers running: API={_controlServerHost.ApiRunning}, TCI={_controlServerHost.TciRunning}, CAT={_controlServerHost.CatRunning}");
+        sb.AppendLine($"Control interface last error: {(_controlInterfaceError.Length == 0 ? "none" : _controlInterfaceError)}");
         sb.AppendLine($"Receiver: {_selectedManufacturer} / {SdrReceiverCatalog.Get(_selectedModelId).Model}");
         sb.AppendLine($"Device serial pin: {(_pinnedDeviceSerial.Length == 0 ? "none" : _pinnedDeviceSerial)}");
         sb.AppendLine($"VFO: {_currentVfo / 1e6:F6} MHz");
@@ -3182,14 +3262,17 @@ public partial class MainWindow : Window
     {
         AppSettings settings;
         var profilePath = CommandLineRuntime.Options.ProfilePath;
+        string settingsSource;
         if (!string.IsNullOrEmpty(profilePath))
         {
             settings = ProfileStore.Load(profilePath);
+            settingsSource = $"profile {profilePath}";
             AppLog.Info($"Loading profile: {profilePath}");
         }
         else if (App.RecoveredSnapshot != null)
         {
             settings = App.RecoveredSnapshot.Settings;
+            settingsSource = "recovery checkpoint";
         }
         else
         {
@@ -3197,10 +3280,17 @@ public partial class MainWindow : Window
             if (config == null || !ConfigFile.TryLoad(config, out settings))
             {
                 settings = SettingsStore.Load();
+                settingsSource = "settings.json fallback";
+            }
+            else
+            {
+                settingsSource = config.Path;
             }
         }
 
         var startupProfileName = ProfileStore.NormalizeName(settings.StartupProfile);
+        AppLog.Info($"Settings source: {settingsSource}");
+        _startupProfileMissingWarning = string.Empty;
         if (string.IsNullOrEmpty(profilePath) && App.RecoveredSnapshot == null)
         {
             var startupPath = ProfileStore.ResolveStartupProfilePath(settings);
@@ -3210,10 +3300,40 @@ public partial class MainWindow : Window
                 settings.StartupProfile = startupProfileName;
                 AppLog.Info($"Loading startup profile: {startupPath}");
             }
+            else if (ProfileStore.IsStartupProfileMissing(settings))
+            {
+                _startupProfileMissingWarning = $"Startup profile '{startupProfileName}' not found — using saved settings";
+                AppLog.Warning(_startupProfileMissingWarning);
+            }
         }
 
         _startupProfile = startupProfileName;
+        _profileAutoSelectByBand = settings.ProfileAutoSelectByBand;
+        _profileAutoSelectBySerial = settings.ProfileAutoSelectBySerial;
+        if (string.IsNullOrEmpty(profilePath) && App.RecoveredSnapshot == null && _startupProfileMissingWarning.Length == 0)
+        {
+            var autoPath = ProfileStore.AutoSelectProfile(
+                settings.VfoFrequencyHz,
+                settings.PinnedDeviceSerial,
+                _profileAutoSelectByBand,
+                _profileAutoSelectBySerial);
+            if (autoPath != null)
+            {
+                var autoSettings = ProfileStore.Load(autoPath);
+                autoSettings.StartupProfile = startupProfileName;
+                autoSettings.ProfileAutoSelectByBand = _profileAutoSelectByBand;
+                autoSettings.ProfileAutoSelectBySerial = _profileAutoSelectBySerial;
+                settings = autoSettings;
+                AppLog.Info($"Auto-selected profile: {autoPath}");
+            }
+        }
 
+        ApplySettings(settings, hotApply: false);
+        if (_startupProfileMissingWarning.Length > 0) ShowToast(_startupProfileMissingWarning, error: true);
+    }
+
+    private void ApplySettings(AppSettings settings, bool hotApply)
+    {
         _logLevel = LogPolicy.NormalizeLevel(settings.LogLevel);
         _logRotationSizeMb = LogPolicy.NormalizeRotationSizeMb(settings.LogRotationSizeMb);
         _logMaxFiles = LogPolicy.NormalizeMaxFiles(settings.LogMaxFiles);
@@ -3223,10 +3343,15 @@ public partial class MainWindow : Window
         _wheelMode = settings.WheelMode;
         _dpiAwareness = settings.DpiAwareness;
         _fontScalePercent = UiFontScale.NormalizePercent(settings.FontScalePercent);
-        _monitorLayouts = MonitorLayoutStore.Parse(settings.MonitorLayouts);
-        _lastMonitorId = settings.LastMonitorId ?? string.Empty;
-        _detachedPanelLayouts = DetachedPanelLayoutStore.Parse(settings.DetachedPanelLayouts);
-        LoadDetachedPanels(settings.DetachedPanels);
+        _profileAutoSelectByBand = settings.ProfileAutoSelectByBand;
+        _profileAutoSelectBySerial = settings.ProfileAutoSelectBySerial;
+        if (!hotApply)
+        {
+            _monitorLayouts = MonitorLayoutStore.Parse(settings.MonitorLayouts);
+            _lastMonitorId = settings.LastMonitorId ?? string.Empty;
+            _detachedPanelLayouts = DetachedPanelLayoutStore.Parse(settings.DetachedPanelLayouts);
+            LoadDetachedPanels(settings.DetachedPanels);
+        }
         _leftPanelWidth = PanelLayoutPresetStore.NormalizeWidth(settings.LeftPanelWidth, PanelLayoutPresetStore.DefaultLeftPanelWidth);
         _rightPanelWidth = PanelLayoutPresetStore.NormalizeWidth(settings.RightPanelWidth, PanelLayoutPresetStore.DefaultRightPanelWidth);
         _panelLayoutPresets = PanelLayoutPresetStore.Parse(settings.PanelLayoutPresets);
@@ -3361,6 +3486,10 @@ public partial class MainWindow : Window
             _priorityFrequencyHz = PriorityPolicy.NormalizeFrequencyHz(settings.PriorityFrequencyHz);
             _priorityIntervalMs = PriorityPolicy.NormalizeIntervalMs(settings.PriorityIntervalMs);
             _priorityChecking = false;
+            _scanToneFilterEnabled = settings.ScanToneFilterEnabled;
+            if (ScanToneFilterSwitch != null) ScanToneFilterSwitch.IsChecked = _scanToneFilterEnabled;
+            _toneScanDurationSeconds = Math.Clamp(settings.ToneScanDurationSeconds, 1, 60);
+            if (ToneScanDurationBox != null) ToneScanDurationBox.Text = _toneScanDurationSeconds.ToString(CultureInfo.InvariantCulture);
             _scanHistoryLogEnabled = settings.ScanHistoryLogEnabled;
             SetScanHistorySwitch(_scanHistoryLogEnabled);
             ScanHistoryStatusText.Text = _scanHistoryLogEnabled ? "Scan history logging enabled · starts with receiver" : "Not logging scan history";
@@ -3402,6 +3531,7 @@ public partial class MainWindow : Window
             _squelchMode = SquelchPolicy.NormalizeMode(settings.SquelchMode);
             _ctcssToneHz = ToneSquelchPolicy.NormalizeCtcss(settings.CtcssToneHz);
             _dcsCode = ToneSquelchPolicy.NormalizeDcs(settings.DcsCode);
+            _dcsPolarity = ToneSquelchPolicy.NormalizePolarity(settings.DcsPolarity);
             _updatingToneSquelch = true;
             SquelchModeCombo.SelectedIndex = _squelchMode switch
             {
@@ -3412,6 +3542,7 @@ public partial class MainWindow : Window
             };
             SelectCtcssTone(_ctcssToneHz);
             SelectDcsCode(_dcsCode);
+            SelectDcsPolarity(_dcsPolarity);
             _updatingToneSquelch = false;
             UpdateToneSquelchUi();
             UpdateSquelchLabel();
@@ -3843,29 +3974,38 @@ public partial class MainWindow : Window
             ApplyDisplayAppearance();
             _scheduledActions = ScheduledActionPolicy.Parse(settings.ScheduledActions);
             _scheduledActionFired.Clear();
-            _controlApiEnabled = settings.ControlApiEnabled;
-            _tciEnabled = settings.TciEnabled;
-            _catEnabled = settings.CatEnabled;
-            _controlApiPort = settings.ControlApiPort is >= 1 and <= 65535 ? settings.ControlApiPort : 7356;
-            _tciPort = settings.TciPort is >= 1 and <= 65535 ? settings.TciPort : 50001;
-            _catPort = settings.CatPort is >= 1 and <= 65535 ? settings.CatPort : 4532;
-            UpdateControlInterfaceUi();
-
-            var workArea = SystemParameters.WorkArea;
-            _normalMinWidth = Math.Min(1200.0, Math.Max(320.0, workArea.Width));
-            _normalMinHeight = Math.Min(760.0, Math.Max(200.0, workArea.Height));
-            MinWidth = _normalMinWidth;
-            MinHeight = _normalMinHeight;
-            if (!TryRestoreMonitorLayout(out _))
+            if (!hotApply)
             {
-                Width = Math.Clamp(settings.WindowWidth, _normalMinWidth, Math.Max(_normalMinWidth, workArea.Width));
-                Height = Math.Clamp(settings.WindowHeight, _normalMinHeight, Math.Max(_normalMinHeight, workArea.Height));
-                if (settings.WindowMaximized) WindowState = WindowState.Maximized;
-                UpdateLayout();
-                CaptureCurrentLayoutCandidate();
+                _controlApiEnabled = settings.ControlApiEnabled;
+                _tciEnabled = settings.TciEnabled;
+                _catEnabled = settings.CatEnabled;
+                _controlApiPort = settings.ControlApiPort is >= 1 and <= 65535 ? settings.ControlApiPort : 7356;
+                _tciPort = settings.TciPort is >= 1 and <= 65535 ? settings.TciPort : 50001;
+                _catPort = settings.CatPort is >= 1 and <= 65535 ? settings.CatPort : 4532;
+                _controlToken = (settings.ControlToken ?? string.Empty).Trim();
+                if (_controlToken.Length > 128) _controlToken = _controlToken[..128];
+                _controlInterfaceError = string.Empty;
+                UpdateControlInterfaceUi();
             }
 
-            Topmost = settings.AlwaysOnTop;
+            if (!hotApply)
+            {
+                var workArea = SystemParameters.WorkArea;
+                _normalMinWidth = Math.Min(1200.0, Math.Max(320.0, workArea.Width));
+                _normalMinHeight = Math.Min(760.0, Math.Max(200.0, workArea.Height));
+                MinWidth = _normalMinWidth;
+                MinHeight = _normalMinHeight;
+                if (!TryRestoreMonitorLayout(out _))
+                {
+                    Width = Math.Clamp(settings.WindowWidth, _normalMinWidth, Math.Max(_normalMinWidth, workArea.Width));
+                    Height = Math.Clamp(settings.WindowHeight, _normalMinHeight, Math.Max(_normalMinHeight, workArea.Height));
+                    if (settings.WindowMaximized) WindowState = WindowState.Maximized;
+                    UpdateLayout();
+                    CaptureCurrentLayoutCandidate();
+                }
+
+                Topmost = settings.AlwaysOnTop;
+            }
 
             UpdateSsbPassbandUi();
             UpdateCwUi();
@@ -3885,14 +4025,14 @@ public partial class MainWindow : Window
             UpdateWheelHint();
             UpdateViewMenuState();
             UpdateTrayMenuState();
-            if (settings.MiniMode) SetMiniMode(true, showToast: false);
+            if (!hotApply && settings.MiniMode) SetMiniMode(true, showToast: false);
         }
         finally
         {
             _initializing = false;
         }
 
-        RestoreDetachedPanels();
+        if (!hotApply) RestoreDetachedPanels();
     }
 
     private AppSettings CaptureSettings()
@@ -3975,6 +4115,7 @@ public partial class MainWindow : Window
                 SquelchMode = _squelchMode,
                 CtcssToneHz = _ctcssToneHz,
                 DcsCode = _dcsCode,
+                DcsPolarity = _dcsPolarity,
                 RepeaterShift = _repeaterShift,
                 RepeaterOffsetHz = _repeaterOffsetHz,
                 Volume = _volume,
@@ -4107,9 +4248,13 @@ public partial class MainWindow : Window
                 PriorityEnabled = _priorityEnabled,
                 PriorityFrequencyHz = _priorityFrequencyHz,
                 PriorityIntervalMs = _priorityIntervalMs,
+                ScanToneFilterEnabled = _scanToneFilterEnabled,
+                ToneScanDurationSeconds = _toneScanDurationSeconds,
                 ScanHistoryLogEnabled = _scanHistoryLogEnabled,
                 ScheduledActions = ScheduledActionPolicy.Serialize(_scheduledActions),
                 StartupProfile = _startupProfile,
+                ProfileAutoSelectByBand = _profileAutoSelectByBand,
+                ProfileAutoSelectBySerial = _profileAutoSelectBySerial,
                 SpectrumHue = SpectrumHueSlider.Value,
                 SpectrumContrast = SpectrumContrastSlider.Value,
                 SpectrumBrightness = SpectrumBrightnessSlider.Value,
@@ -4158,6 +4303,7 @@ public partial class MainWindow : Window
                 TciPort = _tciPort,
                 CatEnabled = _catEnabled,
                 CatPort = _catPort,
+                ControlToken = _controlToken,
             };
         KeyboardShortcuts.Write(settings, _shortcuts);
         return settings;
@@ -4407,6 +4553,7 @@ public partial class MainWindow : Window
             SquelchMode = _squelchMode,
             CtcssToneHz = _ctcssToneHz,
             DcsCode = _dcsCode,
+            DcsPolarity = _dcsPolarity,
             Volume = _volume,
             Muted = _muted,
             AudioDeviceId = _selectedAudioDeviceId,
@@ -5198,7 +5345,7 @@ public partial class MainWindow : Window
             {
                 if (now >= _priorityDwellUntil)
                 {
-                    var priorityFound = status.SignalDbfs >= threshold;
+                    var priorityFound = IsScanSignalQualified(status, threshold);
                     _priorityChecking = false;
                     _priorityNextCheckAt = now.AddMilliseconds(_priorityIntervalMs);
                     if (priorityFound)
@@ -5241,7 +5388,7 @@ public partial class MainWindow : Window
             }
             else if (_scanHoldingSignal)
             {
-                if (status.SignalDbfs >= threshold)
+                if (IsScanSignalQualified(status, threshold))
                 {
                     _scanResumeAt = null;
                     ScanStatusText.Text = $"Found {_currentVfo / 1e6:F3} MHz";
@@ -5265,7 +5412,7 @@ public partial class MainWindow : Window
             }
             else if (now >= _scanDwellUntil)
             {
-                if (status.SignalDbfs >= threshold && _scanMode != ScanMode.Loop)
+                if (IsScanSignalQualified(status, threshold) && _scanMode != ScanMode.Loop)
                 {
                     if (_scanMode == ScanMode.Stop)
                     {
@@ -5285,7 +5432,7 @@ public partial class MainWindow : Window
                 }
                 else
                 {
-                    if (_scanMode == ScanMode.Loop && status.SignalDbfs >= threshold)
+                    if (_scanMode == ScanMode.Loop && IsScanSignalQualified(status, threshold))
                     {
                         RecordScanHit(_currentVfo, status.SignalDbfs, _scanSourceKey, "Signal");
                     }
@@ -8127,6 +8274,11 @@ public partial class MainWindow : Window
         }
     }
 
+    private void RecordingLibraryButton_Click(object sender, RoutedEventArgs e)
+    {
+        RecordingLibraryDialog.Show(this, RecordingLibrary.RecordingsDirectory, path => StartIqPlayback(path));
+    }
+
     private void OpenRecordingsButton_Click(object sender, RoutedEventArgs e)
     {
         try
@@ -10834,7 +10986,10 @@ public partial class MainWindow : Window
         var thresholdText = _scanAutoThreshold
             ? "automatic noise-floor threshold"
             : "squelch, or -55 dBFS when squelch is off";
-        ScanHintText.Text = $"Pauses {_scanDwellMs} ms per channel; {modeText}. Threshold: {thresholdText}. Audio is muted while scanning and restored on stop.";
+        var toneText = _scanToneFilterEnabled && _squelchMode is SquelchMode.Ctcss or SquelchMode.Dcs
+            ? " Hits must also match the active tone squelch."
+            : string.Empty;
+        ScanHintText.Text = $"Pauses {_scanDwellMs} ms per channel; {modeText}. Threshold: {thresholdText}.{toneText} Audio is muted while scanning and restored on stop.";
     }
 
     private void AutoThresholdSwitch_Changed(object sender, RoutedEventArgs e)
@@ -10885,6 +11040,28 @@ public partial class MainWindow : Window
     {
         if (_scanAutoThreshold && _lastSpectrumVersion >= 0) return _autoScanThresholdDbfs;
         return squelchDb > -99.5 ? squelchDb : ScanThresholdPolicy.DefaultThresholdDbfs;
+    }
+
+    private bool IsScanSignalQualified(EngineStatus status, double threshold)
+    {
+        if (status.SignalDbfs < threshold) return false;
+        if (!_scanToneFilterEnabled || _squelchMode is not (SquelchMode.Ctcss or SquelchMode.Dcs)) return true;
+        return ToneSquelchPolicy.ToneFilterMatches(
+            _squelchMode,
+            _detectedCtcssHz,
+            _detectedDcsCode,
+            _detectedDcsInverted,
+            _ctcssToneHz,
+            _dcsCode,
+            _dcsPolarity);
+    }
+
+    private void ScanToneFilterSwitch_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        _scanToneFilterEnabled = ScanToneFilterSwitch.IsChecked == true;
+        UpdateScanTimingUi();
+        SaveSettings();
     }
 
     private void ScanModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -11282,6 +11459,18 @@ public partial class MainWindow : Window
         return "TUNER";
     }
 
+    private sealed record ScanHistoryEntry(
+        DateTimeOffset Timestamp,
+        double FrequencyHz,
+        double SignalDbfs,
+        string SourceLabel,
+        string Kind,
+        string ToneText)
+    {
+        public override string ToString() =>
+            $"{Timestamp:HH:mm:ss}  {FrequencyHz / 1e6:F6} MHz  {SignalDbfs:0.0} dBFS  {Kind} · {SourceLabel}";
+    }
+
     private sealed record ToneOption(string Label, double Hz)
     {
         public override string ToString() => Label;
@@ -11293,7 +11482,32 @@ public partial class MainWindow : Window
             .Select(tone => new ToneOption(ToneSquelchPolicy.FormatCtcss(tone), tone))
             .ToList();
         DcsCodeCombo.ItemsSource = ToneSquelchPolicy.DcsCodes.ToList();
+        if (DcsPolarityCombo != null)
+        {
+            DcsPolarityCombo.ItemsSource = new[] { "Normal", "Inverted" };
+            DcsPolarityCombo.SelectedIndex = 0;
+        }
     }
+
+    private void SelectDcsPolarity(DcsPolarity polarity)
+    {
+        var wasUpdating = _updatingToneSquelch;
+        _updatingToneSquelch = true;
+        try
+        {
+            if (DcsPolarityCombo != null)
+            {
+                DcsPolarityCombo.SelectedIndex = ToneSquelchPolicy.NormalizePolarity(polarity) == DcsPolarity.Inverted ? 1 : 0;
+            }
+        }
+        finally
+        {
+            _updatingToneSquelch = wasUpdating;
+        }
+    }
+
+    private DcsPolarity GetSelectedDcsPolarity() =>
+        DcsPolarityCombo?.SelectedIndex == 1 ? DcsPolarity.Inverted : DcsPolarity.Normal;
 
     private void SelectCtcssTone(double hz)
     {
@@ -11394,6 +11608,28 @@ public partial class MainWindow : Window
         SaveSettings();
     }
 
+    private void DcsPolarityCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing || _updatingToneSquelch) return;
+        _dcsPolarity = GetSelectedDcsPolarity();
+        UpdateToneSquelchUi();
+        if (_squelchMode == SquelchMode.Dcs) ApplyToneSquelchSettings(showToast: false);
+        SaveSettings();
+    }
+
+    private void ToneScanDurationBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_initializing) return;
+        if (!int.TryParse(ToneScanDurationBox.Text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var seconds) ||
+            seconds is < 1 or > 60)
+        {
+            return;
+        }
+
+        _toneScanDurationSeconds = seconds;
+        SaveSettings();
+    }
+
     private void UpdateToneSquelchUi()
     {
         if (ToneSquelchPanel == null) return;
@@ -11401,12 +11637,25 @@ public partial class MainWindow : Window
         ToneSquelchPanel.Visibility = showPanel ? Visibility.Visible : Visibility.Collapsed;
         CtcssToneCombo.Visibility = _squelchMode == SquelchMode.Ctcss ? Visibility.Visible : Visibility.Collapsed;
         DcsCodeCombo.Visibility = _squelchMode == SquelchMode.Dcs ? Visibility.Visible : Visibility.Collapsed;
+        if (DcsPolarityCombo != null)
+        {
+            DcsPolarityCombo.Visibility = _squelchMode == SquelchMode.Dcs ? Visibility.Visible : Visibility.Collapsed;
+            if (DcsPolarityLabel != null) DcsPolarityLabel.Visibility = DcsPolarityCombo.Visibility;
+        }
+
+        if (SquelchSlider != null)
+        {
+            var showLevel = _squelchMode == SquelchMode.Level;
+            SquelchSlider.Visibility = showLevel ? Visibility.Visible : Visibility.Collapsed;
+            if (SquelchLevelLabel != null) SquelchLevelLabel.Visibility = SquelchSlider.Visibility;
+            if (SquelchValue != null) SquelchValue.Visibility = SquelchSlider.Visibility;
+        }
         if (!_toneScanActive && ToneSquelchHint != null)
         {
             ToneSquelchHint.Text = _squelchMode switch
             {
                 SquelchMode.Ctcss => $"CTCSS tone squelch {ToneSquelchPolicy.FormatCtcss(_ctcssToneHz)} · opens when the tone matches",
-                SquelchMode.Dcs => $"DCS code squelch {ToneSquelchPolicy.FormatDcs(_dcsCode)} · opens when the code matches",
+                SquelchMode.Dcs => $"DCS code squelch {ToneSquelchPolicy.FormatDcs(_dcsCode)}{(_dcsPolarity == DcsPolarity.Inverted ? " (inverted)" : string.Empty)} · opens when the code matches",
                 SquelchMode.Off => "Squelch off · audio always open",
                 _ => "Level squelch · threshold from -100 to 0 dBFS",
             };
@@ -11415,10 +11664,28 @@ public partial class MainWindow : Window
 
     private void ApplyToneSquelchSettings(bool showToast)
     {
-        _engine.SetSquelchMode(_squelchMode, _ctcssToneHz, _dcsCode);
+        _engine.SetSquelchMode(_squelchMode, _ctcssToneHz, _dcsCode, _dcsPolarity);
         UpdateSquelchLabel();
         UpdateToneSquelchUi();
-        if (showToast) ShowToast($"Squelch: {SquelchPolicy.FormatSummary(_squelchMode, _squelch, _ctcssToneHz, _dcsCode)}");
+        UpdateScanTimingUi();
+        if (showToast) ShowToast($"Squelch: {SquelchPolicy.FormatSummary(_squelchMode, _squelch, _ctcssToneHz, _dcsCode, _dcsPolarity)}");
+    }
+
+    private void CycleSquelchMode()
+    {
+        var next = SquelchPolicy.NormalizeMode(_squelchMode) switch
+        {
+            SquelchMode.Off => SquelchMode.Level,
+            SquelchMode.Level => SquelchMode.Ctcss,
+            SquelchMode.Ctcss => SquelchMode.Dcs,
+            _ => SquelchMode.Off,
+        };
+        _squelchMode = next;
+        SelectSquelchModeCombo(next);
+        UpdateToneSquelchUi();
+        ApplyToneSquelchSettings(showToast: false);
+        SaveSettings();
+        ShowToast($"Squelch: {SquelchPolicy.FormatSummary(_squelchMode, _squelch, _ctcssToneHz, _dcsCode, _dcsPolarity)}");
     }
 
     private void ApplyToneSquelchFromControl(SquelchMode mode, double ctcssHz, string? dcsCode)
@@ -11436,25 +11703,29 @@ public partial class MainWindow : Window
     {
         _detectedCtcssHz = status.DetectedCtcssHz;
         _detectedDcsCode = status.DetectedDcsCode ?? string.Empty;
+        _detectedDcsInverted = status.DetectedDcsInverted;
         if (ToneDetectedText != null)
         {
-            ToneDetectedText.Text = _detectedDcsCode.Length > 0
-                ? $"Detected DCS {_detectedDcsCode}"
-                : _detectedCtcssHz > 0
-                    ? $"Detected CTCSS {ToneSquelchPolicy.FormatCtcss(_detectedCtcssHz)}"
-                    : "Tone detected: —";
+            var detectedTone = ToneSquelchPolicy.FormatDetectedTone(_detectedCtcssHz, _detectedDcsCode, _detectedDcsInverted);
+            ToneDetectedText.Text = detectedTone.Length > 0 ? $"Detected {detectedTone}" : "Tone detected: —";
         }
 
         if (_toneScanActive)
         {
-            if (_detectedDcsCode.Length > 0) AddToneScanCount("dcs:" + _detectedDcsCode);
+            if (_detectedDcsCode.Length > 0)
+            {
+                AddToneScanCount((_detectedDcsInverted ? "dcs-inv:" : "dcs:") + _detectedDcsCode);
+            }
+
             if (_detectedCtcssHz > 0) AddToneScanCount("ctcss:" + _detectedCtcssHz.ToString("0.0", CultureInfo.InvariantCulture));
             var best = _toneScanCounts.OrderByDescending(pair => pair.Value).Select(pair => pair.Key).FirstOrDefault();
             if (ToneSquelchHint != null && best != null)
             {
-                ToneSquelchHint.Text = best.StartsWith("dcs:", StringComparison.Ordinal)
-                    ? $"Scanning for tone… detected DCS {best[4..]}"
-                    : $"Scanning for tone… detected CTCSS {ToneSquelchPolicy.FormatCtcss(double.Parse(best[6..], CultureInfo.InvariantCulture))}";
+                ToneSquelchHint.Text = best.StartsWith("dcs-inv:", StringComparison.Ordinal)
+                    ? $"Scanning for tone… detected DCS {best[8..]} (inverted)"
+                    : best.StartsWith("dcs:", StringComparison.Ordinal)
+                        ? $"Scanning for tone… detected DCS {best[4..]}"
+                        : $"Scanning for tone… detected CTCSS {ToneSquelchPolicy.FormatCtcss(double.Parse(best[6..], CultureInfo.InvariantCulture))}";
             }
 
             return;
@@ -11464,12 +11735,11 @@ public partial class MainWindow : Window
         {
             var target = _squelchMode == SquelchMode.Ctcss
                 ? $"CTCSS {ToneSquelchPolicy.FormatCtcss(_ctcssToneHz)}"
-                : $"DCS {ToneSquelchPolicy.FormatDcs(_dcsCode)}";
-            var detected = _detectedDcsCode.Length > 0
-                ? $"detected DCS {_detectedDcsCode}"
-                : _detectedCtcssHz > 0
-                    ? $"detected CTCSS {ToneSquelchPolicy.FormatCtcss(_detectedCtcssHz)}"
-                    : "waiting for tone";
+                : ToneSquelchPolicy.NormalizePolarity(_dcsPolarity) == DcsPolarity.Inverted
+                    ? $"DCS {ToneSquelchPolicy.FormatDcs(_dcsCode)} (inverted)"
+                    : $"DCS {ToneSquelchPolicy.FormatDcs(_dcsCode)}";
+            var detectedTone = ToneSquelchPolicy.FormatDetectedTone(_detectedCtcssHz, _detectedDcsCode, _detectedDcsInverted);
+            var detected = detectedTone.Length > 0 ? $"detected {detectedTone}" : "waiting for tone";
             ToneSquelchHint.Text = $"{target} · {detected}";
         }
     }
@@ -11518,10 +11788,11 @@ public partial class MainWindow : Window
     {
         _toneScanActive = true;
         _toneScanCounts.Clear();
-        _toneScanEndsAt = DateTime.UtcNow.AddSeconds(6);
+        _toneScanLastShownRemaining = -1;
+        _toneScanEndsAt = DateTime.UtcNow.AddSeconds(_toneScanDurationSeconds);
         ToneScanToggle.Content = "Stop scan";
-        if (ToneSquelchHint != null) ToneSquelchHint.Text = "Scanning for CTCSS/DCS tone…";
-        ShowToast("Scanning for CTCSS/DCS tone (6 s)");
+        if (ToneSquelchHint != null) ToneSquelchHint.Text = $"Scanning for CTCSS/DCS tone… {_toneScanDurationSeconds} s";
+        ShowToast($"Scanning for CTCSS/DCS tone ({_toneScanDurationSeconds} s)");
     }
 
     private void CancelToneScan()
@@ -11538,6 +11809,16 @@ public partial class MainWindow : Window
     private void UpdateToneScan(DateTime now)
     {
         if (!_toneScanActive) return;
+        var remaining = (int)Math.Ceiling(Math.Max(0, (_toneScanEndsAt - now).TotalSeconds));
+        if (remaining != _toneScanLastShownRemaining)
+        {
+            _toneScanLastShownRemaining = remaining;
+            if (ToneSquelchHint != null && _toneScanCounts.Count == 0)
+            {
+                ToneSquelchHint.Text = $"Scanning for CTCSS/DCS tone… {remaining} s remaining";
+            }
+        }
+
         if (now >= _toneScanEndsAt) FinishToneScan();
     }
 
@@ -11547,14 +11828,17 @@ public partial class MainWindow : Window
         SetToneScanToggle(false);
         ToneScanToggle.Content = "Scan tones";
         var best = _toneScanCounts.OrderByDescending(pair => pair.Value).Select(pair => pair.Key).FirstOrDefault();
-        if (best != null && best.StartsWith("dcs:", StringComparison.Ordinal))
+        if (best != null && (best.StartsWith("dcs:", StringComparison.Ordinal) || best.StartsWith("dcs-inv:", StringComparison.Ordinal)))
         {
+            var inverted = best.StartsWith("dcs-inv:", StringComparison.Ordinal);
             _squelchMode = SquelchMode.Dcs;
-            _dcsCode = ToneSquelchPolicy.NormalizeDcs(best[4..]);
+            _dcsCode = ToneSquelchPolicy.NormalizeDcs(inverted ? best[8..] : best[4..]);
+            _dcsPolarity = inverted ? DcsPolarity.Inverted : DcsPolarity.Normal;
             SelectSquelchModeCombo(_squelchMode);
             SelectDcsCode(_dcsCode);
+            SelectDcsPolarity(_dcsPolarity);
             ApplyToneSquelchSettings(showToast: false);
-            ShowToast($"Tone scan: DCS {_dcsCode}");
+            ShowToast($"Tone scan: DCS {_dcsCode}{(inverted ? " (inverted)" : string.Empty)}");
         }
         else if (best != null && best.StartsWith("ctcss:", StringComparison.Ordinal) &&
                  double.TryParse(best[6..], NumberStyles.Float, CultureInfo.InvariantCulture, out var hz))
@@ -11809,7 +12093,9 @@ public partial class MainWindow : Window
         _lastScanHitAt = now;
         var timestamp = DateTimeOffset.Now;
         var sourceLabel = string.IsNullOrWhiteSpace(source) || source == "band" ? "Band" : source.StartsWith("range:", StringComparison.OrdinalIgnoreCase) ? source[6..] : source.StartsWith("bank:", StringComparison.OrdinalIgnoreCase) ? source[5..] : source;
-        var entry = $"{timestamp:HH:mm:ss}  {frequencyHz / 1e6:F6} MHz  {signalDbfs:0.0} dBFS  {kind} · {sourceLabel}";
+        var toneText = ToneSquelchPolicy.FormatDetectedTone(_detectedCtcssHz, _detectedDcsCode, _detectedDcsInverted);
+        var kindWithTone = toneText.Length > 0 ? $"{kind} · {toneText}" : kind;
+        var entry = new ScanHistoryEntry(timestamp, frequencyHz, signalDbfs, sourceLabel, kindWithTone, toneText);
         _scanHistoryEntries.Insert(0, entry);
         if (_scanHistoryEntries.Count > 50) _scanHistoryEntries.RemoveAt(_scanHistoryEntries.Count - 1);
         ScanHistoryList.ItemsSource = null;
@@ -11819,7 +12105,7 @@ public partial class MainWindow : Window
         if (writer == null) return;
         try
         {
-            var row = new ScanHistoryRow(timestamp, frequencyHz, _currentMode.ToString(), signalDbfs, sourceLabel, kind);
+            var row = new ScanHistoryRow(timestamp, frequencyHz, _currentMode.ToString(), signalDbfs, sourceLabel, kindWithTone);
             writer.WriteLine(ScanHistoryLog.FormatRow(row));
             writer.Flush();
             _scanHistoryRows++;
@@ -11833,9 +12119,60 @@ public partial class MainWindow : Window
         }
     }
 
+    private ScanHistoryEntry? SelectedScanHistoryEntry => ScanHistoryList?.SelectedItem as ScanHistoryEntry;
+
+    private void ScanHistoryList_MouseDoubleClick(object sender, MouseButtonEventArgs e) => TuneToSelectedScanHit();
+
+    private void ScanHistoryTuneButton_Click(object sender, RoutedEventArgs e) => TuneToSelectedScanHit();
+
+    private void TuneToSelectedScanHit()
+    {
+        var entry = SelectedScanHistoryEntry;
+        if (entry == null)
+        {
+            ShowToast("Select a scan history entry first.", error: true);
+            return;
+        }
+
+        StopScan(found: false);
+        ApplyTuneTo(entry.FrequencyHz);
+        ShowToast($"Tuned to scan hit {entry.FrequencyHz / 1e6:F6} MHz");
+    }
+
+    private void ScanHistoryStoreButton_Click(object sender, RoutedEventArgs e)
+    {
+        var entry = SelectedScanHistoryEntry;
+        if (entry == null)
+        {
+            ShowToast("Select a scan history entry first.", error: true);
+            return;
+        }
+
+        var bank = _activeMemoryBank ?? _memoryBanks.FirstOrDefault();
+        if (bank == null)
+        {
+            bank = new MemoryBank { Name = "Scan hits" };
+            _memoryBanks.Add(bank);
+        }
+
+        if (bank.Channels.Any(channel => Math.Abs(channel.FrequencyHz - entry.FrequencyHz) < 1.0))
+        {
+            ShowToast($"Already stored in {bank.Name}");
+            return;
+        }
+
+        var name = entry.ToneText.Length > 0
+            ? $"{entry.FrequencyHz / 1e6:F4} MHz {entry.ToneText}"
+            : $"{entry.FrequencyHz / 1e6:F4} MHz";
+        bank.Channels.Add(new MemoryChannel { Name = name, FrequencyHz = entry.FrequencyHz });
+        RebuildScanSources();
+        SaveSettings();
+        ShowToast($"Stored {entry.FrequencyHz / 1e6:F4} MHz in {bank.Name}");
+    }
+
     private void ScheduledActionsMenuItem_Click(object sender, RoutedEventArgs e)
     {
-        var result = ScheduledActionsDialog.Show(this, _scheduledActions);
+        var result = ScheduledActionsDialog.Show(this, _scheduledActions, ExecuteScheduledAction);
         if (result == null) return;
         _scheduledActions = result;
         _scheduledActionFired.Clear();
@@ -11848,10 +12185,10 @@ public partial class MainWindow : Window
     private void UpdateScheduledActions(DateTime now)
     {
         if (_initializing || _shuttingDown || !_startupComplete || _scheduledActions.Count == 0 || _scheduledActionRunning) return;
-        var prefix = now.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
+        var cutoff = now.Date.AddDays(-1).ToString("yyyyMMdd", CultureInfo.InvariantCulture);
         if (_scheduledActionFired.Count > 0)
         {
-            _scheduledActionFired.RemoveWhere(key => !key.StartsWith(prefix, StringComparison.Ordinal));
+            _scheduledActionFired.RemoveWhere(key => string.CompareOrdinal(key, cutoff) < 0);
         }
 
         _scheduledActionRunning = true;
@@ -11859,8 +12196,8 @@ public partial class MainWindow : Window
         {
             foreach (var action in _scheduledActions.ToArray())
             {
-                if (!ScheduledActionPolicy.IsDue(action, now)) continue;
-                var key = ScheduledActionPolicy.DueKey(action, now);
+                if (!ScheduledActionPolicy.TryGetDueOccurrence(action, now, out var occurrence)) continue;
+                var key = ScheduledActionPolicy.DueKey(action, occurrence);
                 if (!_scheduledActionFired.Add(key)) continue;
                 ExecuteScheduledAction(action);
             }
@@ -11916,27 +12253,41 @@ public partial class MainWindow : Window
 
     private void ProfilesButton_Click(object sender, RoutedEventArgs e)
     {
-        var result = DeviceProfilesDialog.Show(this, CaptureSettings, _startupProfile);
+        var result = DeviceProfilesDialog.Show(this, CaptureSettings, _startupProfile, _profileAutoSelectByBand, _profileAutoSelectBySerial);
         if (result == null) return;
         var previousStartup = _startupProfile;
+        var previousAutoBand = _profileAutoSelectByBand;
+        var previousAutoSerial = _profileAutoSelectBySerial;
         _startupProfile = ProfileStore.NormalizeName(result.StartupProfile);
+        _profileAutoSelectByBand = result.AutoSelectByBand;
+        _profileAutoSelectBySerial = result.AutoSelectBySerial;
         if (result.LoadProfilePath != null)
         {
-            var loadedName = ProfileStore.NormalizeName(ProfileStore.DisplayName(result.LoadProfilePath));
-            if (loadedName.Length > 0) _startupProfile = loadedName;
-            SaveSettings();
-            ShowToast($"Loading profile: {loadedName} · restarting");
-            if (Application.Current is App app) app.RestartRequested = true;
-            SuppressExitConfirmation = true;
-            Close();
+            ApplyProfileHot(result.LoadProfilePath);
             return;
         }
 
-        if (!string.Equals(previousStartup, _startupProfile, StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(previousStartup, _startupProfile, StringComparison.OrdinalIgnoreCase) ||
+            previousAutoBand != _profileAutoSelectByBand ||
+            previousAutoSerial != _profileAutoSelectBySerial)
         {
             SaveSettings();
             ShowToast(_startupProfile.Length == 0 ? "Startup profile cleared" : $"Startup profile: {_startupProfile}");
         }
+    }
+
+    private void ApplyProfileHot(string path)
+    {
+        var settings = ProfileStore.Load(path);
+        settings.StartupProfile = _startupProfile;
+        settings.ProfileAutoSelectByBand = _profileAutoSelectByBand;
+        settings.ProfileAutoSelectBySerial = _profileAutoSelectBySerial;
+        var wasRunning = _running;
+        if (wasRunning) StopReceiver(showToast: false);
+        ApplySettings(settings, hotApply: true);
+        SaveSettings();
+        if (wasRunning) StartReceiver();
+        ShowToast($"Applied profile: {ProfileStore.DisplayName(path)}");
     }
 
     private void ControlInterfacesSwitch_Changed(object sender, RoutedEventArgs e)
@@ -11945,9 +12296,45 @@ public partial class MainWindow : Window
         ControlInterfacesStatusText.Text = "Changes pending · click Apply control interfaces";
     }
 
+    private void ControlInterfacesInput_Changed(object sender, TextChangedEventArgs e)
+    {
+        if (_initializing) return;
+        ControlInterfacesStatusText.Text = "Changes pending · click Apply control interfaces";
+    }
+
     private void ControlInterfacesApplyButton_Click(object sender, RoutedEventArgs e)
     {
         ApplyControlInterfaces(showToast: true, save: true);
+    }
+
+    private void ControlServerHost_Error(string message)
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(new Action(() => ControlServerHost_Error(message)));
+            return;
+        }
+
+        if (_shuttingDown) return;
+        var isNew = !string.Equals(_controlInterfaceError, message, StringComparison.Ordinal);
+        _controlInterfaceError = message;
+        AppLog.Warning($"Control interface error: {message}");
+        var active = _controlServerHost.ActiveOptions;
+        var running = _controlServerHost.ApiRunning || _controlServerHost.TciRunning || _controlServerHost.CatRunning;
+        ControlInterfacesStatusText.Text = active != null && running
+            ? $"Control interfaces error: {message} · still running: {string.Join(" · ", FormatControlParts(active))}"
+            : $"Control interfaces error: {message}";
+        if (isNew) ShowToast($"Control interface error: {message}", error: true);
+    }
+
+    private static List<string> FormatControlParts(ControlServerOptions options)
+    {
+        var parts = new List<string>();
+        if (options.ApiEnabled) parts.Add($"API :{options.ApiPort}");
+        if (options.TciEnabled) parts.Add($"TCI :{options.TciPort}");
+        if (options.CatEnabled) parts.Add($"CAT :{options.CatPort}");
+        if (!string.IsNullOrEmpty(options.ControlToken) && (options.ApiEnabled || options.TciEnabled)) parts.Add("token required (API/TCI)");
+        return parts;
     }
 
     private void UpdateControlInterfaceUi()
@@ -11963,16 +12350,15 @@ public partial class MainWindow : Window
             ControlApiPortBox.Text = _controlApiPort.ToString(CultureInfo.InvariantCulture);
             TciPortBox.Text = _tciPort.ToString(CultureInfo.InvariantCulture);
             CatPortBox.Text = _catPort.ToString(CultureInfo.InvariantCulture);
+            ControlTokenBox.Text = _controlToken;
         }
         finally
         {
             _initializing = wasInitializing;
         }
 
-        var parts = new List<string>();
-        if (_controlApiEnabled) parts.Add($"API :{_controlApiPort}");
-        if (_tciEnabled) parts.Add($"TCI :{_tciPort}");
-        if (_catEnabled) parts.Add($"CAT :{_catPort}");
+        var options = new ControlServerOptions(_controlApiEnabled, _controlApiPort, _tciEnabled, _tciPort, _catEnabled, _catPort, _controlToken);
+        var parts = FormatControlParts(options);
         ControlInterfacesStatusText.Text = parts.Count == 0
             ? "Control interfaces off"
             : "Configured · " + string.Join(" · ", parts) + " · click Apply to start";
@@ -12001,22 +12387,29 @@ public partial class MainWindow : Window
             return false;
         }
 
+        var token = ControlTokenBox.Text.Trim();
+        if (token.Length > 128 || token.Contains(';') || token.Any(char.IsControl))
+        {
+            const string error = "Control token must be 128 characters or fewer and cannot contain semicolons or control characters.";
+            ControlInterfacesStatusText.Text = error;
+            if (showToast) ShowToast(error, error: true);
+            return false;
+        }
+
         _controlApiEnabled = ControlApiSwitch.IsChecked == true;
         _tciEnabled = TciSwitch.IsChecked == true;
         _catEnabled = CatSwitch.IsChecked == true;
         _controlApiPort = apiPort;
         _tciPort = tciPort;
         _catPort = catPort;
+        _controlToken = token;
+        var options = new ControlServerOptions(_controlApiEnabled, _controlApiPort, _tciEnabled, _tciPort, _catEnabled, _catPort, _controlToken);
         try
         {
             _controlHandlerAdapter ??= new ControlHandlerAdapter(this);
-            _controlServerHost.Configure(
-                _controlHandlerAdapter,
-                new ControlServerOptions(_controlApiEnabled, _controlApiPort, _tciEnabled, _tciPort, _catEnabled, _catPort));
-            var parts = new List<string>();
-            if (_controlApiEnabled) parts.Add($"API :{_controlApiPort}");
-            if (_tciEnabled) parts.Add($"TCI :{_tciPort}");
-            if (_catEnabled) parts.Add($"CAT :{_catPort}");
+            _controlServerHost.Configure(_controlHandlerAdapter, options);
+            _controlInterfaceError = string.Empty;
+            var parts = FormatControlParts(options);
             ControlInterfacesStatusText.Text = parts.Count == 0
                 ? "Control interfaces off"
                 : "Running · " + string.Join(" · ", parts);
@@ -12030,7 +12423,25 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            ControlInterfacesStatusText.Text = $"Control interfaces failed: {ex.Message}";
+            _controlInterfaceError = ex.Message;
+            var active = _controlServerHost.ActiveOptions;
+            if (active != null)
+            {
+                _controlApiEnabled = active.ApiEnabled;
+                _controlApiPort = active.ApiPort;
+                _tciEnabled = active.TciEnabled;
+                _tciPort = active.TciPort;
+                _catEnabled = active.CatEnabled;
+                _catPort = active.CatPort;
+                _controlToken = active.ControlToken ?? string.Empty;
+                UpdateControlInterfaceUi();
+                ControlInterfacesStatusText.Text = $"Control interfaces failed: {ex.Message} · still running: {string.Join(" · ", FormatControlParts(active))}";
+            }
+            else
+            {
+                ControlInterfacesStatusText.Text = $"Control interfaces failed: {ex.Message}";
+            }
+
             if (showToast) ShowToast($"Control interfaces failed: {ex.Message}", error: true);
             return false;
         }
@@ -12050,8 +12461,16 @@ public partial class MainWindow : Window
             SquelchMode = _squelchMode.ToString(),
             CtcssHz = _ctcssToneHz,
             DcsCode = _dcsCode,
+            DcsPolarity = _dcsPolarity,
             DetectedCtcssHz = _detectedCtcssHz,
             DetectedDcsCode = _detectedDcsCode,
+            DetectedDcsInverted = _detectedDcsInverted,
+            Ptt = _controlPtt,
+            RitEnabled = _controlRitEnabled,
+            RitOffsetHz = _controlRitOffsetHz,
+            Split = _controlSplit,
+            SampleRateHz = _running ? (int)Math.Round((double)_actualSampleRate) : (int)Math.Round((double)GetRequestedSampleRate()),
+            AudioSampleRateHz = _audioOutputSampleRate,
             RepeaterShift = _repeaterShift.ToString(),
             RepeaterOffsetHz = _repeaterOffsetHz,
             RepeaterTxFrequencyHz = RepeaterShiftPolicy.ShiftedFrequency(_currentVfo, _repeaterShift, _repeaterOffsetHz),
@@ -12059,6 +12478,30 @@ public partial class MainWindow : Window
             Recording = _recording,
             SignalDbfs = _lastSignalDbfs,
         };
+    }
+
+    private bool ApplyPttFromControl(bool transmit)
+    {
+        _controlPtt = transmit;
+        ShowToast(transmit ? "PTT on · receive-only build (no transmitter)" : "PTT off");
+        return true;
+    }
+
+    private bool ApplyRitFromControl(double offsetHz)
+    {
+        if (!double.IsFinite(offsetHz) || Math.Abs(offsetHz) > 10000.0) return false;
+        _controlRitOffsetHz = Math.Round(offsetHz);
+        _controlRitEnabled = Math.Abs(_controlRitOffsetHz) >= 0.5;
+        var text = _controlRitEnabled ? string.Create(CultureInfo.InvariantCulture, $"{_controlRitOffsetHz:+0;-0;0} Hz") : "off";
+        ShowToast("RIT " + text);
+        return true;
+    }
+
+    private bool ApplySplitFromControl(bool split)
+    {
+        _controlSplit = split;
+        ShowToast(split ? "Split on · receive-only build (no transmitter)" : "Split off");
+        return true;
     }
 
     private bool ApplyFrequencyFromControl(double hz)
@@ -12179,6 +12622,15 @@ public partial class MainWindow : Window
                 _window.StopReceiver(showToast: false);
                 return !_window._running;
             });
+
+        public bool SetPtt(bool transmit) =>
+            _window.Dispatcher.Invoke(() => _window.ApplyPttFromControl(transmit));
+
+        public bool SetRit(double offsetHz) =>
+            _window.Dispatcher.Invoke(() => _window.ApplyRitFromControl(offsetHz));
+
+        public bool SetSplit(bool enabled) =>
+            _window.Dispatcher.Invoke(() => _window.ApplySplitFromControl(enabled));
     }
 
     private sealed record DetachablePanel(

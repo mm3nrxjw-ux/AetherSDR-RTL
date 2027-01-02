@@ -92,6 +92,14 @@ public sealed class AppSettings
     public string ShortcutToggleMiniMode { get; set; } = "Ctrl+Shift+M";
     public string ShortcutToggleAlwaysOnTop { get; set; } = "Ctrl+Shift+T";
     public string ShortcutMinimizeToTray { get; set; } = "Ctrl+Shift+W";
+    public string ShortcutShowAbout { get; set; } = "Ctrl+F1";
+    public string ShortcutShowProfiles { get; set; } = "Ctrl+P";
+    public string ShortcutShowScheduledActions { get; set; } = "Ctrl+Shift+A";
+    public string ShortcutScanTones { get; set; } = "Ctrl+T";
+    public string ShortcutCycleSquelchMode { get; set; } = "Ctrl+Q";
+    public string ShortcutSetMarkerA { get; set; } = "Ctrl+Shift+1";
+    public string ShortcutSetMarkerB { get; set; } = "Ctrl+Shift+2";
+    public string ShortcutClearMarkers { get; set; } = "Ctrl+Shift+3";
     public int SelectedDeviceIndex { get; set; }
     public string PinnedDeviceSerial { get; set; } = string.Empty;
     public string? SelectedAudioDeviceId { get; set; }
@@ -151,6 +159,9 @@ public sealed class AppSettings
     public AetherSdr.Core.Dsp.SquelchMode SquelchMode { get; set; } = AetherSdr.Core.Dsp.SquelchMode.Level;
     public double CtcssToneHz { get; set; } = 100.0;
     public string DcsCode { get; set; } = "023";
+    public AetherSdr.Core.Dsp.DcsPolarity DcsPolarity { get; set; } = AetherSdr.Core.Dsp.DcsPolarity.Normal;
+    public bool ScanToneFilterEnabled { get; set; } = true;
+    public int ToneScanDurationSeconds { get; set; } = 6;
     public RepeaterShiftMode RepeaterShift { get; set; } = RepeaterShiftMode.Simplex;
     public double RepeaterOffsetHz { get; set; } = RepeaterShiftPolicy.DefaultOffsetHz;
     public bool BandwidthMarkersEnabled { get; set; } = true;
@@ -160,12 +171,15 @@ public sealed class AppSettings
     public bool ScanHistoryLogEnabled { get; set; }
     public string ScheduledActions { get; set; } = string.Empty;
     public string StartupProfile { get; set; } = string.Empty;
+    public bool ProfileAutoSelectByBand { get; set; }
+    public bool ProfileAutoSelectBySerial { get; set; }
     public bool ControlApiEnabled { get; set; }
     public int ControlApiPort { get; set; } = 7356;
     public bool TciEnabled { get; set; }
     public int TciPort { get; set; } = 50001;
     public bool CatEnabled { get; set; }
     public int CatPort { get; set; } = 4532;
+    public string ControlToken { get; set; } = string.Empty;
     public bool OffsetTuningEnabled { get; set; }
     public double OffsetTuningHz { get; set; } = 500_000.0;
     public bool UpconverterEnabled { get; set; }

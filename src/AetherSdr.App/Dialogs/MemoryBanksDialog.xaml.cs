@@ -300,6 +300,38 @@ public partial class MemoryBanksDialog : Window
         SetStatus(status + " Select Apply to save.", error: false);
     }
 
+    private void ExportCsvButton_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new SaveFileDialog
+        {
+            Title = "Export CSV channel list",
+            Filter = "CSV files (*.csv)|*.csv|All files (*.*)|*.*",
+            FileName = "memory-banks.csv",
+            DefaultExt = ".csv",
+            AddExtension = true,
+        };
+        try
+        {
+            if (dialog.ShowDialog(this) != true) return;
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Could not open CSV save dialog: {ex.Message}", error: true);
+            return;
+        }
+
+        try
+        {
+            File.WriteAllText(dialog.FileName, MemoryBankStore.ExportCsv(_working));
+            var channels = _working.Sum(bank => bank.Channels.Count);
+            SetStatus($"Exported {channels} channel{(channels == 1 ? string.Empty : "s")} to {Path.GetFileName(dialog.FileName)}.", error: false);
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Could not export CSV file: {ex.Message}", error: true);
+        }
+    }
+
     private void NewChannelButton_Click(object sender, RoutedEventArgs e)
     {
         if (_selectedBankIndex < 0 || _selectedBankIndex >= _working.Count)

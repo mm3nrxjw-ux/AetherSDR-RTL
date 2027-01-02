@@ -42,6 +42,97 @@ public static class WebSocketProtocol
         return true;
     }
 
+    public static string GetPath(string? pathOrQuery)
+    {
+        if (string.IsNullOrWhiteSpace(pathOrQuery)) return "/";
+        var value = pathOrQuery.Trim();
+        var queryIndex = value.IndexOf('?');
+        if (queryIndex >= 0) value = value[..queryIndex];
+        return value.Length == 0 ? "/" : value;
+    }
+
+    public static string? GetHeader(string? request, string name)
+    {
+        if (string.IsNullOrWhiteSpace(request) || string.IsNullOrWhiteSpace(name)) return null;
+        var lines = request.Replace("\r\n", "\n").Split('\n');
+        foreach (var line in lines.Skip(1))
+        {
+            var separator = line.IndexOf(':');
+            if (separator <= 0) continue;
+            if (!line[..separator].Trim().Equals(name.Trim(), StringComparison.OrdinalIgnoreCase)) continue;
+            return line[(separator + 1)..].Trim();
+        }
+
+        return null;
+    }
+
+    public static string? GetQueryParameter(string? pathOrQuery, string name)
+    {
+        if (string.IsNullOrWhiteSpace(pathOrQuery) || string.IsNullOrWhiteSpace(name)) return null;
+        var queryIndex = pathOrQuery.IndexOf('?');
+        if (queryIndex < 0) return null;
+        var query = pathOrQuery[(queryIndex + 1)..];
+        foreach (var pair in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            try
+            {
+                var separator = pair.IndexOf('=');
+                var key = separator >= 0 ? pair[..separator] : pair;
+                var value = separator >= 0 ? pair[(separator + 1)..] : string.Empty;
+                if (!Uri.UnescapeDataString(key).Equals(name, StringComparison.OrdinalIgnoreCase)) continue;
+                return Uri.UnescapeDataString(value);
+            }
+            catch (UriFormatException)
+            {
+                continue;
+            }
+        }
+
+        return null;
+    }
+
+    public static bool IsLoopbackOrigin(string? origin)
+    {
+        if (string.IsNullOrWhiteSpace(origin)) return false;
+        var value = origin.Trim();
+        if (value.Equals("null", StringComparison.OrdinalIgnoreCase)) return false;
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri)) return false;
+        if (!uri.Scheme.Equals(Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
+            !uri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return uri.IsLoopback;
+    }
+
+    public static bool IsOriginAllowed(string? origin) =>
+        string.IsNullOrWhiteSpace(origin) || IsLoopbackOrigin(origin);
+
+    public static bool TokensMatch(string? provided, string? expected)
+    {
+        if (string.IsNullOrEmpty(expected)) return true;
+        if (provided == null) return false;
+        var expectedHash = SHA256.HashData(Encoding.UTF8.GetBytes(expected));
+        var providedHash = SHA256.HashData(Encoding.UTF8.GetBytes(provided));
+        return CryptographicOperations.FixedTimeEquals(expectedHash, providedHash);
+    }
+
+    public static bool IsTokenAuthorized(string? request, string? pathOrQuery, string? requiredToken)
+    {
+        if (string.IsNullOrEmpty(requiredToken)) return true;
+        var authorization = GetHeader(request, "Authorization");
+        if (!string.IsNullOrEmpty(authorization) &&
+            authorization.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) &&
+            TokensMatch(authorization[7..].Trim(), requiredToken))
+        {
+            return true;
+        }
+
+        if (TokensMatch(GetHeader(request, "X-Aether-Token"), requiredToken)) return true;
+        return TokensMatch(GetQueryParameter(pathOrQuery, "token"), requiredToken);
+    }
+
     public static byte[] BuildFrame(int opcode, ReadOnlySpan<byte> payload, bool masked = false, byte[]? maskKey = null)
     {
         var length = payload.Length;

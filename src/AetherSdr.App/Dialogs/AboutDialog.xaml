@@ -42,9 +42,9 @@
                         <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
                     <TextBlock Grid.Row="0" Grid.Column="0" Text="VERSION" Style="{StaticResource FieldLabel}" VerticalAlignment="Center" Margin="0,0,0,5"/>
-                    <TextBlock x:Name="AboutVersionText" Grid.Row="0" Grid.Column="1" Text="1.4.10b" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" Margin="0,0,0,5" AutomationProperties.AutomationId="AboutVersionText"/>
+                    <TextBlock x:Name="AboutVersionText" Grid.Row="0" Grid.Column="1" Text="1.4.11b" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" Margin="0,0,0,5" AutomationProperties.AutomationId="AboutVersionText"/>
                     <TextBlock Grid.Row="1" Grid.Column="0" Text="BUILD" Style="{StaticResource FieldLabel}" VerticalAlignment="Center" Margin="0,0,0,5"/>
-                    <TextBlock x:Name="AboutBuildText" Grid.Row="1" Grid.Column="1" Text="1.4.10.0" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" Margin="0,0,0,5" AutomationProperties.AutomationId="AboutBuildText"/>
+                    <TextBlock x:Name="AboutBuildText" Grid.Row="1" Grid.Column="1" Text="1.4.11.0" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" Margin="0,0,0,5" AutomationProperties.AutomationId="AboutBuildText"/>
                     <TextBlock Grid.Row="2" Grid.Column="0" Text="BUILD DATE" Style="{StaticResource FieldLabel}" VerticalAlignment="Center" Margin="0,0,0,5"/>
                     <TextBlock x:Name="AboutBuildDateText" Grid.Row="2" Grid.Column="1" Text="2027-01-01" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" Margin="0,0,0,5" AutomationProperties.AutomationId="AboutBuildDateText"/>
                     <TextBlock Grid.Row="3" Grid.Column="0" Text="LOCAL USER" Style="{StaticResource FieldLabel}" VerticalAlignment="Center" Margin="0,0,0,5"/>

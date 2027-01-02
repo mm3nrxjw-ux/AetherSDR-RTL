@@ -59,14 +59,16 @@ public static class SquelchPolicy
         return normalized <= -99.5 ? "OFF" : $"{normalized:0} dBFS";
     }
 
-    public static string FormatSummary(SquelchMode mode, double thresholdDb, double ctcssHz, string? dcsCode)
+    public static string FormatSummary(SquelchMode mode, double thresholdDb, double ctcssHz, string? dcsCode, DcsPolarity dcsPolarity = DcsPolarity.Normal)
     {
         mode = NormalizeMode(mode);
         return mode switch
         {
             SquelchMode.Off => "Squelch off",
             SquelchMode.Ctcss => $"CTCSS {ToneSquelchPolicy.FormatCtcss(ctcssHz)}",
-            SquelchMode.Dcs => $"DCS {ToneSquelchPolicy.NormalizeDcs(dcsCode)}",
+            SquelchMode.Dcs => ToneSquelchPolicy.NormalizePolarity(dcsPolarity) == DcsPolarity.Inverted
+                ? $"DCS {ToneSquelchPolicy.NormalizeDcs(dcsCode)} (inverted)"
+                : $"DCS {ToneSquelchPolicy.NormalizeDcs(dcsCode)}",
             _ => NormalizeThreshold(thresholdDb) <= -99.5 ? "Level · open" : $"Level · {NormalizeThreshold(thresholdDb):0} dBFS",
         };
     }
@@ -78,15 +80,17 @@ public static class SquelchPolicy
         double detectedCtcssHz,
         string? detectedDcsCode,
         double targetCtcssHz,
-        string? targetDcsCode)
+        string? targetDcsCode,
+        bool detectedDcsInverted = false,
+        DcsPolarity targetDcsPolarity = DcsPolarity.Normal)
     {
         var levelOpen = NormalizeThreshold(thresholdDb) <= -99.0 || signalDbfs >= NormalizeThreshold(thresholdDb);
         return NormalizeMode(mode) switch
         {
             SquelchMode.Off => true,
             SquelchMode.Level => levelOpen,
-            SquelchMode.Ctcss => levelOpen && ToneSquelchPolicy.MatchesCtcss(detectedCtcssHz, targetCtcssHz),
-            SquelchMode.Dcs => levelOpen && ToneSquelchPolicy.MatchesDcs(detectedDcsCode, targetDcsCode),
+            SquelchMode.Ctcss => ToneSquelchPolicy.MatchesCtcss(detectedCtcssHz, targetCtcssHz),
+            SquelchMode.Dcs => ToneSquelchPolicy.MatchesDcs(detectedDcsCode, targetDcsCode, detectedDcsInverted, targetDcsPolarity),
             _ => levelOpen,
         };
     }

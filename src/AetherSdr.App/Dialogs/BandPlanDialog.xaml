@@ -81,10 +81,14 @@
                 </StackPanel>
             </Grid>
             <TextBlock x:Name="StatusText" Grid.Row="5" Text="Select a band to edit." FontSize="11.5" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" VerticalAlignment="Top" Margin="0,0,0,10" AutomationProperties.AutomationId="BandPlanStatus"/>
-            <StackPanel Grid.Row="6" Orientation="Horizontal" Margin="0,0,0,10">
-                <Button x:Name="SaveBandButton" Content="Update band" Style="{StaticResource PrimaryButton}" MinWidth="112" Margin="0,0,8,0" Click="SaveBandButton_Click" AutomationProperties.AutomationId="BandPlanSaveButton"/>
-                <Button x:Name="ResetButton" Content="Reset defaults" Style="{StaticResource SecondaryButton}" MinWidth="112" Click="ResetButton_Click" AutomationProperties.AutomationId="BandPlanResetButton"/>
-            </StackPanel>
+            <WrapPanel Grid.Row="6" Margin="0,0,0,10">
+                <Button x:Name="SaveBandButton" Content="Update band" Style="{StaticResource PrimaryButton}" MinWidth="104" Margin="0,0,8,8" Click="SaveBandButton_Click" AutomationProperties.AutomationId="BandPlanSaveButton"/>
+                <Button x:Name="AddBandButton" Content="Add band" Style="{StaticResource SecondaryButton}" MinWidth="96" Margin="0,0,8,8" Click="AddBandButton_Click" AutomationProperties.AutomationId="BandPlanAddButton"/>
+                <Button x:Name="DeleteBandButton" Content="Remove" Style="{StaticResource SecondaryButton}" MinWidth="84" Margin="0,0,8,8" Click="DeleteBandButton_Click" AutomationProperties.AutomationId="BandPlanDeleteButton"/>
+                <Button x:Name="MoveUpButton" Content="Move up" Style="{StaticResource SecondaryButton}" MinWidth="84" Margin="0,0,8,8" Click="MoveUpButton_Click" AutomationProperties.AutomationId="BandPlanMoveUpButton"/>
+                <Button x:Name="MoveDownButton" Content="Move down" Style="{StaticResource SecondaryButton}" MinWidth="90" Margin="0,0,8,8" Click="MoveDownButton_Click" AutomationProperties.AutomationId="BandPlanMoveDownButton"/>
+                <Button x:Name="ResetButton" Content="Reset defaults" Style="{StaticResource SecondaryButton}" MinWidth="112" Margin="0,0,0,8" Click="ResetButton_Click" AutomationProperties.AutomationId="BandPlanResetButton"/>
+            </WrapPanel>
             <Grid Grid.Row="7">
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                     <Button x:Name="CancelButton" Content="Cancel" Style="{StaticResource SecondaryButton}" Width="96" Margin="0,0,8,0" Click="CancelButton_Click" IsCancel="True" AutomationProperties.AutomationId="BandPlanCancelButton"/>

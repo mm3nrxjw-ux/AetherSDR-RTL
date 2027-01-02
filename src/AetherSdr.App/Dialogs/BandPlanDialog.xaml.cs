@@ -236,6 +236,64 @@ public partial class BandPlanDialog : Window
         return true;
     }
 
+    private void AddBandButton_Click(object sender, RoutedEventArgs e)
+    {
+        var seed = new BandPreset(string.Empty, string.Empty, 0, 0, 0, 0, DemodMode.WFM, BandPlanStore.DefaultBandwidthHz(DemodMode.WFM));
+        if (!TryBuildBand(seed, out var band, out var error))
+        {
+            SetStatus(error, error: true);
+            return;
+        }
+
+        if (_working.Any(candidate => string.Equals(candidate.Name, band.Name, StringComparison.OrdinalIgnoreCase)))
+        {
+            SetStatus($"A band named '{band.Name}' already exists.", error: true);
+            return;
+        }
+
+        _working.Add(band);
+        RefreshCombo(_working.Count - 1);
+        SetStatus($"Added '{band.Name}'. Select Apply to save.", error: false);
+    }
+
+    private void DeleteBandButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selectedIndex < 0 || _selectedIndex >= _working.Count)
+        {
+            SetStatus("Select a band to remove.", error: true);
+            return;
+        }
+
+        var removed = _working[_selectedIndex];
+        _working.RemoveAt(_selectedIndex);
+        RefreshCombo(Math.Min(_selectedIndex, _working.Count - 1));
+        SetStatus($"Removed '{removed.Name}'. Select Apply to save.", error: false);
+    }
+
+    private void MoveUpButton_Click(object sender, RoutedEventArgs e) => MoveSelected(-1);
+
+    private void MoveDownButton_Click(object sender, RoutedEventArgs e) => MoveSelected(1);
+
+    private void MoveSelected(int delta)
+    {
+        if (_selectedIndex < 0 || _selectedIndex >= _working.Count)
+        {
+            SetStatus("Select a band to move.", error: true);
+            return;
+        }
+
+        var target = _selectedIndex + delta;
+        if (target < 0 || target >= _working.Count)
+        {
+            SetStatus(delta < 0 ? "Band is already first." : "Band is already last.", error: true);
+            return;
+        }
+
+        (_working[_selectedIndex], _working[target]) = (_working[target], _working[_selectedIndex]);
+        RefreshCombo(target);
+        SetStatus("Band order changed. Select Apply to save.", error: false);
+    }
+
     private void ResetButton_Click(object sender, RoutedEventArgs e)
     {
         _working = BandPlanStore.CreateDefaults();

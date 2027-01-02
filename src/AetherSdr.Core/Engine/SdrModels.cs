@@ -96,6 +96,7 @@ public sealed record SdrStartOptions
     public AetherSdr.Core.Dsp.SquelchMode SquelchMode { get; init; } = AetherSdr.Core.Dsp.SquelchMode.Level;
     public double CtcssToneHz { get; init; } = 100.0;
     public string DcsCode { get; init; } = "023";
+    public DcsPolarity DcsPolarity { get; init; } = DcsPolarity.Normal;
     public double Volume { get; init; } = 0.7;
     public bool Muted { get; init; }
     public string? AudioDeviceId { get; init; }
@@ -251,4 +252,6 @@ public sealed record EngineStatus(
     double CtcssToneHz = 100.0,
     string DcsCode = "023",
     double DetectedCtcssHz = 0.0,
-    string DetectedDcsCode = "");
+    string DetectedDcsCode = "",
+    bool DetectedDcsInverted = false,
+    DcsPolarity DcsPolarity = DcsPolarity.Normal);

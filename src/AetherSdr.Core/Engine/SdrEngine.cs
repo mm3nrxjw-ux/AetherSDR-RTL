@@ -93,8 +93,10 @@ public sealed class SdrEngine : IDisposable
     private SquelchMode _squelchMode = SquelchMode.Level;
     private double _ctcssToneHz = 100.0;
     private string _dcsCode = "023";
+    private DcsPolarity _dcsPolarity = DcsPolarity.Normal;
     private double _detectedCtcssHz;
     private string _detectedDcsCode = string.Empty;
+    private bool _detectedDcsInverted;
     private bool _toneDecoderWasActive;
     private double _bandwidthHz = 200000;
     private double _squelchDb = -100;
@@ -419,6 +421,7 @@ public sealed class SdrEngine : IDisposable
                     _squelchMode = SquelchPolicy.NormalizeMode(options.SquelchMode);
                     _ctcssToneHz = ToneSquelchPolicy.NormalizeCtcss(options.CtcssToneHz);
                     _dcsCode = ToneSquelchPolicy.NormalizeDcs(options.DcsCode);
+                    _dcsPolarity = ToneSquelchPolicy.NormalizePolarity(options.DcsPolarity);
                     _volume = options.Volume;
                     _muted = options.Muted;
                     _swapIq = options.SwapIq;
@@ -567,6 +570,7 @@ public sealed class SdrEngine : IDisposable
                 _toneDecoderWasActive = false;
                 _detectedCtcssHz = 0;
                 _detectedDcsCode = string.Empty;
+                _detectedDcsInverted = false;
 
                 StartAudioOutput(options.AudioDeviceId);
 
@@ -680,6 +684,7 @@ public sealed class SdrEngine : IDisposable
         _toneDecoderWasActive = false;
         _detectedCtcssHz = 0;
         _detectedDcsCode = string.Empty;
+        _detectedDcsInverted = false;
         lock (_statusLock)
         {
             _signalDbfs = -120;
@@ -717,12 +722,16 @@ public sealed class SdrEngine : IDisposable
             }
         }
 
+        double previousVfo;
         lock (_tuneLock)
         {
+            previousVfo = _vfoFrequency;
             _centerFrequency = actual;
             _vfoFrequency = requested;
             _vfoOffset = requested - actual;
         }
+
+        if (Math.Abs(requested - previousVfo) > 1.0) ResetToneDetection();
 
         lock (_statusLock)
         {
@@ -740,10 +749,12 @@ public sealed class SdrEngine : IDisposable
 
         var requested = ClampFrequency(frequencyHz);
         double center;
+        double previousVfo;
         uint rate;
         lock (_tuneLock)
         {
             center = _centerFrequency;
+            previousVfo = _vfoFrequency;
             rate = _actualSampleRate;
         }
 
@@ -759,6 +770,8 @@ public sealed class SdrEngine : IDisposable
             _vfoFrequency = requested;
             _vfoOffset = requested - _centerFrequency;
         }
+
+        if (Math.Abs(requested - previousVfo) > 1.0) ResetToneDetection();
     }
 
     public void SetGain(bool auto, int gainTenthDb)
@@ -1397,13 +1410,25 @@ public sealed class SdrEngine : IDisposable
         }
     }
 
-    public void SetSquelchMode(SquelchMode mode, double ctcssHz, string? dcsCode)
+    public void SetSquelchMode(SquelchMode mode, double ctcssHz, string? dcsCode, DcsPolarity dcsPolarity = DcsPolarity.Normal)
     {
         lock (_configLock)
         {
             _squelchMode = SquelchPolicy.NormalizeMode(mode);
             _ctcssToneHz = ToneSquelchPolicy.NormalizeCtcss(ctcssHz);
             _dcsCode = ToneSquelchPolicy.NormalizeDcs(dcsCode);
+            _dcsPolarity = ToneSquelchPolicy.NormalizePolarity(dcsPolarity);
+        }
+    }
+
+    public void ResetToneDetection()
+    {
+        lock (_statusLock)
+        {
+            _toneDecoder.Reset();
+            _detectedCtcssHz = 0;
+            _detectedDcsCode = string.Empty;
+            _detectedDcsInverted = false;
         }
     }
 
@@ -2515,6 +2540,7 @@ public sealed class SdrEngine : IDisposable
         SquelchMode squelchMode;
         double ctcssToneHz;
         string dcsCode;
+        DcsPolarity dcsPolarity;
         bool muted, swapIq, fmStereoEnabled, autoModeEnabled;
         uint sampleRate, actualRate;
         DcOffsetMode dcOffsetMode;
@@ -2544,6 +2570,7 @@ public sealed class SdrEngine : IDisposable
             squelchMode = _squelchMode;
             ctcssToneHz = _ctcssToneHz;
             dcsCode = _dcsCode;
+            dcsPolarity = _dcsPolarity;
             volume = _volume;
             muted = _muted;
             swapIq = _swapIq;
@@ -2814,7 +2841,9 @@ public sealed class SdrEngine : IDisposable
                 ctcssToneHz,
                 dcsCode,
                 _detectedCtcssHz,
-                _detectedDcsCode);
+                _detectedDcsCode,
+                _detectedDcsInverted,
+                _dcsPolarity);
         }
     }
 
@@ -2913,6 +2942,7 @@ public sealed class SdrEngine : IDisposable
         SquelchMode squelchMode;
         double ctcssToneHz;
         string dcsCode;
+        DcsPolarity dcsPolarity;
         double bandwidth, squelch, volume, ssbOffsetHz;
         bool muted, swapIq, fmStereoEnabled;
         FmDeEmphasisMode fmDeEmphasis;
@@ -2951,6 +2981,7 @@ public sealed class SdrEngine : IDisposable
             squelchMode = _squelchMode;
             ctcssToneHz = _ctcssToneHz;
             dcsCode = _dcsCode;
+            dcsPolarity = _dcsPolarity;
             volume = _volume;
             muted = _muted;
             swapIq = _swapIq;
@@ -3075,6 +3106,7 @@ public sealed class SdrEngine : IDisposable
         double signalDbfs;
         double detectedCtcss;
         string detectedDcs;
+        bool detectedDcsInverted;
         lock (_statusLock)
         {
             _signalDbfs = rawSignalDbfs > _signalDbfs
@@ -3084,8 +3116,10 @@ public sealed class SdrEngine : IDisposable
             _rdsState = rdsState;
             _detectedCtcssHz = _toneDecoder.DetectedCtcssHz;
             _detectedDcsCode = _toneDecoder.DetectedDcsCode;
+            _detectedDcsInverted = _toneDecoder.DetectedDcsInverted;
             detectedCtcss = _detectedCtcssHz;
             detectedDcs = _detectedDcsCode;
+            detectedDcsInverted = _detectedDcsInverted;
             signalDbfs = _signalDbfs;
         }
 
@@ -3096,7 +3130,9 @@ public sealed class SdrEngine : IDisposable
             detectedCtcss,
             detectedDcs,
             ctcssToneHz,
-            dcsCode);
+            dcsCode,
+            detectedDcsInverted,
+            dcsPolarity);
         var targetSquelchGain = squelchOpen ? 1.0 : 0.0;
         _squelchGain += (targetSquelchGain - _squelchGain) * 0.25;
         if (_squelchGain < 0.0005) _squelchGain = 0.0;

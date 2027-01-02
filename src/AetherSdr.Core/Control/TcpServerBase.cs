@@ -6,8 +6,11 @@ namespace AetherSdr.Core.Control;
 public abstract class TcpServerBase : IDisposable
 {
     private readonly TcpListener _listener;
+    private TcpListener? _listener6;
     private CancellationTokenSource? _cts;
     private Task? _acceptTask;
+    private Task? _acceptTask6;
+    private volatile bool _running;
 
     protected TcpServerBase(int port)
     {
@@ -17,24 +20,42 @@ public abstract class TcpServerBase : IDisposable
     }
 
     public int Port { get; }
-    public bool IsRunning => _cts != null && !_cts.IsCancellationRequested;
+    public bool IsRunning => _running;
     public event Action<string>? Error;
 
     public void Start()
     {
         if (IsRunning) return;
-        _cts = new CancellationTokenSource();
+        var cts = new CancellationTokenSource();
+        _cts = cts;
         _listener.Start();
-        _acceptTask = Task.Run(() => AcceptLoopAsync(_cts.Token));
+        TcpListener? listener6 = null;
+        try
+        {
+            listener6 = new TcpListener(IPAddress.IPv6Loopback, Port);
+            listener6.Server.DualMode = false;
+            listener6.Start();
+        }
+        catch (Exception ex) when (ex is SocketException or NotSupportedException or InvalidOperationException)
+        {
+            listener6 = null;
+        }
+
+        _listener6 = listener6;
+        _running = true;
+        _acceptTask = Task.Run(() => AcceptLoopAsync(_listener, cts));
+        if (listener6 != null) _acceptTask6 = Task.Run(() => AcceptLoopAsync(listener6, cts));
     }
 
     public void Stop()
     {
+        _running = false;
         var cts = _cts;
         _cts = null;
         if (cts == null) return;
         try { cts.Cancel(); } catch { }
         try { _listener.Stop(); } catch { }
+        try { _listener6?.Stop(); } catch { }
         var acceptTask = _acceptTask;
         _acceptTask = null;
         if (acceptTask != null)
@@ -42,33 +63,49 @@ public abstract class TcpServerBase : IDisposable
             try { acceptTask.Wait(500); } catch { }
         }
 
+        var acceptTask6 = _acceptTask6;
+        _acceptTask6 = null;
+        if (acceptTask6 != null)
+        {
+            try { acceptTask6.Wait(500); } catch { }
+        }
+
+        _listener6 = null;
         cts.Dispose();
     }
 
-    private async Task AcceptLoopAsync(CancellationToken ct)
+    private async Task AcceptLoopAsync(TcpListener listener, CancellationTokenSource cts)
     {
-        while (!ct.IsCancellationRequested)
+        var ct = cts.Token;
+        try
         {
-            TcpClient client;
-            try
+            while (!ct.IsCancellationRequested)
             {
-                client = await _listener.AcceptTcpClientAsync(ct).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                break;
-            }
-            catch (ObjectDisposedException)
-            {
-                break;
-            }
-            catch (Exception ex)
-            {
-                if (!ct.IsCancellationRequested) Error?.Invoke(ex.Message);
-                break;
-            }
+                TcpClient client;
+                try
+                {
+                    client = await listener.AcceptTcpClientAsync(ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+                catch (ObjectDisposedException)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    if (!ct.IsCancellationRequested) Error?.Invoke(ex.Message);
+                    break;
+                }
 
-            _ = Task.Run(() => HandleClientSafeAsync(client, ct), ct);
+                _ = Task.Run(() => HandleClientSafeAsync(client, ct), ct);
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(_cts, cts) && listener == _listener && _listener6 == null) _running = false;
         }
     }
 

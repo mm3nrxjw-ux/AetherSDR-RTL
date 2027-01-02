@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
@@ -8,7 +9,11 @@ using Microsoft.Win32;
 
 namespace AetherSdr.App.Dialogs;
 
-public sealed record DeviceProfileDialogResult(string? LoadProfilePath, string StartupProfile);
+public sealed record DeviceProfileDialogResult(
+    string? LoadProfilePath,
+    string StartupProfile,
+    bool AutoSelectByBand = false,
+    bool AutoSelectBySerial = false);
 
 public partial class DeviceProfilesDialog : Window
 {
@@ -19,11 +24,17 @@ public partial class DeviceProfilesDialog : Window
 
     public DeviceProfileDialogResult? Result { get; private set; }
 
-    public DeviceProfilesDialog(Func<AppSettings> captureSettings, string currentStartupProfile)
+    public DeviceProfilesDialog(
+        Func<AppSettings> captureSettings,
+        string currentStartupProfile,
+        bool autoSelectByBand = false,
+        bool autoSelectBySerial = false)
     {
         InitializeComponent();
         _captureSettings = captureSettings;
         _startupProfile = ProfileStore.NormalizeName(currentStartupProfile);
+        AutoSelectBandCheck.IsChecked = autoSelectByBand;
+        AutoSelectSerialCheck.IsChecked = autoSelectBySerial;
         Loaded += (_, _) =>
         {
             UiFontScale.ApplyToElement(this);
@@ -32,9 +43,14 @@ public partial class DeviceProfilesDialog : Window
         };
     }
 
-    public static DeviceProfileDialogResult? Show(Window owner, Func<AppSettings> captureSettings, string currentStartupProfile)
+    public static DeviceProfileDialogResult? Show(
+        Window owner,
+        Func<AppSettings> captureSettings,
+        string currentStartupProfile,
+        bool autoSelectByBand = false,
+        bool autoSelectBySerial = false)
     {
-        var dialog = new DeviceProfilesDialog(captureSettings, currentStartupProfile) { Owner = owner };
+        var dialog = new DeviceProfilesDialog(captureSettings, currentStartupProfile, autoSelectByBand, autoSelectBySerial) { Owner = owner };
         return dialog.ShowDialog() == true ? dialog.Result : null;
     }
 
@@ -44,6 +60,10 @@ public partial class DeviceProfilesDialog : Window
         DwmInterop.ApplyTheme(this, ThemeManager.Current);
     }
 
+    private bool AutoSelectByBand => AutoSelectBandCheck.IsChecked == true;
+
+    private bool AutoSelectBySerial => AutoSelectSerialCheck.IsChecked == true;
+
     private void RefreshProfiles(string? selectName = null)
     {
         _refreshing = true;
@@ -51,7 +71,8 @@ public partial class DeviceProfilesDialog : Window
         {
             _profiles.Clear();
             _profiles.AddRange(ProfileStore.ListProfiles());
-            ProfileCombo.ItemsSource = _profiles;
+            ProfileCombo.ItemsSource = null;
+            ProfileCombo.ItemsSource = _profiles.ToList();
             if (_profiles.Count == 0)
             {
                 ProfileCombo.SelectedIndex = -1;
@@ -127,8 +148,85 @@ public partial class DeviceProfilesDialog : Window
             return;
         }
 
-        Result = new DeviceProfileDialogResult(path, _startupProfile);
+        Result = new DeviceProfileDialogResult(path, _startupProfile, AutoSelectByBand, AutoSelectBySerial);
         DialogResult = true;
+    }
+
+    private void RenameButton_Click(object sender, RoutedEventArgs e)
+    {
+        var name = SelectedName;
+        if (string.IsNullOrEmpty(name))
+        {
+            StatusText.Text = "Select a profile to rename.";
+            return;
+        }
+
+        var newName = ProfileStore.NormalizeName(NameBox.Text);
+        if (newName.Length == 0)
+        {
+            StatusText.Text = "Enter a new profile name first.";
+            return;
+        }
+
+        if (string.Equals(name, newName, StringComparison.OrdinalIgnoreCase))
+        {
+            StatusText.Text = "Enter a different profile name to rename.";
+            return;
+        }
+
+        try
+        {
+            ProfileStore.Rename(name, newName);
+            if (string.Equals(_startupProfile, name, StringComparison.OrdinalIgnoreCase)) _startupProfile = newName;
+            RefreshProfiles(newName);
+            UpdateStartupText();
+            StatusText.Text = $"Renamed profile: {name} → {newName}";
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"Could not rename profile: {ex.Message}";
+        }
+    }
+
+    private void DuplicateButton_Click(object sender, RoutedEventArgs e)
+    {
+        var name = SelectedName;
+        if (string.IsNullOrEmpty(name))
+        {
+            StatusText.Text = "Select a profile to duplicate.";
+            return;
+        }
+
+        var requested = ProfileStore.NormalizeName(NameBox.Text);
+        var targetName = requested.Length > 0 && !string.Equals(requested, name, StringComparison.OrdinalIgnoreCase)
+            ? requested
+            : ProfileStore.NormalizeName(name + " copy");
+        if (targetName.Length == 0) targetName = ProfileStore.NormalizeName(name + " copy");
+        try
+        {
+            ProfileStore.Duplicate(name, targetName);
+            RefreshProfiles(targetName);
+            NameBox.Text = targetName;
+            StatusText.Text = $"Duplicated profile: {name} → {targetName}";
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"Could not duplicate profile: {ex.Message}";
+        }
+    }
+
+    private void OpenFolderButton_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Directory.CreateDirectory(ProfileStore.ProfilesDirectory);
+            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{ProfileStore.ProfilesDirectory}\"") { UseShellExecute = true });
+            StatusText.Text = "Opened profiles folder";
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"Could not open profiles folder: {ex.Message}";
+        }
     }
 
     private void ImportButton_Click(object sender, RoutedEventArgs e)
@@ -232,7 +330,7 @@ public partial class DeviceProfilesDialog : Window
 
     private void CloseButton_Click(object sender, RoutedEventArgs e)
     {
-        Result = new DeviceProfileDialogResult(null, _startupProfile);
+        Result = new DeviceProfileDialogResult(null, _startupProfile, AutoSelectByBand, AutoSelectBySerial);
         DialogResult = true;
     }
 }

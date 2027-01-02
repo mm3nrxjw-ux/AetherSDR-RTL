@@ -97,6 +97,7 @@ public sealed class CtcssDcsDecoder
 
     public double DetectedCtcssHz { get; private set; }
     public string DetectedDcsCode { get; private set; } = string.Empty;
+    public bool DetectedDcsInverted { get; private set; }
     public bool HasTone => DetectedCtcssHz > 0;
     public bool HasDcs => DetectedDcsCode.Length > 0;
     public double SampleRate => _sampleRate;
@@ -105,6 +106,7 @@ public sealed class CtcssDcsDecoder
     {
         DetectedCtcssHz = 0;
         DetectedDcsCode = string.Empty;
+        DetectedDcsInverted = false;
         _ctcssCount = 0;
         _dcsCount = 0;
         _ctcssCandidate = 0;
@@ -217,6 +219,7 @@ public sealed class CtcssDcsDecoder
         {
             DetectedCtcssHz = _ctcssCandidate;
             DetectedDcsCode = string.Empty;
+            DetectedDcsInverted = false;
         }
     }
 
@@ -272,6 +275,7 @@ public sealed class CtcssDcsDecoder
         const int phases = 8;
         var bestScore = 0.0;
         var bestCode = -1;
+        var bestInverted = false;
         var startLimit = Math.Max(1, (int)Math.Round(bitSamples));
         var projectedBits = new uint[DcsWordCount];
 
@@ -346,6 +350,7 @@ public sealed class CtcssDcsDecoder
                         if (!DcsCodec.IsStandardCode(code1)) continue;
                         bestScore = score;
                         bestCode = code1;
+                        bestInverted = invert == 1;
                         break;
                     }
                 }
@@ -368,6 +373,7 @@ public sealed class CtcssDcsDecoder
             if (_dcsCandidateHits >= 2)
             {
                 DetectedDcsCode = DcsCodec.FormatCode(bestCode);
+                DetectedDcsInverted = bestInverted;
                 DetectedCtcssHz = 0;
                 _ctcssCandidate = 0;
                 _ctcssCandidateHits = 0;
@@ -387,6 +393,7 @@ public sealed class CtcssDcsDecoder
         if (_dcsMisses >= 2)
         {
             DetectedDcsCode = string.Empty;
+            DetectedDcsInverted = false;
             _dcsMisses = 0;
             _dcsCandidate = 0;
         }

@@ -6,10 +6,12 @@ namespace AetherSdr.Core.Control;
 public sealed class TciServer : TcpServerBase
 {
     private readonly IControlHandler _handler;
+    private readonly string? _token;
 
-    public TciServer(IControlHandler handler, int port = 50001) : base(port)
+    public TciServer(IControlHandler handler, int port = 50001, string? token = null) : base(port)
     {
         _handler = handler;
+        _token = string.IsNullOrWhiteSpace(token) ? null : token.Trim();
     }
 
     protected override async Task HandleClientAsync(TcpClient client, CancellationToken ct)
@@ -35,7 +37,21 @@ public sealed class TciServer : TcpServerBase
             }
 
             headers.Append("\r\n");
-            using var session = await WebSocketSession.AcceptAsync(reader, stream, headers.ToString(), ct).ConfigureAwait(false);
+            var text = headers.ToString();
+            WebSocketProtocol.TryParseHandshake(text, out _, out var path, out _);
+            if (!WebSocketProtocol.IsOriginAllowed(WebSocketProtocol.GetHeader(text, "Origin")))
+            {
+                await WriteHttpErrorAsync(stream, "403 Forbidden", "Origin not allowed.", ct).ConfigureAwait(false);
+                return;
+            }
+
+            if (!WebSocketProtocol.IsTokenAuthorized(text, path, _token))
+            {
+                await WriteHttpErrorAsync(stream, "401 Unauthorized", "Unauthorized.", ct).ConfigureAwait(false);
+                return;
+            }
+
+            using var session = await WebSocketSession.AcceptAsync(reader, stream, text, ct).ConfigureAwait(false);
             if (session == null) return;
             await session.SendTextAsync(TciProtocol.BuildInitialState(_handler.GetState()), ct).ConfigureAwait(false);
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -47,10 +63,12 @@ public sealed class TciServer : TcpServerBase
             return;
         }
 
-        var initial = TciProtocol.BuildInitialState(_handler.GetState());
-        var initialBytes = Encoding.UTF8.GetBytes(initial + "\n");
-        await stream.WriteAsync(initialBytes, ct).ConfigureAwait(false);
-        await stream.FlushAsync(ct).ConfigureAwait(false);
+        var authenticated = _token == null;
+        if (authenticated)
+        {
+            await SendLineAsync(stream, TciProtocol.BuildInitialState(_handler.GetState()), ct).ConfigureAwait(false);
+        }
+
         var pending = new StringBuilder();
         var buffer = new byte[4096];
         while (!ct.IsCancellationRequested)
@@ -65,14 +83,62 @@ public sealed class TciServer : TcpServerBase
                 if (separator < 0) break;
                 var command = text[..(separator + 1)];
                 pending.Remove(0, separator + 1);
+                if (!authenticated)
+                {
+                    if (TryExtractAuthToken(command, out var providedToken) &&
+                        WebSocketProtocol.TokensMatch(providedToken, _token))
+                    {
+                        authenticated = true;
+                        await SendLineAsync(stream, TciProtocol.BuildInitialState(_handler.GetState()), ct).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await SendLineAsync(stream, "error:unauthorized;", ct).ConfigureAwait(false);
+                        return;
+                    }
+
+                    continue;
+                }
+
                 var result = TciProtocol.Process(command, _handler);
                 if (result.Responses.Count == 0) continue;
-                var response = string.Concat(result.Responses) + "\n";
-                var bytes = Encoding.UTF8.GetBytes(response);
-                await stream.WriteAsync(bytes, ct).ConfigureAwait(false);
-                await stream.FlushAsync(ct).ConfigureAwait(false);
+                await SendLineAsync(stream, string.Concat(result.Responses), ct).ConfigureAwait(false);
             }
         }
+    }
+
+    private static async Task SendLineAsync(NetworkStream stream, string line, CancellationToken ct)
+    {
+        var bytes = Encoding.UTF8.GetBytes(line + "\n");
+        await stream.WriteAsync(bytes, ct).ConfigureAwait(false);
+        await stream.FlushAsync(ct).ConfigureAwait(false);
+    }
+
+    private static async Task WriteHttpErrorAsync(NetworkStream stream, string status, string message, CancellationToken ct)
+    {
+        var bodyBytes = Encoding.UTF8.GetBytes(message);
+        var response = "HTTP/1.1 " + status + "\r\n" +
+                       "Content-Type: text/plain; charset=utf-8\r\n" +
+                       "Content-Length: " + bodyBytes.Length + "\r\n" +
+                       "Connection: close\r\n\r\n" + message;
+        var responseBytes = Encoding.UTF8.GetBytes(response);
+        await stream.WriteAsync(responseBytes, ct).ConfigureAwait(false);
+        await stream.FlushAsync(ct).ConfigureAwait(false);
+    }
+
+    private static bool TryExtractAuthToken(string command, out string token)
+    {
+        token = string.Empty;
+        var trimmed = command.Trim();
+        if (!trimmed.StartsWith("auth", StringComparison.OrdinalIgnoreCase)) return false;
+        if (trimmed.Length <= 4) return false;
+        var separator = trimmed[4];
+        if (separator != ':' && separator != ',' && !char.IsWhiteSpace(separator)) return false;
+        var value = trimmed[5..].Trim();
+        if (value.EndsWith(';')) value = value[..^1].Trim();
+        if (value.Length == 0) return false;
+        token = value;
+        return true;
     }
 
     private async Task ReadWebSocketLoopAsync(WebSocketSession session, CancellationToken ct)

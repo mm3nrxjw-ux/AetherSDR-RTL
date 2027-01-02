@@ -1,5 +1,11 @@
 namespace AetherSdr.Core.Dsp;
 
+public enum DcsPolarity
+{
+    Normal,
+    Inverted,
+}
+
 public static class ToneSquelchPolicy
 {
     public static readonly double[] CtcssTones =
@@ -65,10 +71,75 @@ public static class ToneSquelchPolicy
         return Math.Abs(detectedHz - targetHz) <= tolerance;
     }
 
+    public static DcsPolarity NormalizePolarity(DcsPolarity polarity) =>
+        Enum.IsDefined(typeof(DcsPolarity), polarity) ? polarity : DcsPolarity.Normal;
+
+    public static bool TryParsePolarity(string? text, out DcsPolarity polarity)
+    {
+        polarity = DcsPolarity.Normal;
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        var value = text.Trim();
+        if (value.Equals("normal", StringComparison.OrdinalIgnoreCase) ||
+            value.Equals("n", StringComparison.OrdinalIgnoreCase) ||
+            value.Equals("0", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (value.Equals("inverted", StringComparison.OrdinalIgnoreCase) ||
+            value.Equals("invert", StringComparison.OrdinalIgnoreCase) ||
+            value.Equals("i", StringComparison.OrdinalIgnoreCase) ||
+            value.Equals("1", StringComparison.OrdinalIgnoreCase))
+        {
+            polarity = DcsPolarity.Inverted;
+            return true;
+        }
+
+        return false;
+    }
+
+    public static string PolarityLabel(DcsPolarity polarity) =>
+        NormalizePolarity(polarity) == DcsPolarity.Inverted ? "Inverted" : "Normal";
+
     public static bool MatchesDcs(string? detectedCode, string? targetCode)
     {
         if (string.IsNullOrWhiteSpace(detectedCode) || string.IsNullOrWhiteSpace(targetCode)) return false;
         return string.Equals(NormalizeDcs(detectedCode), NormalizeDcs(targetCode), StringComparison.Ordinal);
+    }
+
+    public static bool MatchesDcs(string? detectedCode, string? targetCode, bool detectedInverted, DcsPolarity targetPolarity)
+    {
+        if (!MatchesDcs(detectedCode, targetCode)) return false;
+        return detectedInverted == (NormalizePolarity(targetPolarity) == DcsPolarity.Inverted);
+    }
+
+    public static bool ToneFilterMatches(
+        SquelchMode mode,
+        double detectedCtcssHz,
+        string? detectedDcsCode,
+        bool detectedDcsInverted,
+        double targetCtcssHz,
+        string? targetDcsCode,
+        DcsPolarity targetDcsPolarity)
+    {
+        return SquelchPolicy.NormalizeMode(mode) switch
+        {
+            SquelchMode.Ctcss => MatchesCtcss(detectedCtcssHz, targetCtcssHz),
+            SquelchMode.Dcs => MatchesDcs(detectedDcsCode, targetDcsCode, detectedDcsInverted, targetDcsPolarity),
+            _ => true,
+        };
+    }
+
+    public static string FormatDetectedTone(double detectedCtcssHz, string? detectedDcsCode, bool dcsInverted = false)
+    {
+        if (!string.IsNullOrWhiteSpace(detectedDcsCode))
+        {
+            return dcsInverted ? $"DCS {NormalizeDcs(detectedDcsCode)} (inverted)" : $"DCS {NormalizeDcs(detectedDcsCode)}";
+        }
+
+        return double.IsFinite(detectedCtcssHz) && detectedCtcssHz > 0
+            ? $"CTCSS {FormatCtcss(detectedCtcssHz)}"
+            : string.Empty;
     }
 
     public static string FormatCtcss(double hz) =>

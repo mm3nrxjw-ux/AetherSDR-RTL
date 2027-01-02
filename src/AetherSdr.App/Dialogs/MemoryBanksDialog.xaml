@@ -46,7 +46,8 @@
             <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,0,0,8">
                 <Button x:Name="NewBankButton" Content="New bank" Style="{StaticResource SecondaryButton}" MinWidth="88" Margin="0,0,8,0" Click="NewBankButton_Click" AutomationProperties.AutomationId="MemoryBankNewButton"/>
                 <Button x:Name="DeleteBankButton" Content="Delete bank" Style="{StaticResource SecondaryButton}" MinWidth="88" Margin="0,0,8,0" Click="DeleteBankButton_Click" AutomationProperties.AutomationId="MemoryBankDeleteButton"/>
-                <Button x:Name="ImportCsvButton" Content="Import CSV..." Style="{StaticResource SecondaryButton}" MinWidth="104" Click="ImportCsvButton_Click" AutomationProperties.Name="Import CSV channel list" AutomationProperties.HelpText="Import channels from a CSV file with name and frequency columns." AutomationProperties.AutomationId="MemoryBankImportButton"/>
+                <Button x:Name="ImportCsvButton" Content="Import CSV..." Style="{StaticResource SecondaryButton}" MinWidth="104" Margin="0,0,8,0" Click="ImportCsvButton_Click" AutomationProperties.Name="Import CSV channel list" AutomationProperties.HelpText="Import channels from a CSV file with name and frequency columns." AutomationProperties.AutomationId="MemoryBankImportButton"/>
+                <Button x:Name="ExportCsvButton" Content="Export CSV..." Style="{StaticResource SecondaryButton}" MinWidth="104" Click="ExportCsvButton_Click" AutomationProperties.Name="Export CSV channel list" AutomationProperties.HelpText="Export all memory banks and channels to a CSV file." AutomationProperties.AutomationId="MemoryBankExportButton"/>
             </StackPanel>
             <Grid Grid.Row="3" Margin="0,0,0,12">
                 <Grid.ColumnDefinitions>

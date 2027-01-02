@@ -18,6 +18,14 @@ public enum ShortcutAction
     ToggleMiniMode,
     ToggleAlwaysOnTop,
     MinimizeToTray,
+    ShowAbout,
+    ShowProfiles,
+    ShowScheduledActions,
+    ScanTones,
+    CycleSquelchMode,
+    SetMarkerA,
+    SetMarkerB,
+    ClearMarkers,
 }
 
 public sealed record ShortcutDefinition(
@@ -44,6 +52,14 @@ public static class KeyboardShortcuts
         new ShortcutDefinition(ShortcutAction.ToggleMiniMode, "ToggleMiniMode", "Toggle mini mode", "Ctrl+Shift+M"),
         new ShortcutDefinition(ShortcutAction.ToggleAlwaysOnTop, "ToggleAlwaysOnTop", "Toggle always on top", "Ctrl+Shift+T"),
         new ShortcutDefinition(ShortcutAction.MinimizeToTray, "MinimizeToTray", "Minimize to tray", "Ctrl+Shift+W"),
+        new ShortcutDefinition(ShortcutAction.ShowAbout, "ShowAbout", "Open About window", "Ctrl+F1"),
+        new ShortcutDefinition(ShortcutAction.ShowProfiles, "ShowProfiles", "Open device profiles", "Ctrl+P"),
+        new ShortcutDefinition(ShortcutAction.ShowScheduledActions, "ShowScheduledActions", "Open scheduled actions", "Ctrl+Shift+A"),
+        new ShortcutDefinition(ShortcutAction.ScanTones, "ScanTones", "Start / stop tone scan", "Ctrl+T"),
+        new ShortcutDefinition(ShortcutAction.CycleSquelchMode, "CycleSquelchMode", "Cycle squelch mode", "Ctrl+Q"),
+        new ShortcutDefinition(ShortcutAction.SetMarkerA, "SetMarkerA", "Set marker A at VFO", "Ctrl+Shift+1"),
+        new ShortcutDefinition(ShortcutAction.SetMarkerB, "SetMarkerB", "Set marker B at VFO", "Ctrl+Shift+2"),
+        new ShortcutDefinition(ShortcutAction.ClearMarkers, "ClearMarkers", "Clear spectrum markers", "Ctrl+Shift+3"),
     };
 
     private static readonly Dictionary<ShortcutAction, ShortcutDefinition> ByAction =
@@ -212,6 +228,14 @@ public static class KeyboardShortcuts
             [ShortcutAction.ToggleMiniMode] = settings.ShortcutToggleMiniMode,
             [ShortcutAction.ToggleAlwaysOnTop] = settings.ShortcutToggleAlwaysOnTop,
             [ShortcutAction.MinimizeToTray] = settings.ShortcutMinimizeToTray,
+            [ShortcutAction.ShowAbout] = settings.ShortcutShowAbout,
+            [ShortcutAction.ShowProfiles] = settings.ShortcutShowProfiles,
+            [ShortcutAction.ShowScheduledActions] = settings.ShortcutShowScheduledActions,
+            [ShortcutAction.ScanTones] = settings.ShortcutScanTones,
+            [ShortcutAction.CycleSquelchMode] = settings.ShortcutCycleSquelchMode,
+            [ShortcutAction.SetMarkerA] = settings.ShortcutSetMarkerA,
+            [ShortcutAction.SetMarkerB] = settings.ShortcutSetMarkerB,
+            [ShortcutAction.ClearMarkers] = settings.ShortcutClearMarkers,
         };
         return Normalize(stored);
     }
@@ -233,6 +257,14 @@ public static class KeyboardShortcuts
         settings.ShortcutToggleMiniMode = normalized[ShortcutAction.ToggleMiniMode];
         settings.ShortcutToggleAlwaysOnTop = normalized[ShortcutAction.ToggleAlwaysOnTop];
         settings.ShortcutMinimizeToTray = normalized[ShortcutAction.MinimizeToTray];
+        settings.ShortcutShowAbout = normalized[ShortcutAction.ShowAbout];
+        settings.ShortcutShowProfiles = normalized[ShortcutAction.ShowProfiles];
+        settings.ShortcutShowScheduledActions = normalized[ShortcutAction.ShowScheduledActions];
+        settings.ShortcutScanTones = normalized[ShortcutAction.ScanTones];
+        settings.ShortcutCycleSquelchMode = normalized[ShortcutAction.CycleSquelchMode];
+        settings.ShortcutSetMarkerA = normalized[ShortcutAction.SetMarkerA];
+        settings.ShortcutSetMarkerB = normalized[ShortcutAction.SetMarkerB];
+        settings.ShortcutClearMarkers = normalized[ShortcutAction.ClearMarkers];
     }
 
     private static string? NormalizeKey(string token)

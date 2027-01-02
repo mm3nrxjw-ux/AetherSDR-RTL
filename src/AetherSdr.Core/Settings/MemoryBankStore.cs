@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 
@@ -82,5 +84,30 @@ public static class MemoryBankStore
         if (string.IsNullOrWhiteSpace(name)) return string.Empty;
         var collapsed = string.Join(' ', name.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
         return collapsed.Length <= MaxNameLength ? collapsed : collapsed[..MaxNameLength].Trim();
+    }
+
+    public static string ExportCsv(IEnumerable<MemoryBank> banks)
+    {
+        var normalized = Normalize(banks);
+        var sb = new StringBuilder();
+        sb.AppendLine("Bank,Name,FrequencyMHz");
+        foreach (var bank in normalized)
+        {
+            foreach (var channel in bank.Channels)
+            {
+                sb.Append(EscapeCsv(bank.Name)).Append(',')
+                    .Append(EscapeCsv(channel.Name)).Append(',')
+                    .Append((channel.FrequencyHz / 1_000_000.0).ToString("0.000000", CultureInfo.InvariantCulture))
+                    .AppendLine();
+            }
+        }
+
+        return sb.ToString();
+    }
+
+    private static string EscapeCsv(string value)
+    {
+        if (value.IndexOfAny(new[] { ',', '"', '\n', '\r' }) < 0) return value;
+        return "\"" + value.Replace("\"", "\"\"") + "\"";
     }
 }

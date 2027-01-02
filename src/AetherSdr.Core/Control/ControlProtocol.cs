@@ -17,8 +17,16 @@ public sealed record ControlState
     public string SquelchMode { get; init; } = "Level";
     public double CtcssHz { get; init; } = 100.0;
     public string DcsCode { get; init; } = "023";
+    public DcsPolarity DcsPolarity { get; init; } = DcsPolarity.Normal;
     public double DetectedCtcssHz { get; init; }
     public string DetectedDcsCode { get; init; } = string.Empty;
+    public bool DetectedDcsInverted { get; init; }
+    public bool Ptt { get; init; }
+    public bool RitEnabled { get; init; }
+    public double RitOffsetHz { get; init; }
+    public bool Split { get; init; }
+    public int SampleRateHz { get; init; }
+    public int AudioSampleRateHz { get; init; } = 48000;
     public string RepeaterShift { get; init; } = "Simplex";
     public double RepeaterOffsetHz { get; init; } = 600000;
     public double RepeaterTxFrequencyHz { get; init; }
@@ -40,6 +48,9 @@ public interface IControlHandler
     bool SetRepeaterShift(RepeaterShiftMode mode, double offsetHz);
     bool StartReceiver();
     bool StopReceiver();
+    bool SetPtt(bool transmit) => false;
+    bool SetRit(double offsetHz) => false;
+    bool SetSplit(bool enabled) => false;
 }
 
 public static class ControlProtocol
@@ -204,6 +215,30 @@ public static class ControlProtocol
                 return SerializeResponse(true, command, handler.GetState());
             }
 
+            if (command is "set_ptt" or "ptt")
+            {
+                if (!TryGetBool(root, out var transmit, "transmit", "ptt", "enabled")) return SerializeResponse(false, command, handler.GetState(), "transmit is required.");
+                if (!handler.SetPtt(transmit)) return SerializeResponse(false, command, handler.GetState(), "PTT is not supported by this handler.");
+                ok = true;
+                return SerializeResponse(true, command, handler.GetState());
+            }
+
+            if (command is "set_rit" or "rit")
+            {
+                if (!TryGetNumber(root, out var ritHz, "offsetHz", "ritHz", "offset")) return SerializeResponse(false, command, handler.GetState(), "offsetHz is required.");
+                if (!handler.SetRit(ritHz)) return SerializeResponse(false, command, handler.GetState(), "RIT is not supported by this handler.");
+                ok = true;
+                return SerializeResponse(true, command, handler.GetState());
+            }
+
+            if (command is "set_split" or "split")
+            {
+                if (!TryGetBool(root, out var split, "split", "enabled")) return SerializeResponse(false, command, handler.GetState(), "split is required.");
+                if (!handler.SetSplit(split)) return SerializeResponse(false, command, handler.GetState(), "Split is not supported by this handler.");
+                ok = true;
+                return SerializeResponse(true, command, handler.GetState());
+            }
+
             if (command is "start" or "start_receiver")
             {
                 if (!handler.StartReceiver()) return SerializeResponse(false, command, handler.GetState(), "Receiver could not start.");
@@ -227,6 +262,20 @@ public static class ControlProtocol
         catch (Exception ex)
         {
             return SerializeResponse(false, command, handler.GetState(), ex.Message);
+        }
+    }
+
+    public static string? GetRequestToken(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            return GetString(document.RootElement, "token", "auth", "authToken");
+        }
+        catch (JsonException)
+        {
+            return null;
         }
     }
 

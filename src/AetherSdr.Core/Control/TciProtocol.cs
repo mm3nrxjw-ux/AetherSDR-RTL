@@ -44,9 +44,17 @@ public static class TciProtocol
     {
         var sb = new System.Text.StringBuilder();
         sb.Append("ready;");
+        sb.Append("protocol:1.0;");
+        sb.Append("device:AetherSDR;");
         sb.Append(FormatVfo(state.FrequencyHz));
         sb.Append(FormatModulation(state.Mode));
         sb.Append(FormatTrx(state.Running));
+        sb.Append("audio_stream_sample_type:float32;");
+        sb.Append(string.Create(CultureInfo.InvariantCulture, $"audio_stream_samples_per_second:{(state.AudioSampleRateHz > 0 ? state.AudioSampleRateHz : 48000)};"));
+        sb.Append("audio_stream_channels:2;");
+        sb.Append("iq_sample_type:float32;");
+        sb.Append(string.Create(CultureInfo.InvariantCulture, $"iq_samples_per_second:{(state.SampleRateHz > 0 ? state.SampleRateHz : 48000)};"));
+        sb.Append("iq_stream_channels:2;");
         return sb.ToString();
     }
 
@@ -195,7 +203,85 @@ public static class TciProtocol
                 if (ControlProtocol.TryParseMode(state.Mode, out var currentMode) && handler.SetMode(currentMode, bandwidth))
                 {
                     changed = true;
+                    responses.Add(string.Create(CultureInfo.InvariantCulture, $"rx_filter_band:0,{low:0},{high:0};"));
                 }
+
+                continue;
+            }
+
+            if (command == "protocol")
+            {
+                responses.Add("protocol:1.0;");
+                continue;
+            }
+
+            if (command == "device")
+            {
+                responses.Add("device:AetherSDR;");
+                continue;
+            }
+
+            if (command == "audio_start" || command == "audio_stop" || command == "iq_start" || command == "iq_stop")
+            {
+                responses.Add(command + ";");
+                continue;
+            }
+
+            if (command == "audio_stream_sample_type")
+            {
+                responses.Add("audio_stream_sample_type:float32;");
+                continue;
+            }
+
+            if (command == "audio_stream_samples_per_second")
+            {
+                var state = handler.GetState();
+                var rate = state.AudioSampleRateHz > 0 ? state.AudioSampleRateHz : 48000;
+                responses.Add(string.Create(CultureInfo.InvariantCulture, $"audio_stream_samples_per_second:{rate};"));
+                continue;
+            }
+
+            if (command == "audio_stream_channels")
+            {
+                responses.Add("audio_stream_channels:2;");
+                continue;
+            }
+
+            if (command == "iq_sample_type")
+            {
+                responses.Add("iq_sample_type:float32;");
+                continue;
+            }
+
+            if (command == "iq_samples_per_second")
+            {
+                var state = handler.GetState();
+                var rate = state.SampleRateHz > 0 ? state.SampleRateHz : 48000;
+                responses.Add(string.Create(CultureInfo.InvariantCulture, $"iq_samples_per_second:{rate};"));
+                continue;
+            }
+
+            if (command == "iq_stream_channels")
+            {
+                responses.Add("iq_stream_channels:2;");
+                continue;
+            }
+
+            if (command == "keepalive")
+            {
+                responses.Add("keepalive;");
+                continue;
+            }
+
+            if (command == "spots")
+            {
+                responses.Add("spots;");
+                continue;
+            }
+
+            if (command is "spot" or "spot_delete" or "spot_clear")
+            {
+                continue;
             }
         }
 

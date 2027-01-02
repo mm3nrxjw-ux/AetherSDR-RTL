@@ -728,6 +728,223 @@ public class FeatureBatch2Tests
         return Encoding.UTF8.GetString(payload);
     }
 
+    [Fact]
+    public void WebSocketProtocol_ValidatesOriginAndToken()
+    {
+        Assert.True(WebSocketProtocol.IsOriginAllowed(null));
+        Assert.True(WebSocketProtocol.IsOriginAllowed("http://localhost:3000"));
+        Assert.True(WebSocketProtocol.IsOriginAllowed("http://127.0.0.1:7356"));
+        Assert.True(WebSocketProtocol.IsOriginAllowed("http://[::1]:5000"));
+        Assert.True(WebSocketProtocol.IsOriginAllowed("https://localhost"));
+        Assert.False(WebSocketProtocol.IsOriginAllowed("https://example.com"));
+        Assert.False(WebSocketProtocol.IsOriginAllowed("http://localhost.example.com"));
+        Assert.False(WebSocketProtocol.IsOriginAllowed("null"));
+        Assert.False(WebSocketProtocol.IsOriginAllowed("file:///C:/index.html"));
+        Assert.Equal("/ws", WebSocketProtocol.GetPath("/ws?token=abc"));
+        Assert.Equal("/", WebSocketProtocol.GetPath(string.Empty));
+        Assert.Equal("abc", WebSocketProtocol.GetQueryParameter("/ws?token=abc", "token"));
+
+        var request = "GET /ws?token=abc HTTP/1.1\r\nHost: localhost\r\nOrigin: http://localhost:3000\r\n" +
+                      "Authorization: Bearer secret\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+                      "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+        Assert.Equal("http://localhost:3000", WebSocketProtocol.GetHeader(request, "Origin"));
+        Assert.True(WebSocketProtocol.IsTokenAuthorized(request, "/ws?token=abc", "secret"));
+        Assert.False(WebSocketProtocol.IsTokenAuthorized("GET /ws HTTP/1.1\r\nOrigin: http://localhost\r\n\r\n", "/ws?token=wrong", "secret"));
+        Assert.True(WebSocketProtocol.IsTokenAuthorized("GET /ws?token=secret HTTP/1.1\r\n\r\n", "/ws?token=secret", "secret"));
+        Assert.True(WebSocketProtocol.IsTokenAuthorized("GET /ws HTTP/1.1\r\nX-Aether-Token: secret\r\n\r\n", "/ws", "secret"));
+        Assert.True(WebSocketProtocol.IsTokenAuthorized("GET /ws HTTP/1.1\r\n\r\n", "/ws", null));
+        Assert.False(WebSocketProtocol.IsTokenAuthorized("GET /ws HTTP/1.1\r\n\r\n", "/ws", "secret"));
+        Assert.True(WebSocketProtocol.TokensMatch("secret", "secret"));
+        Assert.False(WebSocketProtocol.TokensMatch("secret", "Secret"));
+        Assert.Equal("abc", ControlProtocol.GetRequestToken("{\"command\":\"ping\",\"token\":\"abc\"}"));
+        Assert.Null(ControlProtocol.GetRequestToken("not json"));
+    }
+
+    [Fact]
+    public async Task ControlServers_EnforceOriginAndToken()
+    {
+        var handler = new FakeControlHandler();
+        var apiPort = GetFreePort();
+        var tciPort = GetFreePort();
+        using var apiServer = new ControlApiServer(handler, apiPort, "api-secret");
+        using var tciServer = new TciServer(handler, tciPort, "tci-secret");
+        apiServer.Start();
+        tciServer.Start();
+
+        using (var client = new TcpClient())
+        {
+            await client.ConnectAsync(IPAddress.Loopback, apiPort).WaitAsync(TimeSpan.FromSeconds(3));
+            var stream = client.GetStream();
+            await WriteRawAsync(stream, "GET /api/state HTTP/1.1\r\nHost: localhost\r\n\r\n");
+            Assert.Contains("401 Unauthorized", await ReadHeadersAsync(stream));
+        }
+
+        using (var client = new TcpClient())
+        {
+            await client.ConnectAsync(IPAddress.Loopback, apiPort).WaitAsync(TimeSpan.FromSeconds(3));
+            var stream = client.GetStream();
+            await WriteRawAsync(stream, "GET /api/state HTTP/1.1\r\nHost: localhost\r\nOrigin: https://evil.example\r\nAuthorization: Bearer api-secret\r\n\r\n");
+            Assert.Contains("403 Forbidden", await ReadHeadersAsync(stream));
+        }
+
+        using (var client = new TcpClient())
+        {
+            await client.ConnectAsync(IPAddress.Loopback, apiPort).WaitAsync(TimeSpan.FromSeconds(3));
+            var stream = client.GetStream();
+            await WriteRawAsync(stream, "GET /api/state?token=api-secret HTTP/1.1\r\nHost: localhost\r\nOrigin: http://127.0.0.1:3000\r\n\r\n");
+            var headers = await ReadHeadersAsync(stream);
+            Assert.Contains("200 OK", headers);
+        }
+
+        using (var client = new TcpClient())
+        {
+            await client.ConnectAsync(IPAddress.Loopback, apiPort).WaitAsync(TimeSpan.FromSeconds(3));
+            var stream = client.GetStream();
+            await WriteLineAsync(stream, "{\"command\":\"ping\"}");
+            var unauthorized = await ReadLineAsync(stream);
+            Assert.Contains("\"ok\":false", unauthorized);
+            Assert.Contains("Unauthorized", unauthorized);
+            await WriteLineAsync(stream, "{\"command\":\"ping\",\"token\":\"wrong\"}");
+            Assert.Contains("Unauthorized", await ReadLineAsync(stream));
+            await WriteLineAsync(stream, "{\"command\":\"ping\",\"token\":\"api-secret\"}");
+            Assert.Contains("\"ok\":true", await ReadLineAsync(stream));
+        }
+
+        using (var client = new TcpClient())
+        {
+            await client.ConnectAsync(IPAddress.Loopback, apiPort).WaitAsync(TimeSpan.FromSeconds(3));
+            var stream = client.GetStream();
+            await WriteRawAsync(stream, "GET /ws?token=api-secret HTTP/1.1\r\nHost: localhost\r\nOrigin: https://evil.example\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n");
+            Assert.Contains("403 Forbidden", await ReadHeadersAsync(stream));
+        }
+
+        using (var client = new TcpClient())
+        {
+            await client.ConnectAsync(IPAddress.Loopback, apiPort).WaitAsync(TimeSpan.FromSeconds(3));
+            var stream = client.GetStream();
+            await WriteRawAsync(stream, "GET /ws?token=api-secret HTTP/1.1\r\nHost: localhost\r\nOrigin: http://localhost:3000\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n");
+            Assert.Contains("101 Switching Protocols", await ReadHeadersAsync(stream));
+            Assert.Contains("\"event\":\"state\"", await ReadWebSocketTextAsync(stream));
+            await WriteRawAsync(stream, WebSocketProtocol.BuildTextFrame("{\"command\":\"ping\"}", masked: true));
+            Assert.Contains("\"result\":\"pong\"", await ReadWebSocketTextAsync(stream));
+        }
+
+        using (var client = new TcpClient())
+        {
+            await client.ConnectAsync(IPAddress.Loopback, tciPort).WaitAsync(TimeSpan.FromSeconds(3));
+            var stream = client.GetStream();
+            await WriteRawAsync(stream, "GET / HTTP/1.1\r\nHost: localhost\r\nOrigin: https://evil.example\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n");
+            Assert.Contains("403 Forbidden", await ReadHeadersAsync(stream));
+        }
+
+        using (var client = new TcpClient())
+        {
+            await client.ConnectAsync(IPAddress.Loopback, tciPort).WaitAsync(TimeSpan.FromSeconds(3));
+            var stream = client.GetStream();
+            await WriteRawAsync(stream, "GET /?token=tci-secret HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n");
+            Assert.Contains("101 Switching Protocols", await ReadHeadersAsync(stream));
+            Assert.Contains("ready;", await ReadWebSocketTextAsync(stream));
+        }
+
+        using (var client = new TcpClient())
+        {
+            await client.ConnectAsync(IPAddress.Loopback, tciPort).WaitAsync(TimeSpan.FromSeconds(3));
+            var stream = client.GetStream();
+            await WriteRawAsync(stream, "auth:wrong;");
+            Assert.Equal("error:unauthorized;", await ReadLineAsync(stream));
+        }
+
+        using (var client = new TcpClient())
+        {
+            await client.ConnectAsync(IPAddress.Loopback, tciPort).WaitAsync(TimeSpan.FromSeconds(3));
+            var stream = client.GetStream();
+            await WriteRawAsync(stream, "auth:tci-secret;");
+            Assert.Contains("ready;", await ReadLineAsync(stream));
+            await WriteRawAsync(stream, "vfo:0,0,145500000;");
+            Assert.Contains("vfo:0,0,145500000;", await ReadLineAsync(stream));
+            Assert.Equal(145_500_000, handler.State.FrequencyHz);
+        }
+    }
+
+    [Fact]
+    public async Task ControlServerHost_RollsBackFailedApplyAndKeepsUnaffectedServers()
+    {
+        using var busy = new TcpListener(IPAddress.Loopback, 0);
+        busy.Start();
+        var busyPort = ((IPEndPoint)busy.LocalEndpoint).Port;
+        var apiPort = GetFreePort();
+        while (apiPort == busyPort) apiPort = GetFreePort();
+        var tciPort = GetFreePort();
+        while (tciPort == busyPort || tciPort == apiPort) tciPort = GetFreePort();
+
+        var handler = new FakeControlHandler();
+        using var host = new ControlServerHost();
+        host.Configure(handler, new ControlServerOptions(true, apiPort, true, tciPort, false, 4532));
+        Assert.True(host.ApiRunning);
+        Assert.True(host.TciRunning);
+
+        var ex = Assert.Throws<InvalidOperationException>(() =>
+            host.Configure(handler, new ControlServerOptions(true, apiPort, true, busyPort, false, 4532)));
+        Assert.Contains("Previous configuration restored", ex.Message);
+        Assert.True(host.ApiRunning);
+        Assert.True(host.TciRunning);
+        Assert.NotNull(host.ActiveOptions);
+        Assert.Equal(apiPort, host.ActiveOptions!.ApiPort);
+        Assert.Equal(tciPort, host.ActiveOptions.TciPort);
+
+        using (var client = new TcpClient())
+        {
+            await client.ConnectAsync(IPAddress.Loopback, apiPort).WaitAsync(TimeSpan.FromSeconds(3));
+            var stream = client.GetStream();
+            await WriteLineAsync(stream, "{\"command\":\"ping\"}");
+            Assert.Contains("\"ok\":true", await ReadLineAsync(stream));
+        }
+
+        using (var client = new TcpClient())
+        {
+            await client.ConnectAsync(IPAddress.Loopback, tciPort).WaitAsync(TimeSpan.FromSeconds(3));
+            var stream = client.GetStream();
+            Assert.Contains("ready;", await ReadLineAsync(stream));
+        }
+
+        Assert.ThrowsAny<Exception>(() =>
+            host.Configure(handler, new ControlServerOptions(false, 7356, true, busyPort, false, 4532)));
+        Assert.True(host.ApiRunning);
+        Assert.True(host.TciRunning);
+        Assert.Equal(apiPort, host.ActiveOptions!.ApiPort);
+        Assert.Equal(tciPort, host.ActiveOptions.TciPort);
+
+        host.Stop();
+        Assert.False(host.ApiRunning);
+        Assert.False(host.TciRunning);
+        Assert.Null(host.ActiveOptions);
+    }
+
+    [Fact]
+    public async Task TcpServerBase_RaisesErrorWhenClientHandlerFails()
+    {
+        var port = GetFreePort();
+        using var server = new ThrowingServer(port);
+        var error = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        server.Error += message => error.TrySetResult(message);
+        server.Start();
+        Assert.True(server.IsRunning);
+        using var client = new TcpClient();
+        await client.ConnectAsync(IPAddress.Loopback, port).WaitAsync(TimeSpan.FromSeconds(3));
+        var message = await error.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Contains("boom", message);
+    }
+
+    private sealed class ThrowingServer : TcpServerBase
+    {
+        public ThrowingServer(int port) : base(port)
+        {
+        }
+
+        protected override Task HandleClientAsync(TcpClient client, CancellationToken ct) =>
+            throw new InvalidOperationException("boom");
+    }
+
     private sealed class FakeControlHandler : IControlHandler
     {
         public ControlState State { get; private set; } = new()
@@ -809,6 +1026,24 @@ public class FeatureBatch2Tests
         public bool StopReceiver()
         {
             State = State with { Running = false };
+            return true;
+        }
+
+        public bool SetPtt(bool transmit)
+        {
+            State = State with { Ptt = transmit };
+            return true;
+        }
+
+        public bool SetRit(double offsetHz)
+        {
+            State = State with { RitOffsetHz = offsetHz, RitEnabled = Math.Abs(offsetHz) >= 0.5 };
+            return true;
+        }
+
+        public bool SetSplit(bool enabled)
+        {
+            State = State with { Split = enabled };
             return true;
         }
     }
